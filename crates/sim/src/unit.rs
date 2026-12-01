@@ -26,8 +26,8 @@ pub struct UnitId {
     pub generation: u32,
 }
 
-/// Юнит. Пока у него есть место на карте и цель движения; ехать к цели
-/// он начнёт в шаге 2.8.
+/// Юнит. Пока у него есть место на карте и цель движения; к цели его
+/// двигает система `move_units` из `movement.rs`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Unit {
     /// Собственный идентификатор. Повторяет номер ячейки, в которой юнит
@@ -35,7 +35,7 @@ pub struct Unit {
     pub id: UnitId,
     pub position: Vec2Fixed,
     /// Куда юниту приказано идти. `None`: приказа нет, юнит стоит.
-    /// Записывается командой `Command::MoveTo`.
+    /// Записывается командой `Command::MoveTo`, сбрасывается по прибытии.
     pub move_target: Option<Vec2Fixed>,
 }
 

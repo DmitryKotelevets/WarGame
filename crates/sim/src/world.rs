@@ -291,9 +291,11 @@ mod tests {
 
         let mut by_hand = World::new(0);
         let id = by_hand.units.spawn(Vec2Fixed::ZERO);
-        by_hand.step();
+        // Цель выставлена до шага: в мире с командой юнит в этом же
+        // тике уже делает первый шаг к цели.
         let unit = by_hand.units.get_mut(id).expect("юнит только что создан");
         unit.move_target = Some(Vec2Fixed::from_ints(3, 4));
+        by_hand.step();
 
         assert_eq!(commanded.hash(), by_hand.hash());
     }
@@ -301,8 +303,8 @@ mod tests {
     #[test]
     fn reference_hash_with_commands() {
         // Второй эталон: в хеш попадают применённая команда (цель
-        // у юнита) и команда, которая ещё ждёт в очереди. Правила те же,
-        // что у `reference_hash`.
+        // у юнита и восемь шагов к ней, тики 2-9) и команда, которая
+        // ещё ждёт в очереди. Правила те же, что у `reference_hash`.
         let mut world = World::new(2026);
         let first = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         let second = world.units.spawn(Vec2Fixed::from_ints(-5, 6));
@@ -312,7 +314,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x164c_3da8_5204_a10f));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x2bf6_3f77_e1c6_a86d));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

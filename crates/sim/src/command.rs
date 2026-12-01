@@ -265,8 +265,6 @@ mod tests {
         let unit = world.units.get(id).expect("юнит никто не удалял");
         assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(7, -8)));
         assert!(world.commands.is_empty());
-        // Команда только записывает цель: ехать юнит начнёт в шаге 2.8.
-        assert_eq!(unit.position, Vec2Fixed::ZERO);
     }
 
     #[test]
