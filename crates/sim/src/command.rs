@@ -1,0 +1,363 @@
+//! Команды и очередь команд.
+//!
+//! Команда это единственный способ изменить мир снаружи. Игрок, ИИ,
+//! реплей и, в будущем, сеть не трогают юниты напрямую: они ставят
+//! команду в очередь на номер тика. Поэтому прогон целиком описывается
+//! сидом и списком команд с тиками, а это и есть реплей.
+//!
+//! Команда применяется в начале того `step()`, который считает её тик.
+//! Очередь лежит в `World` и входит в хеш: уже отданные приказы
+//! определяют будущее мира так же, как позиции юнитов.
+//!
+//! Очередь это `Vec`, всегда отсортированный по тику. Команды одного
+//! тика стоят в том порядке, в котором их поставили: порядок применения
+//! это часть правил игры, и он не должен зависеть от случая.
+
+use crate::hash::StateHasher;
+use crate::tick::Tick;
+use crate::unit::UnitId;
+use crate::vec2::Vec2Fixed;
+use crate::world::World;
+
+/// Приказ, меняющий мир.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Command {
+    /// «Иди в точку»: юнит `unit` получает цель движения `target`.
+    MoveTo { unit: UnitId, target: Vec2Fixed },
+}
+
+/// Команда вместе с тиком, на котором её нужно применить.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScheduledCommand {
+    pub tick: Tick,
+    pub command: Command,
+}
+
+/// Очередь команд, ждущих своего тика.
+pub struct CommandQueue {
+    /// Отсортированы по тику; команды одного тика стоят в порядке
+    /// постановки. Поле закрыто, чтобы этот порядок нельзя было нарушить
+    /// снаружи.
+    scheduled: Vec<ScheduledCommand>,
+}
+
+impl CommandQueue {
+    /// Пустая очередь.
+    pub fn new() -> CommandQueue {
+        CommandQueue {
+            scheduled: Vec::new(),
+        }
+    }
+
+    /// Сколько команд ждёт.
+    pub fn len(&self) -> usize {
+        self.scheduled.len()
+    }
+
+    /// Команд нет совсем.
+    pub fn is_empty(&self) -> bool {
+        self.scheduled.is_empty()
+    }
+
+    /// Ставит команду на тик `tick`.
+    ///
+    /// Очередь не знает, какой тик сейчас. Что тик ещё не прошёл,
+    /// проверяет `World::schedule_command`: снаружи команды ставятся
+    /// через него.
+    pub fn schedule(&mut self, tick: Tick, command: Command) {
+        // Место вставки: перед первой командой с более поздним тиком.
+        // Значит, после всех команд того же тика, поставленных раньше.
+        let mut position = self.scheduled.len();
+        for (index, existing) in self.scheduled.iter().enumerate() {
+            if existing.tick > tick {
+                position = index;
+                break;
+            }
+        }
+        self.scheduled
+            .insert(position, ScheduledCommand { tick, command });
+    }
+
+    /// Забирает из очереди команды тика `tick` в порядке постановки.
+    ///
+    /// Вызывается каждый тик, поэтому команд с тиком меньше `tick`
+    /// в очереди быть не может. Если такая нашлась, тик был пропущен
+    /// и команда осталась бы в очереди навсегда: это паника.
+    pub fn take_due(&mut self, tick: Tick) -> Vec<Command> {
+        // Очередь отсортирована, поэтому нужные команды стоят в начале.
+        let mut due_count = 0;
+        for scheduled in &self.scheduled {
+            if scheduled.tick < tick {
+                panic!("CommandQueue::take_due: command was not applied on its tick");
+            }
+            if scheduled.tick > tick {
+                break;
+            }
+            due_count += 1;
+        }
+
+        let mut due = Vec::new();
+        for scheduled in self.scheduled.drain(..due_count) {
+            due.push(scheduled.command);
+        }
+        due
+    }
+
+    /// Записывает очередь в хеш мира.
+    pub fn hash_into(&self, hasher: &mut StateHasher) {
+        // Разбор на поля целиком: новое поле или новый вариант команды
+        // без строки в хеше не скомпилируется (то же в `Unit::hash_into`).
+        let CommandQueue { scheduled } = self;
+
+        let command_count = match u64::try_from(scheduled.len()) {
+            Ok(count) => count,
+            Err(_) => panic!("CommandQueue: command count does not fit in u64"),
+        };
+        hasher.write_u64(command_count);
+
+        for scheduled_command in scheduled {
+            let ScheduledCommand { tick, command } = *scheduled_command;
+            hasher.write_u32(tick.raw());
+            match command {
+                Command::MoveTo { unit, target } => {
+                    // Номер варианта. Он часть формата хеша: у нового
+                    // варианта будет свой номер, старые не меняются.
+                    hasher.write_u8(0);
+                    let UnitId { index, generation } = unit;
+                    let Vec2Fixed { x, y } = target;
+                    hasher.write_u32(index);
+                    hasher.write_u32(generation);
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
+                }
+            }
+        }
+    }
+}
+
+/// `CommandQueue::default()` это пустая очередь (требует clippy рядом
+/// с `new()` без аргументов).
+impl Default for CommandQueue {
+    fn default() -> CommandQueue {
+        CommandQueue::new()
+    }
+}
+
+/// Система: применяет команды текущего тика. Первая в `World::step()`.
+pub fn apply_commands(world: &mut World) {
+    let due = world.commands.take_due(world.tick);
+    for command in due {
+        match command {
+            Command::MoveTo { unit, target } => match world.units.get_mut(unit) {
+                // Прежняя цель, если была, заменяется новой.
+                Some(found) => found.move_target = Some(target),
+                None => {
+                    // Юнита уже нет: он погиб между приказом и его тиком.
+                    // Это обычный случай, а не ошибка, команда пропускается.
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Команда «иди в точку» для коротких записей в тестах.
+    fn move_to(unit: UnitId, x: i32, y: i32) -> Command {
+        Command::MoveTo {
+            unit,
+            target: Vec2Fixed::from_ints(x, y),
+        }
+    }
+
+    /// Идентификатор, который никому не выдавался: у очереди нет
+    /// хранилища, ей всё равно, существует ли юнит.
+    fn some_id() -> UnitId {
+        UnitId {
+            index: 0,
+            generation: 0,
+        }
+    }
+
+    #[test]
+    fn new_queue_is_empty() {
+        let queue = CommandQueue::new();
+        assert!(queue.is_empty());
+        assert_eq!(queue.len(), 0);
+    }
+
+    #[test]
+    fn take_due_returns_only_commands_of_that_tick() {
+        let mut queue = CommandQueue::new();
+        queue.schedule(Tick::from_raw(1), move_to(some_id(), 1, 1));
+        queue.schedule(Tick::from_raw(2), move_to(some_id(), 2, 2));
+
+        // На тик 0 команд нет, очередь не тронута.
+        assert_eq!(queue.take_due(Tick::ZERO), Vec::new());
+        assert_eq!(queue.len(), 2);
+
+        // Команда тика 1 выдана и убрана, команда тика 2 осталась.
+        assert_eq!(
+            queue.take_due(Tick::from_raw(1)),
+            vec![move_to(some_id(), 1, 1)]
+        );
+        assert_eq!(queue.len(), 1);
+
+        assert_eq!(
+            queue.take_due(Tick::from_raw(2)),
+            vec![move_to(some_id(), 2, 2)]
+        );
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn commands_come_out_by_tick_then_by_scheduling_order() {
+        let mut queue = CommandQueue::new();
+        // Поставлены вперемешку: тики 5, 2, 5, 3.
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 10, 0));
+        queue.schedule(Tick::from_raw(2), move_to(some_id(), 20, 0));
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 30, 0));
+        queue.schedule(Tick::from_raw(3), move_to(some_id(), 40, 0));
+
+        assert_eq!(
+            queue.take_due(Tick::from_raw(2)),
+            vec![move_to(some_id(), 20, 0)]
+        );
+        assert_eq!(
+            queue.take_due(Tick::from_raw(3)),
+            vec![move_to(some_id(), 40, 0)]
+        );
+        // Две команды одного тика: первой идёт та, что поставлена раньше.
+        assert_eq!(
+            queue.take_due(Tick::from_raw(5)),
+            vec![move_to(some_id(), 10, 0), move_to(some_id(), 30, 0)]
+        );
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "command was not applied on its tick")]
+    fn take_due_panics_on_an_overdue_command() {
+        let mut queue = CommandQueue::new();
+        queue.schedule(Tick::from_raw(1), move_to(some_id(), 1, 1));
+        // Тик 1 пропущен: команда осталась бы в очереди навсегда.
+        queue.take_due(Tick::from_raw(2));
+    }
+
+    #[test]
+    fn move_command_is_applied_on_its_tick() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.schedule_command(Tick::from_raw(3), move_to(id, 7, -8));
+
+        // Шаги, считающие тики 0, 1 и 2: команда ещё ждёт.
+        for _ in 0..3 {
+            world.step();
+            let unit = world.units.get(id).expect("юнит никто не удалял");
+            assert_eq!(unit.move_target, None);
+        }
+        assert_eq!(world.commands.len(), 1);
+
+        // Шаг, считающий тик 3.
+        world.step();
+        let unit = world.units.get(id).expect("юнит никто не удалял");
+        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(7, -8)));
+        assert!(world.commands.is_empty());
+        // Команда только записывает цель: ехать юнит начнёт в шаге 2.8.
+        assert_eq!(unit.position, Vec2Fixed::ZERO);
+    }
+
+    #[test]
+    fn command_for_the_current_tick_is_applied_by_the_next_step() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.step();
+        world.schedule_command(world.tick, move_to(id, 1, 2));
+
+        world.step();
+
+        let unit = world.units.get(id).expect("юнит никто не удалял");
+        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(1, 2)));
+    }
+
+    #[test]
+    fn later_command_of_the_same_tick_wins() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
+        world.schedule_command(Tick::ZERO, move_to(id, 2, 2));
+
+        world.step();
+
+        let unit = world.units.get(id).expect("юнит никто не удалял");
+        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(2, 2)));
+    }
+
+    #[test]
+    fn new_command_replaces_the_old_target() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
+        world.schedule_command(Tick::from_raw(1), move_to(id, 2, 2));
+
+        world.step();
+        world.step();
+
+        let unit = world.units.get(id).expect("юнит никто не удалял");
+        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(2, 2)));
+    }
+
+    #[test]
+    fn command_for_a_missing_unit_is_skipped() {
+        let mut world = World::new(0);
+        let bystander = world.units.spawn(Vec2Fixed::from_ints(5, 5));
+        // Юнит родился и погиб: его ячейку займёт новый с поколением 1.
+        let dead = world.units.spawn(Vec2Fixed::ZERO);
+        world.units.mark_for_removal(dead);
+        world.step();
+        let heir = world.units.spawn(Vec2Fixed::ZERO);
+        assert_eq!(heir.index, dead.index);
+
+        // Ячейки с номером 99 никогда не было.
+        let never_existed = UnitId {
+            index: 99,
+            generation: 0,
+        };
+        world.schedule_command(world.tick, move_to(never_existed, 1, 1));
+        // Приказ погибшему не должен достаться наследнику его ячейки.
+        world.schedule_command(world.tick, move_to(dead, 2, 2));
+
+        world.step();
+
+        assert!(world.commands.is_empty());
+        let bystander = world.units.get(bystander).expect("юнит никто не удалял");
+        assert_eq!(bystander.move_target, None);
+        let heir = world.units.get(heir).expect("юнит никто не удалял");
+        assert_eq!(heir.move_target, None);
+    }
+
+    #[test]
+    fn command_for_a_marked_unit_does_not_break_the_step() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.units.mark_for_removal(id);
+        world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
+
+        world.step();
+
+        // Команда применилась (до конца тика юнит жив), потом юнит удалён.
+        assert_eq!(world.units.get(id), None);
+        assert!(world.commands.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "command for a tick that has already passed")]
+    fn scheduling_a_command_for_a_past_tick_panics() {
+        let mut world = World::new(0);
+        world.step();
+        world.step();
+        world.schedule_command(Tick::from_raw(1), move_to(some_id(), 1, 1));
+    }
+}

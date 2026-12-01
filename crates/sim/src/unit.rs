@@ -26,14 +26,17 @@ pub struct UnitId {
     pub generation: u32,
 }
 
-/// Юнит. Пока у него есть только место на карте: скорость и цель движения
-/// появятся в шаге 2.8.
+/// Юнит. Пока у него есть место на карте и цель движения; ехать к цели
+/// он начнёт в шаге 2.8.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Unit {
     /// Собственный идентификатор. Повторяет номер ячейки, в которой юнит
     /// лежит, зато при обходе всех юнитов не нужно передавать его отдельно.
     pub id: UnitId,
     pub position: Vec2Fixed,
+    /// Куда юниту приказано идти. `None`: приказа нет, юнит стоит.
+    /// Записывается командой `Command::MoveTo`.
+    pub move_target: Option<Vec2Fixed>,
 }
 
 impl Unit {
@@ -42,7 +45,11 @@ impl Unit {
         // Структуры разбираются на поля целиком. Если в `Unit`, `UnitId`
         // или `Vec2Fixed` появится новое поле, эти строки перестанут
         // компилироваться и напомнят добавить его в хеш.
-        let Unit { id, position } = *self;
+        let Unit {
+            id,
+            position,
+            move_target,
+        } = *self;
         let UnitId { index, generation } = id;
         let Vec2Fixed { x, y } = position;
 
@@ -50,5 +57,16 @@ impl Unit {
         hasher.write_u32(generation);
         hasher.write_i64(x.raw());
         hasher.write_i64(y.raw());
+        // Сначала признак «цель есть», потом сама цель: иначе цель
+        // в точке (0, 0) нельзя было бы отличить от отсутствия цели.
+        match move_target {
+            Some(target) => {
+                let Vec2Fixed { x, y } = target;
+                hasher.write_bool(true);
+                hasher.write_i64(x.raw());
+                hasher.write_i64(y.raw());
+            }
+            None => hasher.write_bool(false),
+        }
     }
 }

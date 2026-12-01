@@ -11,6 +11,7 @@
 //!
 //! Продвигает мир `World::step()` из `step.rs`.
 
+use crate::command::{Command, CommandQueue};
 use crate::hash::{StateHasher, WorldHash};
 use crate::rng::Rng;
 use crate::tick::Tick;
@@ -25,6 +26,8 @@ pub struct World {
     pub units: UnitStore,
     /// Единственный источник случайности в игре.
     pub rng: Rng,
+    /// Команды, ждущие своего тика. Ставятся через `schedule_command`.
+    pub commands: CommandQueue,
 }
 
 impl World {
@@ -36,23 +39,48 @@ impl World {
             tick: Tick::ZERO,
             units: UnitStore::new(),
             rng: Rng::new(seed),
+            commands: CommandQueue::new(),
         }
+    }
+
+    /// Ставит команду на тик `tick`. Это единственный вход в симуляцию
+    /// для игрока, ИИ и реплея.
+    ///
+    /// Команда на текущий тик применится ближайшим `step()`. Команда
+    /// на уже прошедший тик это паника: она никогда бы не выполнилась,
+    /// а тихо сдвинуть её на «сейчас» значит получить прогон, который
+    /// расходится с реплеем.
+    pub fn schedule_command(&mut self, tick: Tick, command: Command) {
+        if tick < self.tick {
+            panic!(
+                "World::schedule_command: command for a tick that has already passed \
+                 (command tick {tick:?}, world tick {:?})",
+                self.tick
+            );
+        }
+        self.commands.schedule(tick, command);
     }
 
     /// Хеш всего состояния мира. Мир не меняет.
     ///
-    /// Порядок записи: тик, генератор, юниты. Порядок это часть формата
+    /// Порядок записи: тик, генератор, юниты, очередь команд. Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
     pub fn hash(&self) -> WorldHash {
         // Разбор на поля целиком: новое поле мира без строки в хеше
         // не скомпилируется.
-        let World { tick, units, rng } = self;
+        let World {
+            tick,
+            units,
+            rng,
+            commands,
+        } = self;
 
         let mut hasher = StateHasher::new();
         hasher.write_u32(tick.raw());
         hasher.write_u64(rng.state());
         units.hash_into(&mut hasher);
+        commands.hash_into(&mut hasher);
         hasher.finish()
     }
 }
@@ -62,6 +90,7 @@ mod tests {
     use super::*;
     // Явное имя: в `proptest::prelude` есть свой `Rng` (см. `rng.rs`).
     use crate::rng::Rng;
+    use crate::unit::UnitId;
     use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
 
@@ -188,27 +217,131 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x0676_4738_3605_609a));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x65b7_d042_950a_e43c));
     }
 
-    /// Выполняет одно действие над миром: создать юнит, отметить живого
-    /// или сделать шаг.
+    /// Команда «иди в точку» для коротких записей в тестах.
+    fn move_to(unit: UnitId, x: i32, y: i32) -> Command {
+        Command::MoveTo {
+            unit,
+            target: Vec2Fixed::from_ints(x, y),
+        }
+    }
+
+    #[test]
+    fn hash_depends_on_scheduled_commands() {
+        let mut world = sample_world();
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let empty_queue = world.hash();
+
+        // Команда в очереди ещё ничего не сделала, но будущее мира
+        // уже другое.
+        world.schedule_command(Tick::from_raw(10), move_to(id, 1, 2));
+        let with_command = world.hash();
+        assert_ne!(with_command, empty_queue);
+
+        // Та же команда на другой тик.
+        let mut other_tick = sample_world();
+        other_tick.units.spawn(Vec2Fixed::ZERO);
+        other_tick.schedule_command(Tick::from_raw(11), move_to(id, 1, 2));
+        assert_ne!(other_tick.hash(), with_command);
+
+        // Та же команда с другой целью.
+        let mut other_target = sample_world();
+        other_target.units.spawn(Vec2Fixed::ZERO);
+        other_target.schedule_command(Tick::from_raw(10), move_to(id, 2, 1));
+        assert_ne!(other_target.hash(), with_command);
+
+        // Та же команда другому юниту.
+        let mut other_unit = sample_world();
+        other_unit.units.spawn(Vec2Fixed::ZERO);
+        let first = UnitId {
+            index: 0,
+            generation: 0,
+        };
+        assert_ne!(first, id);
+        other_unit.schedule_command(Tick::from_raw(10), move_to(first, 1, 2));
+        assert_ne!(other_unit.hash(), with_command);
+    }
+
+    #[test]
+    fn hash_depends_on_move_target() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let without_target = world.hash();
+
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.move_target = Some(Vec2Fixed::from_ints(1, 2));
+        let with_target = world.hash();
+        assert_ne!(with_target, without_target);
+
+        // Цель в начале координат это не то же самое, что цели нет.
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.move_target = Some(Vec2Fixed::ZERO);
+        assert_ne!(world.hash(), without_target);
+        assert_ne!(world.hash(), with_target);
+    }
+
+    #[test]
+    fn applied_command_equals_target_set_by_hand() {
+        let mut commanded = World::new(0);
+        let id = commanded.units.spawn(Vec2Fixed::ZERO);
+        commanded.schedule_command(Tick::ZERO, move_to(id, 3, 4));
+        commanded.step();
+
+        let mut by_hand = World::new(0);
+        let id = by_hand.units.spawn(Vec2Fixed::ZERO);
+        by_hand.step();
+        let unit = by_hand.units.get_mut(id).expect("юнит только что создан");
+        unit.move_target = Some(Vec2Fixed::from_ints(3, 4));
+
+        assert_eq!(commanded.hash(), by_hand.hash());
+    }
+
+    #[test]
+    fn reference_hash_with_commands() {
+        // Второй эталон: в хеш попадают применённая команда (цель
+        // у юнита) и команда, которая ещё ждёт в очереди. Правила те же,
+        // что у `reference_hash`.
+        let mut world = World::new(2026);
+        let first = world.units.spawn(Vec2Fixed::from_ints(3, 4));
+        let second = world.units.spawn(Vec2Fixed::from_ints(-5, 6));
+        world.schedule_command(Tick::from_raw(2), move_to(first, 10, -20));
+        world.schedule_command(Tick::from_raw(100), move_to(second, -30, 40));
+        for _ in 0..10 {
+            world.step();
+        }
+
+        assert_eq!(world.hash(), WorldHash::from_raw(0x164c_3da8_5204_a10f));
+    }
+
+    /// Выполняет одно действие над миром: создать юнит, отметить живого,
+    /// сделать шаг или поставить живому команду на один из ближайших тиков.
     fn apply(world: &mut World, kind: u8, pick: usize, x: i32, y: i32) {
         if kind == 0 {
             world.units.spawn(Vec2Fixed::from_ints(x, y));
             return;
         }
-        if kind == 1 {
-            let mut ids = Vec::new();
-            for unit in world.units.iter() {
-                ids.push(unit.id);
-            }
-            if !ids.is_empty() {
-                world.units.mark_for_removal(ids[pick % ids.len()]);
-            }
+        if kind == 2 {
+            world.step();
             return;
         }
-        world.step();
+        let mut ids = Vec::new();
+        for unit in world.units.iter() {
+            ids.push(unit.id);
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let id = ids[pick % ids.len()];
+        if kind == 1 {
+            world.units.mark_for_removal(id);
+            return;
+        }
+        // Задержка от 0 до 4 тиков берётся из того же случайного числа.
+        let delay = x.unsigned_abs() % 5;
+        let tick = Tick::from_raw(world.tick.raw() + delay);
+        world.schedule_command(tick, move_to(id, x, y));
     }
 
     proptest! {
@@ -218,7 +351,7 @@ mod tests {
         fn same_actions_give_same_hashes(
             seed in any::<u64>(),
             actions in prop::collection::vec(
-                (0u8..3, any::<usize>(), -1000i32..1000, -1000i32..1000),
+                (0u8..4, any::<usize>(), -1000i32..1000, -1000i32..1000),
                 0..100,
             ),
         ) {

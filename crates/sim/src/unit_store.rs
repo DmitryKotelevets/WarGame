@@ -83,7 +83,11 @@ impl UnitStore {
             },
             generation: self.slots[index].generation,
         };
-        self.slots[index].unit = Some(Unit { id, position });
+        self.slots[index].unit = Some(Unit {
+            id,
+            position,
+            move_target: None,
+        });
         id
     }
 

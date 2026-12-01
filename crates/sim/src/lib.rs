@@ -13,6 +13,7 @@
 // между процессорами, а это ломает реплеи и будущую сетевую игру.
 #![deny(clippy::float_arithmetic)]
 
+pub mod command;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod hash;
