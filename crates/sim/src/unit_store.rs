@@ -202,6 +202,56 @@ impl UnitStore {
             }
         }
     }
+
+    /// Проверяет правила, верные для любого исправного хранилища после
+    /// шага. Нарушение это паника с названием правила. Функция живёт
+    /// здесь, потому что ячейки закрыты; вызывает её `check_invariants`
+    /// из `invariants.rs`. Хранилище она только читает.
+    pub fn check_invariants(&self) {
+        let UnitStore { slots } = self;
+
+        for (index, slot) in slots.iter().enumerate() {
+            match &slot.unit {
+                Some(unit) => {
+                    // Правило 1: `Unit.id` открыт и повторяет номер ячейки.
+                    // Если они разошлись, юнит по своему же идентификатору
+                    // не находится или находится чужой.
+                    if slot_index(unit.id) != index {
+                        panic!(
+                            "invariant violated: unit id index differs from its slot index \
+                             (slot {index}, unit id {:?})",
+                            unit.id
+                        );
+                    }
+                    // Правило 2: то же для поколения.
+                    if unit.id.generation != slot.generation {
+                        panic!(
+                            "invariant violated: unit id generation differs from its slot \
+                             generation (slot {index}, slot generation {}, unit id {:?})",
+                            slot.generation, unit.id
+                        );
+                    }
+                    // Правило 4: после шага отметок нет, `remove_marked`
+                    // убрал всех. Отметка, поставленная после него,
+                    // пережила бы шаг и попала в хеш.
+                    if slot.marked_for_removal {
+                        panic!(
+                            "invariant violated: removal mark left after the step \
+                             (slot {index}, unit id {:?})",
+                            unit.id
+                        );
+                    }
+                }
+                None => {
+                    // Правило 3: отметка на свободной ячейке убила бы
+                    // следующего юнита, который её займёт.
+                    if slot.marked_for_removal {
+                        panic!("invariant violated: removal mark on a free slot (slot {index})");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +451,83 @@ mod tests {
         store.slots[0].generation = u32::MAX;
         store.slots[0].marked_for_removal = true;
         store.remove_marked();
+    }
+
+    #[test]
+    fn healthy_stores_pass_the_invariant_check() {
+        // Пустое.
+        let mut store = UnitStore::new();
+        store.check_invariants();
+
+        // С юнитами.
+        let first = store.spawn(Vec2Fixed::from_ints(1, 1));
+        store.spawn(Vec2Fixed::from_ints(2, 2));
+        store.check_invariants();
+
+        // Со свободной ячейкой посередине обхода.
+        store.mark_for_removal(first);
+        store.remove_marked();
+        store.check_invariants();
+
+        // Ячейка занята повторно, поколение у юнита и у ячейки равно 1.
+        assert_eq!(store.spawn(Vec2Fixed::ZERO), id(0, 1));
+        store.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
+    fn invariant_check_catches_a_wrong_unit_index() {
+        let mut store = UnitStore::new();
+        let unit_id = store.spawn(Vec2Fixed::ZERO);
+        // Поле `Unit.id` открыто, поэтому испортить его можно снаружи.
+        let unit = store.get_mut(unit_id).expect("юнит только что создан");
+        unit.id.index = 7;
+        store.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "invariant violated: unit id generation differs from its slot generation"
+    )]
+    fn invariant_check_catches_a_wrong_unit_generation() {
+        let mut store = UnitStore::new();
+        let unit_id = store.spawn(Vec2Fixed::ZERO);
+        let unit = store.get_mut(unit_id).expect("юнит только что создан");
+        unit.id.generation = 3;
+        store.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: removal mark on a free slot")]
+    fn invariant_check_catches_a_mark_on_a_free_slot() {
+        let mut store = UnitStore::new();
+        let unit_id = store.spawn(Vec2Fixed::ZERO);
+        store.mark_for_removal(unit_id);
+        store.remove_marked();
+        // Методами такого не получить (`mark_for_removal` паникует),
+        // поэтому тест ставит отметку на свободную ячейку напрямую.
+        store.slots[0].marked_for_removal = true;
+        store.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: removal mark left after the step")]
+    fn invariant_check_catches_a_mark_that_was_not_removed() {
+        let mut store = UnitStore::new();
+        let unit_id = store.spawn(Vec2Fixed::ZERO);
+        store.mark_for_removal(unit_id);
+        // `remove_marked` не вызван: так выглядит мир, в котором система
+        // поставила отметку после удаления или удаление забыли.
+        store.check_invariants();
+    }
+
+    #[test]
+    fn invariant_check_passes_once_the_marked_are_removed() {
+        let mut store = UnitStore::new();
+        let unit_id = store.spawn(Vec2Fixed::ZERO);
+        store.mark_for_removal(unit_id);
+        store.remove_marked();
+        store.check_invariants();
     }
 
     /// Простая модель хранилища для сверки: кто сейчас жив, кто отмечен

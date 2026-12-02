@@ -11,6 +11,7 @@
 //! модуле.
 
 use crate::command::apply_commands;
+use crate::invariants::check_invariants;
 use crate::movement::move_units;
 use crate::world::World;
 
@@ -34,6 +35,14 @@ impl World {
         // тика, который сейчас считается. После шага `tick` равен числу
         // выполненных шагов.
         self.tick = self.tick.next();
+
+        // Самопроверка идёт после всего, включая счётчик: правила
+        // сформулированы для мира после шага. Только в отладочной сборке:
+        // в выпускной условие ложно и компилятор выбрасывает вызов.
+        // Это не система: мир она не меняет.
+        if cfg!(debug_assertions) {
+            check_invariants(self);
+        }
     }
 }
 

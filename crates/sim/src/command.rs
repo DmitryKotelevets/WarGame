@@ -133,6 +133,39 @@ impl CommandQueue {
             }
         }
     }
+
+    /// Проверяет правила, верные для любой исправной очереди после шага.
+    /// Нарушение это паника с названием правила. `current_tick` это
+    /// `World::tick`: очередь сама не знает, какой тик сейчас.
+    /// Вызывает её `check_invariants` из `invariants.rs`.
+    pub fn check_invariants(&self, current_tick: Tick) {
+        let CommandQueue { scheduled } = self;
+
+        // Правило 5: очередь отсортирована по тику. На это рассчитывает
+        // `take_due`: он смотрит только в начало очереди. Равные тики
+        // у соседей допустимы: это команды одного тика.
+        for pair in scheduled.windows(2) {
+            if pair[0].tick > pair[1].tick {
+                panic!(
+                    "invariant violated: command queue is not sorted by tick \
+                     ({:?} stands before {:?})",
+                    pair[0].tick, pair[1].tick
+                );
+            }
+        }
+
+        // Правило 6: команд на уже посчитанный тик нет. Такая команда
+        // не выполнилась бы никогда.
+        for scheduled_command in scheduled {
+            if scheduled_command.tick < current_tick {
+                panic!(
+                    "invariant violated: command for a past tick is still queued \
+                     (command tick {:?}, current tick {current_tick:?})",
+                    scheduled_command.tick
+                );
+            }
+        }
+    }
 }
 
 /// `CommandQueue::default()` это пустая очередь (требует clippy рядом
@@ -244,6 +277,56 @@ mod tests {
         queue.schedule(Tick::from_raw(1), move_to(some_id(), 1, 1));
         // Тик 1 пропущен: команда осталась бы в очереди навсегда.
         queue.take_due(Tick::from_raw(2));
+    }
+
+    #[test]
+    fn healthy_queues_pass_the_invariant_check() {
+        // Пустая.
+        let mut queue = CommandQueue::new();
+        queue.check_invariants(Tick::from_raw(10));
+
+        // Поставлены вперемешку, две на один тик.
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 1, 0));
+        queue.schedule(Tick::from_raw(3), move_to(some_id(), 2, 0));
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 3, 0));
+        queue.check_invariants(Tick::ZERO);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: command queue is not sorted by tick")]
+    fn invariant_check_catches_an_unsorted_queue() {
+        // `schedule` всегда вставляет на своё место, поэтому тест
+        // собирает очередь с тиками (5, 2) в обход него.
+        let queue = CommandQueue {
+            scheduled: vec![
+                ScheduledCommand {
+                    tick: Tick::from_raw(5),
+                    command: move_to(some_id(), 1, 0),
+                },
+                ScheduledCommand {
+                    tick: Tick::from_raw(2),
+                    command: move_to(some_id(), 2, 0),
+                },
+            ],
+        };
+        queue.check_invariants(Tick::ZERO);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: command for a past tick is still queued")]
+    fn invariant_check_catches_an_overdue_command() {
+        let mut queue = CommandQueue::new();
+        queue.schedule(Tick::from_raw(3), move_to(some_id(), 1, 0));
+        // Сейчас тик 4: тик 3 уже посчитан, команда не выполнится никогда.
+        queue.check_invariants(Tick::from_raw(4));
+    }
+
+    #[test]
+    fn command_for_the_current_tick_passes_the_invariant_check() {
+        let mut queue = CommandQueue::new();
+        queue.schedule(Tick::from_raw(3), move_to(some_id(), 1, 0));
+        // Тик 3 ещё не посчитан: команду применит ближайший шаг.
+        queue.check_invariants(Tick::from_raw(3));
     }
 
     #[test]

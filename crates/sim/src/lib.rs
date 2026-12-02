@@ -17,6 +17,7 @@ pub mod command;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod hash;
+pub mod invariants;
 pub mod movement;
 pub mod rng;
 pub mod step;

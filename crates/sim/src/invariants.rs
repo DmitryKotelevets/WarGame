@@ -1,0 +1,168 @@
+//! Проверка инвариантов мира.
+//!
+//! Инвариант это правило, которое верно для любого исправного мира после
+//! любого шага: например, «юнит лежит в ячейке со своим номером». Если
+//! система нарушила такое правило, мир испорчен, но заметно это станет
+//! не сразу: через тысячу тиков юнит поведёт себя странно или разойдётся
+//! хеш. Поэтому в отладочной сборке `World::step()` заканчивается этой
+//! проверкой, и нарушение даёт панику с названием правила в том же тике.
+//!
+//! Сами правила записаны рядом с данными, которые они проверяют, потому
+//! что поля хранилища и очереди закрыты:
+//! - `UnitStore::check_invariants`: юниты и ячейки;
+//! - `CommandQueue::check_invariants`: очередь команд.
+//!
+//! Здесь единая точка входа и место для будущих правил, которые связывают
+//! разные части мира (цель атаки существует, юнит внутри карты).
+//!
+//! Проверка мир только читает, поэтому на хеш и детерминизм не влияет.
+
+use crate::world::World;
+
+/// Проверяет все инварианты мира. Нарушение это паника.
+///
+/// Правила сформулированы для мира после шага. Между шагами одно из них
+/// законно нарушается: отметки на удаление ставятся снаружи и живут
+/// до конца ближайшего шага.
+///
+/// Функция открыта и собирается в любой сборке: её вызывают тесты
+/// и смогут вызывать инструменты из `tools`.
+pub fn check_invariants(world: &World) {
+    // Разбор на поля целиком: новое поле мира без строки здесь
+    // не скомпилируется (то же в `World::hash`).
+    let World {
+        tick,
+        units,
+        // Проверять нечего: любое состояние генератора допустимо.
+        rng: _,
+        commands,
+    } = world;
+
+    // У самого `tick` правил тоже нет (любой номер допустим), но он
+    // нужен очереди: она сама не знает, какой тик сейчас.
+    units.check_invariants();
+    commands.check_invariants(*tick);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crate::tick::Tick;
+    use crate::vec2::Vec2Fixed;
+
+    #[test]
+    fn empty_world_passes() {
+        let world = World::new(0);
+        check_invariants(&world);
+    }
+
+    #[test]
+    fn world_with_units_and_a_reused_slot_passes() {
+        let mut world = World::new(0);
+        let dies = world.units.spawn(Vec2Fixed::from_ints(1, 2));
+        world.units.spawn(Vec2Fixed::from_ints(3, 4));
+        check_invariants(&world);
+
+        world.units.mark_for_removal(dies);
+        world.step();
+        check_invariants(&world);
+
+        // Новый юнит занял ячейку погибшего.
+        let heir = world.units.spawn(Vec2Fixed::ZERO);
+        assert_eq!(heir.index, dies.index);
+        check_invariants(&world);
+    }
+
+    #[test]
+    fn world_with_queued_commands_passes() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.step();
+        // Одна команда на текущий тик, одна на далёкий.
+        let command = Command::MoveTo {
+            unit: id,
+            target: Vec2Fixed::from_ints(5, 5),
+        };
+        world.schedule_command(world.tick, command);
+        world.schedule_command(Tick::from_raw(50), command);
+        check_invariants(&world);
+    }
+
+    #[test]
+    fn world_passes_after_a_hundred_steps_of_movement() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.schedule_command(
+            Tick::from_raw(2),
+            Command::MoveTo {
+                unit: id,
+                target: Vec2Fixed::from_ints(10, -20),
+            },
+        );
+        for _ in 0..100 {
+            world.step();
+        }
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
+    fn check_reaches_the_unit_store() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.id.index = 7;
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: command for a past tick is still queued")]
+    fn check_passes_the_world_tick_to_the_queue() {
+        let mut world = World::new(0);
+        world.step();
+        world.step();
+        // `World::schedule_command` такую команду не пустит, поэтому
+        // тест ставит её прямо в очередь: тик 1 при тике мира 2.
+        let command = Command::MoveTo {
+            unit: crate::unit::UnitId {
+                index: 0,
+                generation: 0,
+            },
+            target: Vec2Fixed::ZERO,
+        };
+        world.commands.schedule(Tick::from_raw(1), command);
+        check_invariants(&world);
+    }
+
+    // Только в отладочной сборке: при `cargo test --release` проверки
+    // в `step()` нет, и ждать от него паники нельзя.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
+    fn step_runs_the_check_in_debug_builds() {
+        let mut world = World::new(0);
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.id.index = 7;
+        world.step();
+    }
+
+    #[test]
+    fn check_does_not_change_the_world() {
+        let mut world = World::new(9);
+        let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
+        world.schedule_command(
+            Tick::from_raw(3),
+            Command::MoveTo {
+                unit: id,
+                target: Vec2Fixed::from_ints(4, 5),
+            },
+        );
+        world.step();
+
+        let before = world.hash();
+        check_invariants(&world);
+        assert_eq!(world.hash(), before);
+    }
+}
