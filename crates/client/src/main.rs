@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 mod overlay;
 mod scene;
+mod simulation;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый
 /// вопрос в docs/decisions.md), поэтому пока рабочее. На английском,
@@ -44,12 +45,12 @@ fn main() {
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .insert_resource(tick_time)
-        .init_resource::<overlay::TickCounter>()
+        .insert_resource(simulation::new_sim_world())
         // Startup выполняется один раз перед первым кадром.
         .add_systems(Startup, (scene::setup, overlay::setup))
-        // FixedUpdate: с постоянной частотой тиков.
-        .add_systems(FixedUpdate, overlay::advance_tick)
+        // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
+        .add_systems(FixedUpdate, simulation::advance)
         // Update: один раз на каждый кадр.
-        .add_systems(Update, overlay::update_text)
+        .add_systems(Update, (simulation::controls, overlay::update_text))
         .run();
 }
