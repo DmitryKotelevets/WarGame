@@ -10,6 +10,7 @@
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 
+mod camera;
 mod overlay;
 mod scene;
 mod simulation;
@@ -48,7 +49,15 @@ fn main() {
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world())
         // Startup выполняется один раз перед первым кадром.
-        .add_systems(Startup, (scene::setup, overlay::setup, unit_view::setup))
+        .add_systems(
+            Startup,
+            (
+                scene::setup,
+                camera::setup,
+                overlay::setup,
+                unit_view::setup,
+            ),
+        )
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
         // `chain` задаёт порядок: позиции для отрисовки запоминаются
         // строго после шага.
@@ -61,6 +70,7 @@ fn main() {
             Update,
             (
                 simulation::controls,
+                camera::pan,
                 simulation::order_move,
                 unit_view::interpolate,
                 overlay::update_text,
