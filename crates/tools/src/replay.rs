@@ -1,0 +1,444 @@
+//! Реплей: сценарий вместе с версией симуляции и итоговым хешем.
+//!
+//! Реплей отвечает на вопрос «даёт ли эта сборка тот же мир, что и та,
+//! на которой прогон записан». Для этого в файле лежит всё, от чего
+//! зависит прогон (сид, юниты, приказы с тиками), и то, с чем его
+//! сверить (версия правил и хеш мира после последнего тика).
+//!
+//! Формат тот же, что у сценария (`scenario.rs`), плюс две строки:
+//!
+//! ```text
+//! version 1                 # sim::SIM_VERSION на момент записи
+//! hash 2bf63f77e1c6a86d     # хеш мира после последнего тика
+//! seed 2026
+//! ticks 10
+//! unit 3 4
+//! at 2 move 0 10 -20
+//! ```
+//!
+//! Отдельного формата нет намеренно: сценарий и реплей описывают одно
+//! и то же, и второй разбор тех же строк был бы повторением. Строки
+//! `unit` остаются в реплее, потому что команды «создать юнит»
+//! в симуляции пока нет.
+//!
+//! Записывать пока можно только прогон сценария: приказы игрока появятся
+//! вместе с клиентом, и тогда этот модуль придётся вынести из программы
+//! `tools` туда, откуда его увидит клиент.
+
+use crate::run::{RunSummary, run_scenario};
+use crate::scenario::{Scenario, parse_scenario};
+use sim::fixed::Fixed;
+use sim::hash::WorldHash;
+
+/// Записанный прогон.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Replay {
+    /// `sim::SIM_VERSION` сборки, которая записала реплей.
+    pub sim_version: u32,
+    /// Хеш мира после последнего тика.
+    pub hash: WorldHash,
+    /// С чего мир начинался и какие приказы получал.
+    pub scenario: Scenario,
+}
+
+/// Прогоняет сценарий и возвращает его реплей.
+///
+/// Сценарий передаётся во владение (без `&`): он целиком переезжает
+/// в реплей, и копировать его незачем.
+pub fn record(scenario: Scenario) -> Replay {
+    let summary = run_scenario(&scenario);
+    Replay {
+        sim_version: sim::SIM_VERSION,
+        hash: summary.hash,
+        scenario,
+    }
+}
+
+/// Текст файла реплея. `parse_replay` от этого текста возвращает
+/// реплей, равный исходному.
+pub fn write_replay(replay: &Replay) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("version {}\n", replay.sim_version));
+    text.push_str(&format!("hash {}\n", replay.hash));
+    text.push_str(&format!("seed {}\n", replay.scenario.seed));
+    text.push_str(&format!("ticks {}\n", replay.scenario.ticks));
+
+    for position in &replay.scenario.units {
+        let x = whole_coordinate(position.x);
+        let y = whole_coordinate(position.y);
+        text.push_str(&format!("unit {x} {y}\n"));
+    }
+
+    // Приказы идут в том же порядке, что в сценарии: приказы одного тика
+    // применяются в порядке постановки, и перестановка изменила бы мир.
+    for scenario_move in &replay.scenario.moves {
+        let x = whole_coordinate(scenario_move.target.x);
+        let y = whole_coordinate(scenario_move.target.y);
+        text.push_str(&format!(
+            "at {} move {} {x} {y}\n",
+            scenario_move.tick.raw(),
+            scenario_move.unit
+        ));
+    }
+
+    text
+}
+
+/// Координата целым числом, как её хранит файл.
+///
+/// Дробная или слишком большая координата это паника: записать её
+/// округлённой значит получить реплей другого мира. Из файла сценария
+/// такие не приходят, туда попадают только целые `i32`.
+fn whole_coordinate(value: Fixed) -> i32 {
+    let whole = match i32::try_from(value.floor_to_int()) {
+        Ok(whole) => whole,
+        Err(_) => panic!("write_replay: coordinate does not fit in i32"),
+    };
+    if Fixed::from_int(whole) != value {
+        panic!("write_replay: coordinate is not a whole number");
+    }
+    whole
+}
+
+/// Разбирает текст реплея. Ошибка это готовое сообщение для человека
+/// на английском, с номером строки, если ошибка в конкретной строке.
+pub fn parse_replay(text: &str) -> Result<Replay, String> {
+    // `None`, пока строка не встретилась: так видно и отсутствие
+    // строки, и её повтор (как в `parse_scenario`).
+    let mut sim_version: Option<u32> = None;
+    let mut hash: Option<WorldHash> = None;
+    // Тот же текст без строк `version` и `hash`: его разберёт
+    // `parse_scenario`. На месте убранной строки остаётся пустая, поэтому
+    // номера строк в его ошибках совпадают с номерами в файле.
+    let mut scenario_text = String::new();
+
+    for (index, line) in text.lines().enumerate() {
+        let line_number = index + 1;
+
+        let content = match line.find('#') {
+            Some(comment_start) => &line[..comment_start],
+            None => line,
+        };
+        let words: Vec<&str> = content.split_whitespace().collect();
+        let first_word = if words.is_empty() { "" } else { words[0] };
+
+        match first_word {
+            "version" => {
+                if words.len() != 2 {
+                    return Err(format!("line {line_number}: expected 'version <number>'"));
+                }
+                if sim_version.is_some() {
+                    return Err(format!("line {line_number}: 'version' is given twice"));
+                }
+                sim_version = Some(parse_version(words[1], line_number)?);
+            }
+            "hash" => {
+                if words.len() != 2 {
+                    return Err(format!(
+                        "line {line_number}: expected 'hash <16 hex digits>'"
+                    ));
+                }
+                if hash.is_some() {
+                    return Err(format!("line {line_number}: 'hash' is given twice"));
+                }
+                hash = Some(parse_hash(words[1], line_number)?);
+            }
+            // Всё остальное, включая пустые строки и ошибки, уходит
+            // разбору сценария как есть.
+            _ => scenario_text.push_str(line),
+        }
+        scenario_text.push('\n');
+    }
+
+    let sim_version = match sim_version {
+        Some(sim_version) => sim_version,
+        None => return Err("replay has no 'version' line".to_string()),
+    };
+    let hash = match hash {
+        Some(hash) => hash,
+        None => return Err("replay has no 'hash' line".to_string()),
+    };
+    let scenario = parse_scenario(&scenario_text)?;
+
+    Ok(Replay {
+        sim_version,
+        hash,
+        scenario,
+    })
+}
+
+/// Версия симуляции из одного слова.
+fn parse_version(word: &str, line_number: usize) -> Result<u32, String> {
+    match word.parse::<u32>() {
+        Ok(version) => Ok(version),
+        Err(_) => Err(format!(
+            "line {line_number}: '{word}' is not a version number"
+        )),
+    }
+}
+
+/// Хеш из одного слова: ровно 16 шестнадцатеричных цифр, как его
+/// печатает `WorldHash`.
+fn parse_hash(word: &str, line_number: usize) -> Result<WorldHash, String> {
+    let error = format!("line {line_number}: '{word}' is not a hash of 16 hex digits");
+
+    // Проверка по символам нужна до `from_str_radix`: он принял бы
+    // и короткое число, и знак `+` в начале.
+    if word.len() != 16 {
+        return Err(error);
+    }
+    for character in word.chars() {
+        if !character.is_ascii_hexdigit() {
+            return Err(error);
+        }
+    }
+    match u64::from_str_radix(word, 16) {
+        Ok(raw) => Ok(WorldHash::from_raw(raw)),
+        Err(_) => Err(error),
+    }
+}
+
+/// Прогоняет реплей заново и сверяет результат с записанным.
+/// `Ok` значит: эта сборка дала тот же хеш.
+pub fn check_replay(replay: &Replay) -> Result<RunSummary, String> {
+    // Версия проверяется до прогона: при других правилах хеш разойдётся
+    // заведомо, и сообщение «хеш не сошёлся» скрыло бы настоящую причину.
+    if replay.sim_version != sim::SIM_VERSION {
+        return Err(format!(
+            "replay was recorded by sim v{}, this build is sim v{}",
+            replay.sim_version,
+            sim::SIM_VERSION
+        ));
+    }
+
+    let summary = run_scenario(&replay.scenario);
+    if summary.hash != replay.hash {
+        return Err(format!(
+            "replay diverged: recorded hash {}, this run gives {}",
+            replay.hash, summary.hash
+        ));
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::ScenarioMove;
+    use sim::tick::Tick;
+    use sim::vec2::Vec2Fixed;
+
+    /// Хеш сценария `two_units`: эталон из `sim`
+    /// (`reference_hash_with_commands`).
+    const TWO_UNITS_HASH: u64 = 0x2bf6_3f77_e1c6_a86d;
+
+    /// Сценарий из файла репозитория. Текст вставлен при сборке.
+    fn two_units() -> Scenario {
+        parse_scenario(include_str!("../../../scenarios/two_units.txt"))
+            .expect("сценарий правильный")
+    }
+
+    fn crossing() -> Scenario {
+        parse_scenario(include_str!("../../../scenarios/crossing.txt"))
+            .expect("сценарий правильный")
+    }
+
+    /// Ошибка разбора текста. Если разбор удался, тест падает.
+    fn error_of(text: &str) -> String {
+        match parse_replay(text) {
+            Ok(replay) => panic!("реплей должен быть отвергнут, а получен {replay:?}"),
+            Err(message) => message,
+        }
+    }
+
+    #[test]
+    fn record_keeps_version_hash_and_scenario() {
+        let replay = record(two_units());
+        assert_eq!(replay.sim_version, sim::SIM_VERSION);
+        assert_eq!(replay.hash, WorldHash::from_raw(TWO_UNITS_HASH));
+        assert_eq!(replay.scenario, two_units());
+    }
+
+    #[test]
+    fn written_replay_has_the_documented_lines() {
+        let text = write_replay(&record(two_units()));
+        assert_eq!(
+            text,
+            "version 1\n\
+             hash 2bf63f77e1c6a86d\n\
+             seed 2026\n\
+             ticks 10\n\
+             unit 3 4\n\
+             unit -5 6\n\
+             at 2 move 0 10 -20\n\
+             at 100 move 1 -30 40\n"
+        );
+    }
+
+    #[test]
+    fn write_then_parse_gives_the_same_replay() {
+        // `crossing` несёт отрицательные и большие координаты и два
+        // приказа одному юниту на один тик.
+        for scenario in [two_units(), crossing()] {
+            let replay = record(scenario);
+            let parsed = parse_replay(&write_replay(&replay)).expect("реплей правильный");
+            assert_eq!(parsed, replay);
+        }
+    }
+
+    #[test]
+    fn version_and_hash_lines_may_stand_anywhere_and_carry_comments() {
+        let parsed =
+            parse_replay("seed 7\n  hash   00000000000000ff # итог\nticks 0\n\nversion 3#версия\n")
+                .expect("реплей правильный");
+        assert_eq!(parsed.sim_version, 3);
+        assert_eq!(parsed.hash, WorldHash::from_raw(0xff));
+        assert_eq!(parsed.scenario.seed, 7);
+        assert_eq!(parsed.scenario.ticks, 0);
+    }
+
+    #[test]
+    fn recorded_replay_passes_the_check() {
+        for scenario in [two_units(), crossing()] {
+            let expected = run_scenario(&scenario);
+            let replay = record(scenario);
+            assert_eq!(check_replay(&replay), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn wrong_hash_fails_the_check_and_names_both_hashes() {
+        let mut replay = record(two_units());
+        replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
+        let message = check_replay(&replay).expect_err("хеш испорчен");
+        assert!(message.contains("1111222233334444"), "{message}");
+        assert!(message.contains("2bf63f77e1c6a86d"), "{message}");
+    }
+
+    #[test]
+    fn other_version_fails_the_check_without_running() {
+        // Приказ юниту, которого нет: прогон такого сценария это паника
+        // в `run_scenario`. Раз паники нет, до прогона дело не дошло.
+        let replay = Replay {
+            sim_version: sim::SIM_VERSION + 1,
+            hash: WorldHash::from_raw(0),
+            scenario: Scenario {
+                seed: 1,
+                ticks: 1,
+                units: Vec::new(),
+                moves: vec![ScenarioMove {
+                    tick: Tick::from_raw(0),
+                    unit: 5,
+                    target: Vec2Fixed::from_ints(1, 1),
+                }],
+            },
+        };
+        let message = check_replay(&replay).expect_err("версия чужая");
+        assert_eq!(
+            message,
+            format!(
+                "replay was recorded by sim v{}, this build is sim v{}",
+                sim::SIM_VERSION + 1,
+                sim::SIM_VERSION
+            )
+        );
+    }
+
+    #[test]
+    fn version_line_errors_name_the_line() {
+        let tail = "hash 0000000000000000\nseed 1\nticks 1\n";
+        assert_eq!(
+            error_of(&format!("version 1\nversion 1\n{tail}")),
+            "line 2: 'version' is given twice"
+        );
+        assert_eq!(
+            error_of(&format!("version one\n{tail}")),
+            "line 1: 'one' is not a version number"
+        );
+        assert_eq!(
+            error_of(&format!("version -1\n{tail}")),
+            "line 1: '-1' is not a version number"
+        );
+        assert_eq!(
+            error_of(&format!("version 1 2\n{tail}")),
+            "line 1: expected 'version <number>'"
+        );
+        assert_eq!(
+            error_of(&format!("version\n{tail}")),
+            "line 1: expected 'version <number>'"
+        );
+    }
+
+    #[test]
+    fn hash_line_errors_name_the_line() {
+        let head = "version 1\nseed 1\nticks 1\n";
+        assert_eq!(
+            error_of(&format!(
+                "{head}hash 0000000000000000\nhash 0000000000000000\n"
+            )),
+            "line 5: 'hash' is given twice"
+        );
+        // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
+        for word in [
+            "2bf63f77",
+            "2bf63f77e1c6a86d0",
+            "2bf63f77e1c6a86g",
+            "+bf63f77e1c6a86d",
+        ] {
+            assert_eq!(
+                error_of(&format!("{head}hash {word}\n")),
+                format!("line 4: '{word}' is not a hash of 16 hex digits")
+            );
+        }
+        assert_eq!(
+            error_of(&format!("{head}hash 0000000000000000 1\n")),
+            "line 4: expected 'hash <16 hex digits>'"
+        );
+    }
+
+    #[test]
+    fn missing_version_or_hash_is_an_error() {
+        assert_eq!(
+            error_of("hash 0000000000000000\nseed 1\nticks 1\n"),
+            "replay has no 'version' line"
+        );
+        assert_eq!(
+            error_of("version 1\nseed 1\nticks 1\n"),
+            "replay has no 'hash' line"
+        );
+    }
+
+    #[test]
+    fn scenario_errors_keep_their_line_numbers() {
+        // Строки `version` и `hash` стоят выше ошибки: номер строки
+        // в сообщении должен остаться номером строки файла.
+        assert_eq!(
+            error_of("version 1\nhash 0000000000000000\nseed 1\nticks 1\nspawn 1 2\n"),
+            "line 5: unknown record 'spawn'"
+        );
+        assert_eq!(
+            error_of("version 1\nhash 0000000000000000\nticks 1\n"),
+            "scenario has no 'seed' line"
+        );
+    }
+
+    #[test]
+    fn scenario_parser_rejects_a_replay() {
+        // `tools run` не должен молча принять реплей и пропустить сверку.
+        let text = write_replay(&record(two_units()));
+        assert_eq!(
+            parse_scenario(&text),
+            Err("line 1: unknown record 'version'".to_string())
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "coordinate is not a whole number")]
+    fn writing_a_fractional_coordinate_panics() {
+        // Формат хранит только целые координаты. Дробную нельзя тихо
+        // округлить: реплей описывал бы другой мир.
+        let mut replay = record(two_units());
+        replay.scenario.units[0].x = Fixed::from_ratio(1, 2);
+        write_replay(&replay);
+    }
+}
