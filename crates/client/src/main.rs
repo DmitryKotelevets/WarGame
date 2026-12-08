@@ -13,6 +13,7 @@ use bevy::prelude::*;
 mod camera;
 mod camera_orbit;
 mod camera_pan;
+mod cursor;
 mod overlay;
 mod scene;
 mod simulation;
@@ -50,6 +51,7 @@ fn main() {
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world())
+        .init_resource::<cursor::CursorGround>()
         // Startup выполняется один раз перед первым кадром.
         .add_systems(
             Startup,
@@ -78,10 +80,18 @@ fn main() {
             ),
         )
         // Камера: сначала ввод меняет её состояние, потом `place` один
-        // раз ставит её по этому состоянию.
+        // раз ставит её по этому состоянию. После этого ищется точка
+        // под курсором: луч идёт уже из нового положения камеры.
         .add_systems(
             Update,
-            (camera_pan::pan, camera_orbit::zoom_and_turn, camera::place).chain(),
+            (
+                camera_pan::pan,
+                camera_orbit::zoom_and_turn,
+                camera::place,
+                cursor::track,
+                cursor::draw_marker,
+            )
+                .chain(),
         )
         .run();
 }

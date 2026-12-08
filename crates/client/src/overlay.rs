@@ -1,9 +1,11 @@
-//! Оверлей в углу экрана: FPS, номер тика и скорость симуляции.
+//! Оверлей в углу экрана: FPS, номер тика, скорость симуляции и точка
+//! на земле под курсором.
 //!
 //! Нужен, чтобы на глаз видеть две разные частоты: кадры рисуются так
 //! часто, как успевает экран, а тики идут ровно `sim::TICKS_PER_SECOND`
 //! раз в секунду на обычной скорости. Тик берётся из мира симуляции,
-//! пауза и скорость из времени Bevy (см. `simulation.rs`).
+//! пауза и скорость из времени Bevy (см. `simulation.rs`). Точка под
+//! курсором показана в осях симуляции: по ней видно, куда уйдёт приказ.
 //!
 //! Тексты на английском (решение № 22 в docs/decisions.md).
 
@@ -11,6 +13,7 @@ use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::text::FontSize;
 
+use crate::cursor::{CursorGround, sim_xy};
 use crate::simulation::SimWorld;
 
 /// Отступ текста от левого и верхнего края окна в логических пикселях.
@@ -32,7 +35,16 @@ pub struct OverlayText;
 ///
 /// На паузе третья строка это `Paused` вместо скорости: скорость
 /// сохраняется, но пока время стоит, она ни на что не влияет.
-pub fn overlay_text(fps: Option<f64>, tick: u32, paused: bool, speed: f32) -> String {
+///
+/// `cursor` это точка на земле под курсором в осях симуляции; `None`,
+/// если курсор не над землёй.
+pub fn overlay_text(
+    fps: Option<f64>,
+    tick: u32,
+    paused: bool,
+    speed: f32,
+    cursor: Option<Vec2>,
+) -> String {
     let fps_line = match fps {
         // `{fps:.0}` печатает число без дробной части с округлением.
         Some(fps) => format!("FPS: {fps:.0}"),
@@ -45,14 +57,19 @@ pub fn overlay_text(fps: Option<f64>, tick: u32, paused: bool, speed: f32) -> St
         // как целое.
         format!("Speed: {speed}x")
     };
-    format!("{fps_line}\nTick: {tick}\n{speed_line}")
+    let cursor_line = match cursor {
+        // `{:.1}` печатает один знак после запятой: дециметры.
+        Some(cursor) => format!("Cursor: {:.1}, {:.1}", cursor.x, cursor.y),
+        None => "Cursor: --".to_string(),
+    };
+    format!("{fps_line}\nTick: {tick}\n{speed_line}\n{cursor_line}")
 }
 
 /// Создаёт текст в левом верхнем углу. Выполняется один раз при запуске.
 pub fn setup(mut commands: Commands) {
     commands.spawn((
         OverlayText,
-        Text::new(overlay_text(None, 0, false, 1.0)),
+        Text::new(overlay_text(None, 0, false, 1.0, None)),
         // Шрифт не указан: берётся встроенный в Bevy (урезанный FiraMono,
         // только латиница). Он моноширинный, поэтому цифры не «прыгают».
         TextFont {
@@ -71,7 +88,8 @@ pub fn setup(mut commands: Commands) {
     ));
 }
 
-/// Каждый кадр записывает в текст свежие FPS, номер тика и скорость.
+/// Каждый кадр записывает в текст свежие FPS, номер тика, скорость
+/// и точку под курсором.
 ///
 /// `Single` означает «ровно один объект с такими компонентами». Если их
 /// окажется ноль или два, Bevy сообщит об ошибке, а не промолчит.
@@ -79,6 +97,7 @@ pub fn update_text(
     diagnostics: Res<DiagnosticsStore>,
     sim_world: Res<SimWorld>,
     virtual_time: Res<Time<Virtual>>,
+    cursor_ground: Res<CursorGround>,
     mut text: Single<&mut Text, With<OverlayText>>,
 ) {
     // Сглаженное значение: среднее за последние кадры с большим весом
@@ -88,11 +107,16 @@ pub fn update_text(
         None => None,
     };
 
+    // `map` применяет функцию к значению внутри `Some`, а `None`
+    // оставляет как есть.
+    let cursor = cursor_ground.point.map(sim_xy);
+
     let new_text = overlay_text(
         fps,
         sim_world.world.tick.raw(),
         virtual_time.is_paused(),
         virtual_time.relative_speed(),
+        cursor,
     );
 
     // Пишем только при изменении: любая запись в `Text` заставляет Bevy
@@ -109,24 +133,24 @@ mod tests {
     #[test]
     fn shows_rounded_fps_and_tick() {
         assert_eq!(
-            overlay_text(Some(59.6), 123, false, 1.0),
-            "FPS: 60\nTick: 123\nSpeed: 1x"
+            overlay_text(Some(59.6), 123, false, 1.0, None),
+            "FPS: 60\nTick: 123\nSpeed: 1x\nCursor: --"
         );
     }
 
     #[test]
     fn shows_dashes_until_fps_is_measured() {
         assert_eq!(
-            overlay_text(None, 0, false, 1.0),
-            "FPS: --\nTick: 0\nSpeed: 1x"
+            overlay_text(None, 0, false, 1.0, None),
+            "FPS: --\nTick: 0\nSpeed: 1x\nCursor: --"
         );
     }
 
     #[test]
     fn shows_the_speed_multiplier() {
         assert_eq!(
-            overlay_text(Some(60.0), 7, false, 4.0),
-            "FPS: 60\nTick: 7\nSpeed: 4x"
+            overlay_text(Some(60.0), 7, false, 4.0, None),
+            "FPS: 60\nTick: 7\nSpeed: 4x\nCursor: --"
         );
     }
 
@@ -134,8 +158,17 @@ mod tests {
     fn shows_paused_instead_of_speed() {
         // Скорость 4 сохранена, но на паузе не показывается.
         assert_eq!(
-            overlay_text(Some(60.0), 7, true, 4.0),
-            "FPS: 60\nTick: 7\nPaused"
+            overlay_text(Some(60.0), 7, true, 4.0, None),
+            "FPS: 60\nTick: 7\nPaused\nCursor: --"
+        );
+    }
+
+    #[test]
+    fn shows_the_ground_point_under_the_cursor() {
+        let cursor = Some(Vec2::new(12.34, -4.5));
+        assert_eq!(
+            overlay_text(Some(60.0), 7, false, 1.0, cursor),
+            "FPS: 60\nTick: 7\nSpeed: 1x\nCursor: 12.3, -4.5"
         );
     }
 }
