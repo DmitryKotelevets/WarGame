@@ -1,0 +1,265 @@
+//! Отрисовка юнитов: куб на каждый юнит и плавное движение между тиками.
+//!
+//! Симуляция считает 30 раз в секунду, экран рисует 60 или 120. Если
+//! ставить куб в позицию юнита как есть, он двигался бы рывками 30 раз
+//! в секунду. Поэтому куб помнит две позиции, на прошлом тике
+//! и на последнем, и каждый кадр встаёт между ними: на ту долю пути,
+//! какая часть тика уже прошла (интерполяция).
+//!
+//! Цена: куб показывает мир с опозданием до одного тика (33 мс).
+//! Угадывать будущее (экстраполяция) хуже: куб проскакивал бы точку
+//! остановки и дёргался назад.
+//!
+//! Здесь же единственное место, где числа симуляции (`Fixed`) становятся
+//! `f32` для рендера. Обратно в симуляцию `f32` не возвращается никогда.
+//!
+//! Оси (решение № 31 в docs/decisions.md): точка симуляции (x, y) это
+//! точка Bevy (x, высота, -y). Ось y симуляции уходит от камеры. Минус
+//! нужен: без него картина сверху была бы зеркальной.
+//!
+//! Кубы создаются один раз при запуске: юниты пока не появляются
+//! и не гибнут во время игры.
+
+use bevy::prelude::*;
+// У Bevy есть свой `Fixed` (метка времени с постоянным шагом,
+// `Time<Fixed>`), поэтому число симуляции получает здесь другое имя.
+use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
+use sim::unit::UnitId;
+use sim::vec2::Vec2Fixed;
+
+use crate::simulation::SimWorld;
+
+/// Сторона куба в метрах. Заметен с высоты камеры, но не закрывает сцену.
+const CUBE_SIZE: f32 = 2.0;
+
+/// Цвет куба: тёплый светлый, хорошо виден на зелёной земле.
+const CUBE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
+
+/// Куб юнита. Позиции уже в координатах Bevy: перевод из `Fixed`
+/// делается раз в тик, а не на каждом кадре.
+#[derive(Component)]
+pub struct UnitView {
+    /// Какой юнит симуляции этот куб показывает.
+    pub id: UnitId,
+    /// Где юнит был на прошлом тике.
+    pub previous: Vec3,
+    /// Где он на последнем тике.
+    pub current: Vec3,
+}
+
+/// Число симуляции как `f32` для рендера.
+///
+/// Сначала в `f64`: он хранит без потерь целые до 2^53, то есть позиции
+/// до двух миллионов единиц от центра. Потом в `f32`, которым считает
+/// видеокарта; здесь точность теряется, и для картинки это нормально.
+pub fn fixed_to_f32(value: SimFixed) -> f32 {
+    // В `SimFixed` число хранится умноженным на 2^FRACTION_BITS.
+    let scale = (1_u64 << FRACTION_BITS) as f64;
+    let units = value.raw() as f64 / scale;
+    units as f32
+}
+
+/// Точка симуляции в координатах Bevy: центр куба, стоящего на земле.
+pub fn world_position(position: Vec2Fixed) -> Vec3 {
+    Vec3::new(
+        fixed_to_f32(position.x),
+        // Центр куба на половину стороны выше земли.
+        CUBE_SIZE / 2.0,
+        -fixed_to_f32(position.y),
+    )
+}
+
+/// Создаёт по кубу на каждый юнит мира. Выполняется один раз при запуске.
+pub fn setup(
+    mut commands: Commands,
+    sim_world: Res<SimWorld>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    // Форма и материал одни на все кубы. `add` возвращает указатель
+    // на них (`Handle`), и у каждого куба своя копия указателя, а не формы.
+    let mesh = meshes.add(Cuboid::new(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE));
+    let material = materials.add(CUBE_COLOR);
+
+    for unit in sim_world.world.units.iter() {
+        let position = world_position(unit.position);
+        commands.spawn((
+            UnitView {
+                id: unit.id,
+                // До первого тика юнит никуда не двигался.
+                previous: position,
+                current: position,
+            },
+            // `clone` указателя дёшев: копируется ссылка, счётчик
+            // владельцев растёт на один. Сама форма не копируется.
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(position),
+        ));
+    }
+}
+
+/// Запоминает позиции юнитов после шага симуляции. Работает
+/// в `FixedUpdate` строго после `simulation::advance`.
+pub fn record_positions(sim_world: Res<SimWorld>, mut views: Query<&mut UnitView>) {
+    for mut view in &mut views {
+        let unit = match sim_world.world.units.get(view.id) {
+            Some(unit) => unit,
+            // Гибели юнитов ещё нет. Когда появится, куб нужно будет
+            // убирать; до тех пор оставшийся куб это ошибка, а не норма.
+            None => panic!("record_positions: unit {:?} is gone", view.id),
+        };
+        view.previous = view.current;
+        view.current = world_position(unit.position);
+    }
+}
+
+/// Каждый кадр ставит куб между позициями прошлого и последнего тика.
+pub fn interpolate(fixed_time: Res<Time<Fixed>>, mut views: Query<(&UnitView, &mut Transform)>) {
+    // Какая часть тика прошла с последнего шага: от 0 до 1.
+    // Больше 1 бывает на один кадр, когда на паузе нажата точка: тик уже
+    // лежит в копилке времени, но шаг ещё не сделан. Тогда куб ждёт
+    // в последней известной позиции, а не едет дальше неё.
+    let fraction = fixed_time.overstep_fraction().min(1.0);
+
+    for (view, mut transform) in &mut views {
+        transform.translation = view.previous.lerp(view.current, fraction);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::{advance, far_point, near_point, new_sim_world};
+    use bevy::time::TimeUpdateStrategy;
+    use sim::command::Command;
+    use sim::tick::Tick;
+    use std::time::Duration;
+
+    // Сравнение `f32` через `==` в этих тестах законно: числа с дробной
+    // частью из степеней двойки хранятся точно.
+
+    #[test]
+    fn fixed_becomes_the_same_number_in_f32() {
+        assert_eq!(fixed_to_f32(SimFixed::ZERO), 0.0);
+        assert_eq!(fixed_to_f32(SimFixed::ONE), 1.0);
+        assert_eq!(fixed_to_f32(SimFixed::from_int(-2)), -2.0);
+        assert_eq!(fixed_to_f32(SimFixed::from_ratio(1, 4)), 0.25);
+        assert_eq!(fixed_to_f32(SimFixed::from_ratio(-5, 2)), -2.5);
+    }
+
+    #[test]
+    fn sim_y_points_away_from_the_camera() {
+        assert_eq!(
+            world_position(Vec2Fixed::from_ints(3, 4)),
+            Vec3::new(3.0, CUBE_SIZE / 2.0, -4.0)
+        );
+    }
+
+    /// Приложение Bevy без окна: мир, кубы и три системы отрисовки.
+    /// Тик длится 40 мс, а не 1/30 секунды: половина от 40 мс это целое
+    /// число наносекунд, и кадры по полтика не накапливают ошибку.
+    /// Юнит получает приказ сразу, на тике 0.
+    fn test_app(frame: Duration) -> App {
+        let mut sim_world = new_sim_world();
+        let demo_unit = sim_world.demo_unit;
+        sim_world.world.schedule_command(
+            Tick::ZERO,
+            Command::MoveTo {
+                unit: demo_unit,
+                target: far_point(),
+            },
+        );
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Time::<Fixed>::from_duration(TICK))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(frame))
+            .insert_resource(sim_world)
+            // Хранилища форм и материалов в настоящем клиенте создаёт
+            // плагин рендера.
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Startup, setup)
+            .add_systems(FixedUpdate, (advance, record_positions).chain())
+            .add_systems(Update, interpolate);
+        // Первый кадр: создаются кубы, Bevy запоминает начало отсчёта.
+        app.update();
+        app
+    }
+
+    const TICK: Duration = Duration::from_millis(40);
+
+    /// Где сейчас нарисован единственный куб и что он помнит.
+    fn cube(app: &mut App) -> (Vec3, Vec3, Vec3) {
+        let mut query = app.world_mut().query::<(&UnitView, &Transform)>();
+        let (view, transform) = query.single(app.world()).expect("куб один");
+        (transform.translation, view.previous, view.current)
+    }
+
+    /// Позиция юнита в мире, в координатах Bevy.
+    fn unit_position(app: &App) -> Vec3 {
+        let sim_world = app.world().resource::<SimWorld>();
+        let unit = sim_world
+            .world
+            .units
+            .get(sim_world.demo_unit)
+            .expect("юнит существует");
+        world_position(unit.position)
+    }
+
+    #[test]
+    fn cube_starts_where_the_unit_stands() {
+        let mut app = test_app(TICK);
+        let (drawn, previous, current) = cube(&mut app);
+        assert_eq!(drawn, world_position(near_point()));
+        assert_eq!(previous, drawn);
+        assert_eq!(current, drawn);
+    }
+
+    #[test]
+    fn at_the_start_of_a_tick_the_cube_shows_the_previous_tick() {
+        // Кадр равен тику: после шага от тика не прошло ничего, доля 0.
+        let mut app = test_app(TICK);
+        for _ in 0..10 {
+            let before = unit_position(&app);
+            app.update();
+            let (drawn, previous, current) = cube(&mut app);
+            assert_eq!(previous, before);
+            assert_eq!(current, unit_position(&app));
+            assert_ne!(current, previous, "юнит едет");
+            assert_eq!(drawn, previous);
+        }
+    }
+
+    #[test]
+    fn in_the_middle_of_a_tick_the_cube_is_halfway() {
+        // Кадр равен половине тика: шаг делается на каждом втором кадре,
+        // кадр после него приходится на середину тика.
+        let mut app = test_app(TICK / 2);
+        app.update(); // полтика, шага нет
+        app.update(); // шаг, доля 0
+        app.update(); // доля 1/2
+        let (drawn, previous, current) = cube(&mut app);
+        assert_ne!(current, previous, "юнит едет");
+
+        let halfway = (previous + current) / 2.0;
+        assert!(
+            drawn.distance(halfway) < 1e-5,
+            "куб в {drawn}, середина в {halfway}"
+        );
+    }
+
+    #[test]
+    fn cube_stops_exactly_at_the_target() {
+        let mut app = test_app(TICK);
+        // Путь занимает 135 тиков; с запасом.
+        for _ in 0..150 {
+            app.update();
+        }
+        let (drawn, previous, current) = cube(&mut app);
+        assert_eq!(drawn, world_position(far_point()));
+        assert_eq!(previous, drawn);
+        assert_eq!(current, drawn);
+    }
+}

@@ -13,6 +13,7 @@ use bevy::prelude::*;
 mod overlay;
 mod scene;
 mod simulation;
+mod unit_view;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый
 /// вопрос в docs/decisions.md), поэтому пока рабочее. На английском,
@@ -47,10 +48,23 @@ fn main() {
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world())
         // Startup выполняется один раз перед первым кадром.
-        .add_systems(Startup, (scene::setup, overlay::setup))
+        .add_systems(Startup, (scene::setup, overlay::setup, unit_view::setup))
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
-        .add_systems(FixedUpdate, simulation::advance)
+        // `chain` задаёт порядок: позиции для отрисовки запоминаются
+        // строго после шага.
+        .add_systems(
+            FixedUpdate,
+            (simulation::advance, unit_view::record_positions).chain(),
+        )
         // Update: один раз на каждый кадр.
-        .add_systems(Update, (simulation::controls, overlay::update_text))
+        .add_systems(
+            Update,
+            (
+                simulation::controls,
+                simulation::order_move,
+                unit_view::interpolate,
+                overlay::update_text,
+            ),
+        )
         .run();
 }
