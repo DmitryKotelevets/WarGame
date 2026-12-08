@@ -11,6 +11,8 @@ use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 
 mod camera;
+mod camera_orbit;
+mod camera_pan;
 mod overlay;
 mod scene;
 mod simulation;
@@ -70,11 +72,16 @@ fn main() {
             Update,
             (
                 simulation::controls,
-                camera::pan,
                 simulation::order_move,
                 unit_view::interpolate,
                 overlay::update_text,
             ),
+        )
+        // Камера: сначала ввод меняет её состояние, потом `place` один
+        // раз ставит её по этому состоянию.
+        .add_systems(
+            Update,
+            (camera_pan::pan, camera_orbit::zoom_and_turn, camera::place).chain(),
         )
         .run();
 }
