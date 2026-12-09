@@ -16,6 +16,7 @@ mod camera_pan;
 mod cursor;
 mod overlay;
 mod scene;
+mod selection;
 mod simulation;
 mod unit_view;
 
@@ -52,6 +53,7 @@ fn main() {
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world())
         .init_resource::<cursor::CursorGround>()
+        .init_resource::<selection::Selection>()
         // Startup выполняется один раз перед первым кадром.
         .add_systems(
             Startup,
@@ -75,13 +77,19 @@ fn main() {
             (
                 simulation::controls,
                 simulation::order_move,
-                unit_view::interpolate,
                 overlay::update_text,
             ),
+        )
+        // Кольца выделения рисуются под кубами, поэтому после того,
+        // как кубы встали на место этого кадра.
+        .add_systems(
+            Update,
+            (unit_view::interpolate, selection::draw_rings).chain(),
         )
         // Камера: сначала ввод меняет её состояние, потом `place` один
         // раз ставит её по этому состоянию. После этого ищется точка
         // под курсором: луч идёт уже из нового положения камеры.
+        // Клик выделения читает этот луч.
         .add_systems(
             Update,
             (
@@ -90,6 +98,7 @@ fn main() {
                 camera::place,
                 cursor::track,
                 cursor::draw_marker,
+                selection::click,
             )
                 .chain(),
         )

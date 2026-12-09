@@ -1,9 +1,11 @@
 //! Точка на земле под курсором.
 //!
 //! Каждый кадр из камеры через курсор пускается луч и ищется место, где
-//! он пересекает землю. Результат лежит в ресурсе `CursorGround`.
-//! Выделение, приказ и маркер приказа (шаги 3.4-3.7) читают этот ресурс
-//! и сами лучей не пускают: расчёт живёт в одном месте.
+//! он пересекает землю. Результат лежит в ресурсе `CursorGround`: и сам
+//! луч, и точка на земле. Выделение, приказ и маркер приказа (шаги
+//! 3.4-3.7) читают этот ресурс и сами лучей не пускают: расчёт живёт
+//! в одном месте. Точка нужна приказу и маркеру, луч нужен выделению:
+//! куб выше земли, и клик по его верхней грани попадает в землю за ним.
 //!
 //! Земля это плоскость высоты 0, пока нет карты. Рельеф заменит
 //! плоскость в вехе 4.
@@ -33,10 +35,14 @@ const MARKER_LIFT: f32 = 0.05;
 /// Цвет кружка.
 const MARKER_COLOR: Color = Color::WHITE;
 
-/// Точка на земле под курсором в координатах Bevy. `None`, если
-/// курсора нет в окне или луч в землю не попадает.
+/// Что находится под курсором, в координатах Bevy.
 #[derive(Resource, Default)]
 pub struct CursorGround {
+    /// Луч из камеры через курсор. `None`, если курсора нет в окне
+    /// или камера ещё не готова.
+    pub ray: Option<Ray3d>,
+    /// Точка, где этот луч пересекает землю. `None`, если луча нет
+    /// или он в землю не попадает.
     pub point: Option<Vec3>,
 }
 
@@ -48,22 +54,15 @@ pub fn ground_point(ray: Ray3d) -> Option<Vec3> {
     ray.plane_intersection_point(Vec3::ZERO, ground)
 }
 
-/// Точка на земле под точкой окна `cursor` (логические пиксели от
+/// Луч из камеры через точку окна `cursor` (логические пиксели от
 /// левого верхнего угла).
-pub fn cursor_ground_point(
-    camera: &Camera,
-    camera_transform: &Transform,
-    cursor: Vec2,
-) -> Option<Vec3> {
+pub fn cursor_ray(camera: &Camera, camera_transform: &Transform, cursor: Vec2) -> Option<Ray3d> {
     let global_transform = GlobalTransform::from(*camera_transform);
-    match camera.viewport_to_world(&global_transform, cursor) {
-        Ok(ray) => ground_point(ray),
-        // Луч построить нельзя. Так бывает в первых кадрах, пока Bevy
-        // ещё не знает размер области вывода камеры. Точки под курсором
-        // в этот момент просто нет; это не ошибка, которую стоит прятать
-        // или от которой стоит падать.
-        Err(_) => None,
-    }
+    // Луч построить нельзя в первых кадрах, пока Bevy ещё не знает
+    // размер области вывода камеры. Луча под курсором в этот момент
+    // просто нет; это не ошибка, которую стоит прятать или от которой
+    // стоит падать. `ok()` превращает `Err` в `None`.
+    camera.viewport_to_world(&global_transform, cursor).ok()
 }
 
 /// Точка Bevy в осях симуляции: (x, высота, z) это (x, -z), решение
@@ -89,8 +88,12 @@ pub fn track(
         .single()
         .expect("track: there must be exactly one camera");
 
-    cursor_ground.point = match cursor {
-        Some(cursor) => cursor_ground_point(camera, camera_transform, cursor),
+    cursor_ground.ray = match cursor {
+        Some(cursor) => cursor_ray(camera, camera_transform, cursor),
+        None => None,
+    };
+    cursor_ground.point = match cursor_ground.ray {
+        Some(ray) => ground_point(ray),
         None => None,
     };
 }
@@ -151,6 +154,19 @@ mod tests {
     #[test]
     fn sim_y_is_minus_bevy_z() {
         assert_eq!(sim_xy(Vec3::new(3.0, 0.0, -4.0)), Vec2::new(3.0, 4.0));
+    }
+
+    /// Точка на земле под точкой окна `cursor`: луч и его пересечение
+    /// с землёй, как их по очереди считает `track`.
+    fn cursor_ground_point(
+        camera: &Camera,
+        camera_transform: &Transform,
+        cursor: Vec2,
+    ) -> Option<Vec3> {
+        match cursor_ray(camera, camera_transform, cursor) {
+            Some(ray) => ground_point(ray),
+            None => None,
+        }
     }
 
     /// Размер окна в тестах.
@@ -270,5 +286,40 @@ mod tests {
         app.world_mut().spawn((window, PrimaryWindow));
         app.update();
         assert_eq!(tracked_point(&app), None);
+    }
+
+    #[test]
+    fn with_a_ready_camera_both_the_ray_and_the_point_are_known() {
+        let mut app = test_app();
+        // Первый кадр создаёт камеру.
+        app.update();
+
+        // Заполняем то, что без рендера Bevy не посчитал.
+        let mut cameras = app.world_mut().query::<&mut Camera>();
+        let mut camera = cameras.single_mut(app.world_mut()).expect("камера одна");
+        camera.computed = camera_for_an_800_by_600_window().computed;
+
+        let mut window = Window::default();
+        window.resolution.set(WINDOW.x, WINDOW.y);
+        window.set_cursor_position(Some(WINDOW / 2.0));
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.update();
+
+        let cursor_ground = app.world().resource::<CursorGround>();
+        let ray = cursor_ground.ray.expect("курсор в окне, камера готова");
+        let point = cursor_ground.point.expect("камера смотрит на землю");
+        // Центр окна это фокус камеры, и точка лежит на луче.
+        assert!(close(point, start_rig().focus), "{point}");
+        assert_eq!(ground_point(ray), Some(point));
+    }
+
+    #[test]
+    fn cursor_outside_the_window_gives_no_ray() {
+        let mut app = test_app();
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let stale = Ray3d::new(Vec3::ONE, Dir3::NEG_Y);
+        app.world_mut().resource_mut::<CursorGround>().ray = Some(stale);
+        app.update();
+        assert!(app.world().resource::<CursorGround>().ray.is_none());
     }
 }

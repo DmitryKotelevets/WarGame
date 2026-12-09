@@ -30,7 +30,8 @@ use sim::vec2::Vec2Fixed;
 use crate::simulation::SimWorld;
 
 /// Сторона куба в метрах. Заметен с высоты камеры, но не закрывает сцену.
-const CUBE_SIZE: f32 = 2.0;
+/// По этому же размеру выделение ищет куб под курсором (`selection`).
+pub const CUBE_SIZE: f32 = 2.0;
 
 /// Цвет куба: тёплый светлый, хорошо виден на зелёной земле.
 const CUBE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
