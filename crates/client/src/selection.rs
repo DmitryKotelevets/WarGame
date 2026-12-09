@@ -4,10 +4,12 @@
 //! симуляции и в его хеш выделение не входит: оно не влияет на игру,
 //! пока игрок не отдал приказ (шаг 3.6).
 //!
-//! Левый клик по кубу выделяет его юнит, клик мимо кубов снимает
-//! выделение. Куб ищется лучом из камеры через курсор, а не по точке
-//! на земле: камера наклонена, и клик по верхней грани куба попадает
-//! в землю за ним. Луч берётся готовым из `CursorGround`.
+//! Здесь сам список, поиск куба под курсором и кольца под выделенными
+//! кубами. Ввод мышью (клик и рамка) живёт в `selection_drag`.
+//!
+//! Куб под курсором ищется лучом из камеры, а не по точке на земле:
+//! камера наклонена, и клик по верхней грани куба попадает в землю
+//! за ним.
 //!
 //! Место куба берётся из его `Transform`, то есть оттуда, где он
 //! нарисован между тиками, а не из позиции в симуляции: игрок кликает
@@ -26,7 +28,6 @@ use bevy::prelude::*;
 use bevy::shape::{Aabb3d, RayCast3d};
 use sim::unit::UnitId;
 
-use crate::cursor::CursorGround;
 use crate::unit_view::{CUBE_SIZE, UnitView};
 
 /// Радиус кольца выделения, метры. Чуть больше половины диагонали
@@ -40,8 +41,8 @@ const RING_LIFT: f32 = 0.05;
 /// Цвет кольца: зелёный, привычный для «своих» в RTS.
 const RING_COLOR: Color = Color::srgb(0.2, 1.0, 0.3);
 
-/// Выделенные юниты. Список, а не один юнит: рамка (шаг 3.5) положит
-/// сюда несколько. Клик кладёт ноль или один.
+/// Выделенные юниты. Клик кладёт сюда ноль или один, рамка сколько
+/// угодно.
 #[derive(Resource, Default)]
 pub struct Selection {
     pub units: Vec<UnitId>,
@@ -75,39 +76,6 @@ pub fn unit_under_ray(ray: Ray3d, cubes: &[(UnitId, Vec3)]) -> Option<UnitId> {
 
     // Расстояние больше не нужно: наружу идёт только юнит.
     nearest.map(|(id, _)| id)
-}
-
-/// Левый клик: выделяет юнит под курсором или снимает выделение.
-/// Работает каждый кадр после `cursor::track`.
-///
-/// Срабатывает по нажатию кнопки. В шаге 3.5 нажатие начнёт рамку,
-/// а кликом станет отпускание без сдвига.
-pub fn click(
-    buttons: Res<ButtonInput<MouseButton>>,
-    cursor_ground: Res<CursorGround>,
-    views: Query<(&UnitView, &Transform)>,
-    mut selection: ResMut<Selection>,
-) {
-    if !buttons.just_pressed(MouseButton::Left) {
-        return;
-    }
-    let ray = match cursor_ground.ray {
-        Some(ray) => ray,
-        // Луча нет: курсор вне окна или камера ещё не готова. Кликнуть
-        // по сцене в такой момент нельзя, выделение не трогаем.
-        None => return,
-    };
-
-    let mut cubes: Vec<(UnitId, Vec3)> = Vec::new();
-    for (view, transform) in &views {
-        cubes.push((view.id, transform.translation));
-    }
-
-    selection.units.clear();
-    // Клик мимо кубов оставляет список пустым: выделение снято.
-    if let Some(id) = unit_under_ray(ray, &cubes) {
-        selection.units.push(id);
-    }
 }
 
 /// Рисует кольцо на земле под каждым выделенным кубом. Работает каждый
@@ -199,89 +167,5 @@ mod tests {
         let ray = Ray3d::new(Vec3::new(-9.5, 12.0, 0.0), direction);
         let cubes = [(unit(7), cube_at(0.0, 0.0))];
         assert_eq!(unit_under_ray(ray, &cubes), Some(unit(7)));
-    }
-
-    /// Приложение Bevy без окна: один куб в начале координат и система
-    /// `click`. Луч под курсором тест задаёт сам.
-    fn test_app(ray: Option<Ray3d>) -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<Selection>()
-            .insert_resource(CursorGround { ray, point: None })
-            .add_systems(Update, click);
-        let centre = cube_at(0.0, 0.0);
-        app.world_mut().spawn((
-            UnitView {
-                id: unit(7),
-                previous: centre,
-                current: centre,
-            },
-            Transform::from_translation(centre),
-        ));
-        app
-    }
-
-    /// Кадр, в котором нажата кнопка мыши. Возвращает выделение после него.
-    fn frame_with_button(app: &mut App, button: MouseButton) -> Vec<UnitId> {
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(button);
-        app.update();
-        // Плагина ввода в тесте нет, поэтому отметку «только что нажата»
-        // снимаем сами, как он делает в конце каждого кадра.
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .reset_all();
-        selected(app)
-    }
-
-    fn selected(app: &App) -> Vec<UnitId> {
-        app.world().resource::<Selection>().units.clone()
-    }
-
-    fn select(app: &mut App, units: Vec<UnitId>) {
-        app.world_mut().resource_mut::<Selection>().units = units;
-    }
-
-    #[test]
-    fn left_click_on_a_cube_selects_its_unit() {
-        let mut app = test_app(Some(ray_down_at(0.0, 0.0)));
-        // Прежнее выделение заменяется, а не дополняется.
-        select(&mut app, vec![unit(3)]);
-        let units = frame_with_button(&mut app, MouseButton::Left);
-        assert_eq!(units, vec![unit(7)]);
-    }
-
-    #[test]
-    fn left_click_past_the_cubes_clears_the_selection() {
-        let mut app = test_app(Some(ray_down_at(10.0, 0.0)));
-        select(&mut app, vec![unit(7)]);
-        let units = frame_with_button(&mut app, MouseButton::Left);
-        assert_eq!(units, vec![]);
-    }
-
-    #[test]
-    fn without_a_click_the_selection_stays() {
-        let mut app = test_app(Some(ray_down_at(10.0, 0.0)));
-        select(&mut app, vec![unit(7)]);
-        app.update();
-        assert_eq!(selected(&app), vec![unit(7)]);
-    }
-
-    #[test]
-    fn right_click_does_not_touch_the_selection() {
-        let mut app = test_app(Some(ray_down_at(10.0, 0.0)));
-        select(&mut app, vec![unit(7)]);
-        let units = frame_with_button(&mut app, MouseButton::Right);
-        assert_eq!(units, vec![unit(7)]);
-    }
-
-    #[test]
-    fn click_without_a_ray_does_not_touch_the_selection() {
-        let mut app = test_app(None);
-        select(&mut app, vec![unit(7)]);
-        let units = frame_with_button(&mut app, MouseButton::Left);
-        assert_eq!(units, vec![unit(7)]);
     }
 }

@@ -115,8 +115,10 @@ pub fn draw_marker(cursor_ground: Res<CursorGround>, mut gizmos: Gizmos) {
     gizmos.circle(Isometry3d::new(position, flat), MARKER_RADIUS, MARKER_COLOR);
 }
 
+// Модуль тестов открыт для соседей: камерой «как в окне 800 на 600»
+// пользуются и тесты `selection_drag`.
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::camera::{camera_transform, setup, start_rig};
     use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
@@ -170,12 +172,12 @@ mod tests {
     }
 
     /// Размер окна в тестах.
-    const WINDOW: Vec2 = Vec2::new(800.0, 600.0);
+    pub const WINDOW: Vec2 = Vec2::new(800.0, 600.0);
 
     /// Камера, как после первого кадра в окне 800 на 600. Матрицу
     /// проекции и размер области вывода в настоящем клиенте заполняет
     /// Bevy; без рендера тест делает это сам.
-    fn camera_for_an_800_by_600_window() -> Camera {
+    pub fn camera_for_an_800_by_600_window() -> Camera {
         let projection = PerspectiveProjection {
             aspect_ratio: WINDOW.x / WINDOW.y,
             ..default()

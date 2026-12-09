@@ -82,6 +82,23 @@ pub fn new_sim_world() -> SimWorld {
     SimWorld { world, demo_unit }
 }
 
+/// Мир, с которого начинает клиент: `new_sim_world` и ещё четыре
+/// стоящих юнита рядом с первым, чтобы было что выделять рамкой.
+/// Временная функция: в шаге 3.6 уйдёт вместе с `demo_unit` и Enter.
+pub fn start_sim_world() -> SimWorld {
+    let mut sim_world = new_sim_world();
+    let extra_positions = [
+        Vec2Fixed::from_ints(-10, -5),
+        Vec2Fixed::from_ints(-5, -5),
+        Vec2Fixed::from_ints(-10, 0),
+        Vec2Fixed::from_ints(-5, 0),
+    ];
+    for position in extra_positions {
+        sim_world.world.units.spawn(position);
+    }
+    sim_world
+}
+
 /// Куда Enter отправит юнит: в ту из двух точек, куда он сейчас не едет
 /// и где не стоит.
 pub fn next_demo_target(unit: &Unit) -> Vec2Fixed {
@@ -214,6 +231,21 @@ mod tests {
     }
 
     /// Юнит, которым управляет Enter.
+    #[test]
+    fn start_world_has_five_units_in_different_places() {
+        let sim_world = start_sim_world();
+        let units: Vec<Unit> = sim_world.world.units.iter().copied().collect();
+        assert_eq!(units.len(), 5);
+        // Первый юнит это тот, которым управляет Enter.
+        assert_eq!(units[0].id, sim_world.demo_unit);
+        assert_eq!(units[0].position, near_point());
+        for (index, unit) in units.iter().enumerate() {
+            for other in &units[index + 1..] {
+                assert_ne!(unit.position, other.position);
+            }
+        }
+    }
+
     fn demo_unit(sim_world: &SimWorld) -> Unit {
         *sim_world
             .world

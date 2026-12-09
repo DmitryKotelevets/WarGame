@@ -17,6 +17,7 @@ mod cursor;
 mod overlay;
 mod scene;
 mod selection;
+mod selection_drag;
 mod simulation;
 mod unit_view;
 
@@ -51,9 +52,10 @@ fn main() {
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .insert_resource(tick_time)
-        .insert_resource(simulation::new_sim_world())
+        .insert_resource(simulation::start_sim_world())
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
+        .init_resource::<selection_drag::SelectionDrag>()
         // Startup выполняется один раз перед первым кадром.
         .add_systems(
             Startup,
@@ -62,6 +64,7 @@ fn main() {
                 camera::setup,
                 overlay::setup,
                 unit_view::setup,
+                selection_drag::setup_box,
             ),
         )
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
@@ -89,7 +92,8 @@ fn main() {
         // Камера: сначала ввод меняет её состояние, потом `place` один
         // раз ставит её по этому состоянию. После этого ищется точка
         // под курсором: луч идёт уже из нового положения камеры.
-        // Клик выделения читает этот луч.
+        // Выделение мышью читает этот луч, а рамка на экране рисуется
+        // по тому, что выделение мышью записало в этом же кадре.
         .add_systems(
             Update,
             (
@@ -98,7 +102,8 @@ fn main() {
                 camera::place,
                 cursor::track,
                 cursor::draw_marker,
-                selection::click,
+                selection_drag::select_with_mouse,
+                selection_drag::show_box,
             )
                 .chain(),
         )
