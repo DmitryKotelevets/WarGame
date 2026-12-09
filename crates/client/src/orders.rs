@@ -1,0 +1,300 @@
+//! Приказы игрока: правый клик по земле отправляет выделенные юниты
+//! в эту точку.
+//!
+//! Клиент сам мир не меняет. Он ставит каждому выделенному юниту команду
+//! `Command::MoveTo` через `World::schedule_command`, тем же путём, каким
+//! команды придут от ИИ и из реплея. Применит их ближайший `step()`.
+//!
+//! Здесь единственное место, где `f32` клиента становится `Fixed`
+//! симуляции (решение № 32 в docs/decisions.md). Точка клика посчитана
+//! лучом в `f32`, а цель команды это `Fixed`. Детерминизм от этого
+//! не страдает: в очередь команд и в реплей попадает уже готовый `Fixed`.
+//!
+//! Все юниты получают одну и ту же точку и встанут друг в друга:
+//! расстановка группы это шаг 6.4.
+//!
+//! Клик мимо земли приказа не даёт. Луч у горизонта пересекает плоскость
+//! высоты 0 за километры от сцены, и приказ туда увёл бы юниты навсегда.
+//! Настоящие границы появятся с картой (веха 4).
+
+use bevy::prelude::*;
+use sim::command::Command;
+// У Bevy есть свой `Fixed`, поэтому число симуляции получает другое имя,
+// как в `unit_view.rs`.
+use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
+use sim::vec2::Vec2Fixed;
+
+use crate::cursor::CursorGround;
+use crate::scene::GROUND_SIZE;
+use crate::selection::Selection;
+use crate::simulation::SimWorld;
+
+/// Число клиента как число симуляции. Обратная к `unit_view::fixed_to_f32`.
+///
+/// Считает через `f64`: он вмещает любое `f32` без потерь, и умножение
+/// на 2^32 в нём точное. Остаток мельче одной доли `Fixed` округляется.
+///
+/// Не число (`NaN`) и бесконечность это паника: точки с такой
+/// координатой под курсором быть не может, а тихий ноль отправил бы
+/// юниты в центр карты.
+pub fn f32_to_fixed(value: f32) -> SimFixed {
+    assert!(
+        value.is_finite(),
+        "f32_to_fixed: the value is not a finite number: {value}"
+    );
+    // В `SimFixed` число хранится умноженным на 2^FRACTION_BITS.
+    let scale = (1_u64 << FRACTION_BITS) as f64;
+    let raw = (f64::from(value) * scale).round();
+    SimFixed::from_raw(raw as i64)
+}
+
+/// Точка Bevy в точку симуляции: (x, высота, z) это (x, -z), решение
+/// № 31. Высота отбрасывается: симуляция плоская.
+pub fn sim_point(point: Vec3) -> Vec2Fixed {
+    Vec2Fixed::new(f32_to_fixed(point.x), f32_to_fixed(-point.z))
+}
+
+/// Лежит ли точка на квадрате земли.
+pub fn on_ground(point: Vec3) -> bool {
+    let half = GROUND_SIZE / 2.0;
+    point.x.abs() <= half && point.z.abs() <= half
+}
+
+/// Правый клик: приказ выделенным юнитам ехать в точку под курсором.
+/// Работает каждый кадр после `cursor::track` и выделения мышью.
+pub fn order_move(
+    buttons: Res<ButtonInput<MouseButton>>,
+    cursor_ground: Res<CursorGround>,
+    selection: Res<Selection>,
+    mut sim_world: ResMut<SimWorld>,
+) {
+    if !buttons.just_pressed(MouseButton::Right) {
+        return;
+    }
+    let point = match cursor_ground.point {
+        Some(point) => point,
+        // Курсор не над землёй: показывать некуда.
+        None => return,
+    };
+    if !on_ground(point) {
+        return;
+    }
+
+    let target = sim_point(point);
+    // Приказ на текущий тик: его применит ближайший `step()`. На паузе
+    // команда ждёт в очереди, пока время не пойдёт.
+    let tick = sim_world.world.tick;
+    // Команды идут в порядке списка выделения. Порядок попадает в очередь
+    // команд и в хеш мира, поэтому список выделения упорядочен
+    // (`selection_drag::units_in_rect`).
+    for &unit in &selection.units {
+        let command = Command::MoveTo { unit, target };
+        sim_world.world.schedule_command(tick, command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::new_sim_world;
+    use crate::unit_view::{fixed_to_f32, world_position};
+    use sim::unit::{Unit, UnitId};
+
+    #[test]
+    fn f32_becomes_the_same_number_in_fixed() {
+        assert_eq!(f32_to_fixed(0.0), SimFixed::ZERO);
+        assert_eq!(f32_to_fixed(1.0), SimFixed::ONE);
+        assert_eq!(f32_to_fixed(-2.0), SimFixed::from_int(-2));
+        assert_eq!(f32_to_fixed(0.25), SimFixed::from_ratio(1, 4));
+        assert_eq!(f32_to_fixed(-2.5), SimFixed::from_ratio(-5, 2));
+    }
+
+    #[test]
+    fn there_and_back_gives_the_same_f32() {
+        // Числа, которые в двоичной записи не круглые. Все они по модулю
+        // больше 1/512: у таких `f32` младший бит не мельче одной доли
+        // `Fixed` (2^-32), и перевод туда и обратно ничего не теряет.
+        for value in [0.1_f32, -0.3, 12.345, -24.999, 17.0 / 3.0] {
+            assert_eq!(fixed_to_f32(f32_to_fixed(value)), value, "{value}");
+        }
+    }
+
+    #[test]
+    fn tiny_numbers_are_rounded_to_the_nearest_fixed_step() {
+        // У 0.001 в `f32` есть биты мельче 2^-32: они округляются.
+        // Ошибка не больше половины доли `Fixed`, то есть 2^-33 метра.
+        let value = 0.001_f32;
+        let back = fixed_to_f32(f32_to_fixed(value));
+        let half_step = 0.5 / (1_u64 << FRACTION_BITS) as f32;
+        assert!((back - value).abs() <= half_step, "{back}");
+
+        // Число мельче половины доли становится нулём.
+        assert_eq!(f32_to_fixed(1.0e-12), SimFixed::ZERO);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a finite number")]
+    fn nan_is_a_panic() {
+        f32_to_fixed(f32::NAN);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a finite number")]
+    fn infinity_is_a_panic() {
+        f32_to_fixed(f32::INFINITY);
+    }
+
+    #[test]
+    fn bevy_z_is_minus_sim_y_and_height_is_dropped() {
+        let expected = Vec2Fixed::from_ints(3, 4);
+        assert_eq!(sim_point(Vec3::new(3.0, 0.0, -4.0)), expected);
+        assert_eq!(sim_point(Vec3::new(3.0, 7.0, -4.0)), expected);
+    }
+
+    #[test]
+    fn sim_point_is_the_reverse_of_world_position() {
+        let point = Vec3::new(8.5, 0.0, -3.25);
+        let back = world_position(sim_point(point));
+        assert_eq!(back.x, point.x);
+        assert_eq!(back.z, point.z);
+    }
+
+    #[test]
+    fn ground_is_a_square_around_the_origin() {
+        let half = GROUND_SIZE / 2.0;
+        assert!(on_ground(Vec3::ZERO));
+        assert!(on_ground(Vec3::new(half - 0.1, 0.0, -half + 0.1)));
+        assert!(!on_ground(Vec3::new(half + 0.1, 0.0, 0.0)));
+        assert!(!on_ground(Vec3::new(-half - 0.1, 0.0, 0.0)));
+        assert!(!on_ground(Vec3::new(0.0, 0.0, half + 0.1)));
+        assert!(!on_ground(Vec3::new(0.0, 0.0, -half - 0.1)));
+    }
+
+    /// Точка на земле, в которую тесты отдают приказ, и она же в осях
+    /// симуляции. Дроби из степеней двойки: перевод точный.
+    const CLICK: Vec3 = Vec3::new(8.5, 0.0, -3.25);
+
+    fn click_target() -> Vec2Fixed {
+        Vec2Fixed::new(SimFixed::from_ratio(17, 2), SimFixed::from_ratio(13, 4))
+    }
+
+    /// Приложение Bevy без окна: мир из пяти юнитов и система `order_move`.
+    /// Точку под курсором и выделение тест задаёт сам.
+    fn test_app(point: Option<Vec3>, selected: Vec<UnitId>) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(CursorGround { ray: None, point })
+            .insert_resource(Selection { units: selected })
+            .insert_resource(new_sim_world())
+            .add_systems(Update, order_move);
+        app
+    }
+
+    /// Идентификаторы всех пяти юнитов мира по порядку.
+    fn unit_ids() -> Vec<UnitId> {
+        let sim_world = new_sim_world();
+        sim_world.world.units.iter().map(|unit| unit.id).collect()
+    }
+
+    /// Кадр, в котором нажата кнопка мыши.
+    fn frame_with_button(app: &mut App, button: MouseButton) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(button);
+        app.update();
+        // Плагина ввода в тесте нет: отпускаем кнопку и стираем отметку
+        // «только что нажата» сами.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+    }
+
+    fn step(app: &mut App) {
+        app.world_mut().resource_mut::<SimWorld>().world.step();
+    }
+
+    fn units(app: &App) -> Vec<Unit> {
+        let sim_world = app.world().resource::<SimWorld>();
+        sim_world.world.units.iter().copied().collect()
+    }
+
+    fn world_hash(app: &App) -> sim::hash::WorldHash {
+        app.world().resource::<SimWorld>().world.hash()
+    }
+
+    #[test]
+    fn right_click_orders_the_selected_units_and_only_them() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1], ids[3]]);
+        frame_with_button(&mut app, MouseButton::Right);
+        // Команды применяет шаг мира.
+        step(&mut app);
+
+        let units = units(&app);
+        assert_eq!(units[1].move_target, Some(click_target()));
+        assert_eq!(units[3].move_target, Some(click_target()));
+        for index in [0, 2, 4] {
+            assert_eq!(units[index].move_target, None);
+        }
+    }
+
+    #[test]
+    fn ordered_units_arrive_exactly_at_the_clicked_point() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[0], ids[4]]);
+        let before = units(&app);
+        frame_with_button(&mut app, MouseButton::Right);
+
+        // Самый дальний из двух едет около 24 м; при скорости 1/4 за тик
+        // это меньше ста шагов. С запасом.
+        for _ in 0..200 {
+            step(&mut app);
+        }
+        let after = units(&app);
+        for index in [0, 4] {
+            assert_eq!(after[index].position, click_target());
+            assert_eq!(after[index].move_target, None);
+        }
+        // Остальные не сдвинулись.
+        for index in [1, 2, 3] {
+            assert_eq!(after[index], before[index]);
+        }
+    }
+
+    #[test]
+    fn right_click_without_a_selection_changes_nothing() {
+        let mut app = test_app(Some(CLICK), vec![]);
+        let before = world_hash(&app);
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(world_hash(&app), before);
+    }
+
+    #[test]
+    fn right_click_off_the_ground_changes_nothing() {
+        let ids = unit_ids();
+
+        // Курсор не над землёй.
+        let mut app = test_app(None, ids.clone());
+        let before = world_hash(&app);
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(world_hash(&app), before);
+
+        // Луч попал в плоскость далеко за краем земли.
+        let far_away = Vec3::new(0.0, 0.0, -500.0);
+        let mut app = test_app(Some(far_away), ids);
+        let before = world_hash(&app);
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(world_hash(&app), before);
+    }
+
+    #[test]
+    fn left_click_and_a_frame_without_clicks_change_nothing() {
+        let mut app = test_app(Some(CLICK), unit_ids());
+        let before = world_hash(&app);
+        app.update();
+        assert_eq!(world_hash(&app), before);
+        frame_with_button(&mut app, MouseButton::Left);
+        assert_eq!(world_hash(&app), before);
+    }
+}

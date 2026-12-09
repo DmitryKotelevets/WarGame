@@ -11,7 +11,8 @@
 //! остановки и дёргался назад.
 //!
 //! Здесь же единственное место, где числа симуляции (`Fixed`) становятся
-//! `f32` для рендера. Обратно в симуляцию `f32` не возвращается никогда.
+//! `f32` для рендера. Обратный перевод разрешён в одном месте: когда
+//! приказ игрока становится командой (модуль `orders`, решение № 32).
 //!
 //! Оси (решение № 31 в docs/decisions.md): точка симуляции (x, y) это
 //! точка Bevy (x, высота, -y). Ось y симуляции уходит от камеры. Минус
@@ -131,7 +132,7 @@ pub fn interpolate(fixed_time: Res<Time<Fixed>>, mut views: Query<(&UnitView, &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::{advance, far_point, near_point, new_sim_world};
+    use crate::simulation::advance;
     use bevy::time::TimeUpdateStrategy;
     use sim::command::Command;
     use sim::tick::Tick;
@@ -160,17 +161,18 @@ mod tests {
     /// Приложение Bevy без окна: мир, кубы и три системы отрисовки.
     /// Тик длится 40 мс, а не 1/30 секунды: половина от 40 мс это целое
     /// число наносекунд, и кадры по полтика не накапливают ошибку.
-    /// Юнит получает приказ сразу, на тике 0.
+    /// В мире один юнит; он получает приказ сразу, на тике 0.
     fn test_app(frame: Duration) -> App {
-        let mut sim_world = new_sim_world();
-        let demo_unit = sim_world.demo_unit;
-        sim_world.world.schedule_command(
+        let mut world = sim::world::World::new(1);
+        let unit = world.units.spawn(near_point());
+        world.schedule_command(
             Tick::ZERO,
             Command::MoveTo {
-                unit: demo_unit,
+                unit,
                 target: far_point(),
             },
         );
+        let sim_world = SimWorld { world };
 
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -191,6 +193,16 @@ mod tests {
 
     const TICK: Duration = Duration::from_millis(40);
 
+    /// Где юнит стоит в начале.
+    fn near_point() -> Vec2Fixed {
+        Vec2Fixed::from_ints(-15, -5)
+    }
+
+    /// Куда его шлёт приказ.
+    fn far_point() -> Vec2Fixed {
+        Vec2Fixed::from_ints(15, 10)
+    }
+
     /// Где сейчас нарисован единственный куб и что он помнит.
     fn cube(app: &mut App) -> (Vec3, Vec3, Vec3) {
         let mut query = app.world_mut().query::<(&UnitView, &Transform)>();
@@ -204,7 +216,8 @@ mod tests {
         let unit = sim_world
             .world
             .units
-            .get(sim_world.demo_unit)
+            .iter()
+            .next()
             .expect("юнит существует");
         world_position(unit.position)
     }

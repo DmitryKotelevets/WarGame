@@ -14,18 +14,15 @@
 //! На детерминизм это не влияет: время Bevy решает только, когда вызвать
 //! `step()`, а не что он сделает.
 //!
-//! Пока нет ни карты, ни выделения мышью, мир начинается с одного
-//! юнита, и Enter гоняет его между двумя точками. Приказ идёт через
-//! `World::schedule_command`, как пойдут все будущие приказы игрока.
+//! Пока нет ни карты, ни создания юнитов из игры (шаг 6.6), мир
+//! начинается с пяти стоящих юнитов. Приказы им отдаёт игрок мышью
+//! (модуль `orders`).
 //!
 //! Клавиши временные, до настраиваемых горячих клавиш (шаг 13.4):
 //! пробел это пауза, точка это один шаг на паузе, `=` и `-` меняют
-//! скорость, Enter отдаёт приказ.
+//! скорость.
 
 use bevy::prelude::*;
-use sim::command::Command;
-use sim::tick::Tick;
-use sim::unit::{Unit, UnitId};
 use sim::vec2::Vec2Fixed;
 
 /// Сид мира. Пока постоянный: выбор сида появится вместе с настройкой
@@ -40,22 +37,6 @@ const MIN_SPEED: f32 = 1.0;
 /// и печать скорости не страдают от округления.
 const MAX_SPEED: f32 = 8.0;
 
-/// На этом тике юнит получает первый приказ: через секунду после
-/// запуска, чтобы успеть увидеть его стоящим.
-const FIRST_ORDER_TICK: u32 = 30;
-
-/// Где юнит стоит в начале. Это функция, а не константа:
-/// `Vec2Fixed::from_ints` нельзя вызвать при объявлении `const`.
-pub fn near_point() -> Vec2Fixed {
-    Vec2Fixed::from_ints(-15, -5)
-}
-
-/// Куда его шлёт первый приказ. Вторая из двух точек, между которыми
-/// юнит ездит по Enter.
-pub fn far_point() -> Vec2Fixed {
-    Vec2Fixed::from_ints(15, 10)
-}
-
 /// Мир симуляции, единственный на весь клиент.
 ///
 /// Имя типа записано полностью (`sim::world::World`), потому что
@@ -63,55 +44,25 @@ pub fn far_point() -> Vec2Fixed {
 #[derive(Resource)]
 pub struct SimWorld {
     pub world: sim::world::World,
-    /// Юнит, которым управляет Enter. Временное поле: уйдёт, когда
-    /// появится выделение мышью (веха 3).
-    pub demo_unit: UnitId,
 }
 
-/// Мир в начале игры: один юнит и один приказ ему.
+/// Мир в начале игры: пять стоящих юнитов без приказов. Места выбраны
+/// так, чтобы все были видны из начального положения камеры.
 pub fn new_sim_world() -> SimWorld {
     let mut world = sim::world::World::new(SEED);
-    let demo_unit = world.units.spawn(near_point());
-    world.schedule_command(
-        Tick::from_raw(FIRST_ORDER_TICK),
-        Command::MoveTo {
-            unit: demo_unit,
-            target: far_point(),
-        },
-    );
-    SimWorld { world, demo_unit }
-}
-
-/// Мир, с которого начинает клиент: `new_sim_world` и ещё четыре
-/// стоящих юнита рядом с первым, чтобы было что выделять рамкой.
-/// Временная функция: в шаге 3.6 уйдёт вместе с `demo_unit` и Enter.
-pub fn start_sim_world() -> SimWorld {
-    let mut sim_world = new_sim_world();
-    let extra_positions = [
+    // Массив, а не константа: `Vec2Fixed::from_ints` нельзя вызвать
+    // при объявлении `const`.
+    let positions = [
+        Vec2Fixed::from_ints(-15, -5),
         Vec2Fixed::from_ints(-10, -5),
         Vec2Fixed::from_ints(-5, -5),
         Vec2Fixed::from_ints(-10, 0),
         Vec2Fixed::from_ints(-5, 0),
     ];
-    for position in extra_positions {
-        sim_world.world.units.spawn(position);
+    for position in positions {
+        world.units.spawn(position);
     }
-    sim_world
-}
-
-/// Куда Enter отправит юнит: в ту из двух точек, куда он сейчас не едет
-/// и где не стоит.
-pub fn next_demo_target(unit: &Unit) -> Vec2Fixed {
-    // Юнит «связан с дальней точкой», если едет в неё или уже приехал.
-    let bound_for_far = match unit.move_target {
-        Some(target) => target == far_point(),
-        None => unit.position == far_point(),
-    };
-    if bound_for_far {
-        near_point()
-    } else {
-        far_point()
-    }
+    SimWorld { world }
 }
 
 /// Следующая скорость: вдвое быстрее, но не больше `MAX_SPEED`.
@@ -171,33 +122,12 @@ pub fn controls(
     }
 }
 
-/// Enter: приказ юниту ехать в другую точку. Работает каждый кадр.
-pub fn order_move(keys: Res<ButtonInput<KeyCode>>, mut sim_world: ResMut<SimWorld>) {
-    if !keys.just_pressed(KeyCode::Enter) {
-        return;
-    }
-
-    let unit_id = sim_world.demo_unit;
-    let target = match sim_world.world.units.get(unit_id) {
-        Some(unit) => next_demo_target(unit),
-        // Гибели юнитов ещё нет. Когда появится, это место обязано
-        // измениться, поэтому паника, а не тихий выход.
-        None => panic!("order_move: the demo unit is gone"),
-    };
-
-    // Приказ на текущий тик: его применит ближайший `step()`.
-    let tick = sim_world.world.tick;
-    let command = Command::MoveTo {
-        unit: unit_id,
-        target,
-    };
-    sim_world.world.schedule_command(tick, command);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::time::TimeUpdateStrategy;
+    use sim::tick::Tick;
+    use sim::unit::Unit;
 
     // Сравнение `f32` через `==` здесь законно: все скорости это степени
     // двойки, они хранятся точно.
@@ -219,83 +149,28 @@ mod tests {
     }
 
     #[test]
-    fn new_world_has_one_unit_and_one_order() {
-        let sim_world = new_sim_world();
+    fn new_world_has_five_standing_units_in_different_places() {
+        let mut sim_world = new_sim_world();
         assert_eq!(sim_world.world.tick, Tick::ZERO);
-        assert_eq!(sim_world.world.units.len(), 1);
-        assert_eq!(sim_world.world.commands.len(), 1);
+        assert_eq!(sim_world.world.commands.len(), 0);
 
-        let unit = demo_unit(&sim_world);
-        assert_eq!(unit.position, near_point());
-        assert_eq!(unit.move_target, None);
-    }
-
-    /// Юнит, которым управляет Enter.
-    #[test]
-    fn start_world_has_five_units_in_different_places() {
-        let sim_world = start_sim_world();
         let units: Vec<Unit> = sim_world.world.units.iter().copied().collect();
         assert_eq!(units.len(), 5);
-        // Первый юнит это тот, которым управляет Enter.
-        assert_eq!(units[0].id, sim_world.demo_unit);
-        assert_eq!(units[0].position, near_point());
         for (index, unit) in units.iter().enumerate() {
+            assert_eq!(unit.move_target, None);
             for other in &units[index + 1..] {
                 assert_ne!(unit.position, other.position);
             }
         }
-    }
 
-    fn demo_unit(sim_world: &SimWorld) -> Unit {
-        *sim_world
-            .world
-            .units
-            .get(sim_world.demo_unit)
-            .expect("юнит существует")
-    }
-
-    #[test]
-    fn first_order_brings_the_unit_exactly_to_the_far_point() {
-        let mut sim_world = new_sim_world();
-
-        // До приказа юнит стоит.
-        for _ in 0..FIRST_ORDER_TICK {
-            sim_world.world.step();
-        }
-        assert_eq!(demo_unit(&sim_world).position, near_point());
-
-        // Считаем шаги до прибытия. Путь это корень из 30² + 15², около
-        // 33,54; при скорости 1/4 за тик это 135 шагов.
-        let mut steps = 0;
-        while demo_unit(&sim_world).position != far_point() {
-            sim_world.world.step();
-            steps += 1;
-            assert!(steps <= 200, "юнит не доехал за 200 шагов");
-        }
-        assert_eq!(steps, 135);
-        assert_eq!(demo_unit(&sim_world).move_target, None);
-    }
-
-    #[test]
-    fn next_target_is_the_point_the_unit_is_not_bound_for() {
-        let mut unit = demo_unit(&new_sim_world());
-
-        // Стоит в ближней точке.
-        assert_eq!(next_demo_target(&unit), far_point());
-        // Едет в дальнюю.
-        unit.move_target = Some(far_point());
-        assert_eq!(next_demo_target(&unit), near_point());
-        // Приехал в дальнюю.
-        unit.position = far_point();
-        unit.move_target = None;
-        assert_eq!(next_demo_target(&unit), near_point());
-        // Едет обратно в ближнюю.
-        unit.move_target = Some(near_point());
-        assert_eq!(next_demo_target(&unit), far_point());
+        // Никто никуда не едет: после шага все на своих местах.
+        sim_world.world.step();
+        let after: Vec<Unit> = sim_world.world.units.iter().copied().collect();
+        assert_eq!(after, units);
     }
 
     /// Приложение Bevy без окна: только время, расписания и две системы
-    /// этого модуля. Каждый `app.update()` это один кадр, и время за кадр
+    /// этого модуля (шаг мира и управление временем). Каждый `app.update()` это один кадр, и время за кадр
     /// задано вручную: ровно один тик. Так тест не зависит от настоящих
     /// часов.
     fn test_app() -> App {
@@ -310,7 +185,7 @@ mod tests {
             // Плагина ввода нет: клавиши тест нажимает сам.
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(FixedUpdate, advance)
-            .add_systems(Update, (controls, order_move));
+            .add_systems(Update, controls);
         app
     }
 
@@ -397,23 +272,6 @@ mod tests {
 
         frame_with_key(&mut app, KeyCode::Minus);
         assert_eq!(ticks_in_one_frame(&mut app), 2);
-    }
-
-    #[test]
-    fn enter_orders_the_unit_to_the_other_point() {
-        let mut app = test_app();
-        app.update();
-
-        // Приказ применяется шагом следующего кадра.
-        frame_with_key(&mut app, KeyCode::Enter);
-        app.update();
-        let unit = demo_unit(app.world().resource::<SimWorld>());
-        assert_eq!(unit.move_target, Some(far_point()));
-
-        frame_with_key(&mut app, KeyCode::Enter);
-        app.update();
-        let unit = demo_unit(app.world().resource::<SimWorld>());
-        assert_eq!(unit.move_target, Some(near_point()));
     }
 
     #[test]

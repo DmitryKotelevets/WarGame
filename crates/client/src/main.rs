@@ -14,6 +14,7 @@ mod camera;
 mod camera_orbit;
 mod camera_pan;
 mod cursor;
+mod orders;
 mod overlay;
 mod scene;
 mod selection;
@@ -52,7 +53,7 @@ fn main() {
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .insert_resource(tick_time)
-        .insert_resource(simulation::start_sim_world())
+        .insert_resource(simulation::new_sim_world())
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()
@@ -75,14 +76,7 @@ fn main() {
             (simulation::advance, unit_view::record_positions).chain(),
         )
         // Update: один раз на каждый кадр.
-        .add_systems(
-            Update,
-            (
-                simulation::controls,
-                simulation::order_move,
-                overlay::update_text,
-            ),
-        )
+        .add_systems(Update, (simulation::controls, overlay::update_text))
         // Кольца выделения рисуются под кубами, поэтому после того,
         // как кубы встали на место этого кадра.
         .add_systems(
@@ -94,6 +88,7 @@ fn main() {
         // под курсором: луч идёт уже из нового положения камеры.
         // Выделение мышью читает этот луч, а рамка на экране рисуется
         // по тому, что выделение мышью записало в этом же кадре.
+        // Приказ читает точку на земле и выделение.
         .add_systems(
             Update,
             (
@@ -104,6 +99,7 @@ fn main() {
                 cursor::draw_marker,
                 selection_drag::select_with_mouse,
                 selection_drag::show_box,
+                orders::order_move,
             )
                 .chain(),
         )
