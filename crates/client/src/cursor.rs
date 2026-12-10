@@ -14,26 +14,11 @@
 //! в примерах Bevy. `GlobalTransform` обновляется в конце кадра, и пока
 //! камера движется, точка отставала бы от курсора на кадр. У камеры нет
 //! родителя, поэтому её `Transform` и есть положение в мире.
-//!
-//! Кружок под курсором временный: он показывает, что луч работает,
-//! пока нет выделения и маркера приказа (шаг 3.7).
-
-use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::camera::CameraRig;
-
-/// Радиус кружка под курсором, метры.
-const MARKER_RADIUS: f32 = 0.5;
-
-/// Кружок приподнят над землёй на эту высоту (метры): линия точно
-/// в плоскости земли мерцала бы, споря с ней за пиксели.
-const MARKER_LIFT: f32 = 0.05;
-
-/// Цвет кружка.
-const MARKER_COLOR: Color = Color::WHITE;
 
 /// Что находится под курсором, в координатах Bevy.
 #[derive(Resource, Default)]
@@ -96,23 +81,6 @@ pub fn track(
         Some(ray) => ground_point(ray),
         None => None,
     };
-}
-
-/// Рисует кружок на земле под курсором. Работает каждый кадр.
-///
-/// `Gizmos` это отладочные линии Bevy: нарисованное живёт один кадр,
-/// поэтому кружок не нужно ни создавать, ни двигать, ни удалять.
-pub fn draw_marker(cursor_ground: Res<CursorGround>, mut gizmos: Gizmos) {
-    let point = match cursor_ground.point {
-        Some(point) => point,
-        None => return,
-    };
-
-    // Круг по умолчанию стоит вертикально, лицом к оси Z. Поворот
-    // на четверть оборота вокруг X кладёт его на землю.
-    let flat = Quat::from_rotation_x(FRAC_PI_2);
-    let position = point + Vec3::Y * MARKER_LIFT;
-    gizmos.circle(Isometry3d::new(position, flat), MARKER_RADIUS, MARKER_COLOR);
 }
 
 // Модуль тестов открыт для соседей: камерой «как в окне 800 на 600»

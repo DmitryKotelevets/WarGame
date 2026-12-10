@@ -25,6 +25,7 @@ use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
 use sim::vec2::Vec2Fixed;
 
 use crate::cursor::CursorGround;
+use crate::order_marker::OrderMarker;
 use crate::scene::GROUND_SIZE;
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
@@ -67,6 +68,7 @@ pub fn order_move(
     cursor_ground: Res<CursorGround>,
     selection: Res<Selection>,
     mut sim_world: ResMut<SimWorld>,
+    mut order_marker: ResMut<OrderMarker>,
 ) {
     if !buttons.just_pressed(MouseButton::Right) {
         return;
@@ -77,6 +79,11 @@ pub fn order_move(
         None => return,
     };
     if !on_ground(point) {
+        return;
+    }
+    if selection.units.is_empty() {
+        // Приказывать некому. Маркер без приказа врал бы, что кто-то
+        // поехал.
         return;
     }
 
@@ -91,6 +98,11 @@ pub fn order_move(
         let command = Command::MoveTo { unit, target };
         sim_world.world.schedule_command(tick, command);
     }
+
+    // Отклик игроку сразу, в этом же кадре: маркер в точке клика.
+    // Симуляция применит команды только на ближайшем тике.
+    order_marker.point = Some(point);
+    order_marker.age = 0.0;
 }
 
 #[cfg(test)]
@@ -187,6 +199,7 @@ mod tests {
             .insert_resource(CursorGround { ray: None, point })
             .insert_resource(Selection { units: selected })
             .insert_resource(new_sim_world())
+            .init_resource::<OrderMarker>()
             .add_systems(Update, order_move);
         app
     }
@@ -296,5 +309,60 @@ mod tests {
         assert_eq!(world_hash(&app), before);
         frame_with_button(&mut app, MouseButton::Left);
         assert_eq!(world_hash(&app), before);
+    }
+
+    /// Маркер приказа: где он и сколько ему секунд.
+    fn marker(app: &App) -> (Option<Vec3>, f32) {
+        let order_marker = app.world().resource::<OrderMarker>();
+        (order_marker.point, order_marker.age)
+    }
+
+    /// Ставит маркер, который уже успел постареть.
+    fn put_old_marker(app: &mut App, point: Vec3) {
+        let mut order_marker = app.world_mut().resource_mut::<OrderMarker>();
+        order_marker.point = Some(point);
+        order_marker.age = 0.3;
+    }
+
+    #[test]
+    fn order_puts_a_fresh_marker_at_the_clicked_point() {
+        let mut app = test_app(Some(CLICK), unit_ids());
+        assert_eq!(marker(&app), (None, 0.0));
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(marker(&app), (Some(CLICK), 0.0));
+    }
+
+    #[test]
+    fn next_order_moves_the_marker_and_makes_it_fresh_again() {
+        let mut app = test_app(Some(CLICK), unit_ids());
+        put_old_marker(&mut app, Vec3::new(-4.0, 0.0, 2.0));
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(marker(&app), (Some(CLICK), 0.0));
+    }
+
+    #[test]
+    fn without_an_order_the_marker_does_not_appear_or_change() {
+        let old = Vec3::new(-4.0, 0.0, 2.0);
+        let far_away = Vec3::new(0.0, 0.0, -500.0);
+        // Правый клик без выделения, без точки, с точкой вне земли.
+        let apps = [
+            test_app(Some(CLICK), vec![]),
+            test_app(None, unit_ids()),
+            test_app(Some(far_away), unit_ids()),
+        ];
+        for mut app in apps {
+            frame_with_button(&mut app, MouseButton::Right);
+            assert_eq!(marker(&app), (None, 0.0));
+
+            put_old_marker(&mut app, old);
+            frame_with_button(&mut app, MouseButton::Right);
+            assert_eq!(marker(&app), (Some(old), 0.3));
+        }
+
+        // Левый клик это не приказ.
+        let mut app = test_app(Some(CLICK), unit_ids());
+        put_old_marker(&mut app, old);
+        frame_with_button(&mut app, MouseButton::Left);
+        assert_eq!(marker(&app), (Some(old), 0.3));
     }
 }

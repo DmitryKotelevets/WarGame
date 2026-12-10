@@ -14,6 +14,7 @@ mod camera;
 mod camera_orbit;
 mod camera_pan;
 mod cursor;
+mod order_marker;
 mod orders;
 mod overlay;
 mod scene;
@@ -57,6 +58,7 @@ fn main() {
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()
+        .init_resource::<order_marker::OrderMarker>()
         // Startup выполняется один раз перед первым кадром.
         .add_systems(
             Startup,
@@ -88,7 +90,9 @@ fn main() {
         // под курсором: луч идёт уже из нового положения камеры.
         // Выделение мышью читает этот луч, а рамка на экране рисуется
         // по тому, что выделение мышью записало в этом же кадре.
-        // Приказ читает точку на земле и выделение.
+        // Приказ читает точку на земле и выделение. Маркер приказа
+        // рисуется сразу за приказом, в том же кадре, и только потом
+        // стареет: в кадре клика он виден в полном размере.
         .add_systems(
             Update,
             (
@@ -96,10 +100,11 @@ fn main() {
                 camera_orbit::zoom_and_turn,
                 camera::place,
                 cursor::track,
-                cursor::draw_marker,
                 selection_drag::select_with_mouse,
                 selection_drag::show_box,
                 orders::order_move,
+                order_marker::draw,
+                order_marker::age,
             )
                 .chain(),
         )
