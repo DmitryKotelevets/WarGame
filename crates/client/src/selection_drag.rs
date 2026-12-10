@@ -23,6 +23,7 @@ use sim::unit::UnitId;
 
 use crate::camera::CameraRig;
 use crate::cursor::CursorGround;
+use crate::inspector::PointerOverUi;
 use crate::selection::{Selection, unit_under_ray};
 use crate::unit_view::UnitView;
 
@@ -100,11 +101,18 @@ pub fn screen_point(camera: &Camera, camera_transform: &Transform, point: Vec3) 
 
 /// Следит за левой кнопкой мыши и меняет выделение, когда её отпустили.
 /// Работает каждый кадр после `cursor::track`.
+// У системы восемь параметров, а clippy считает подозрительными функции
+// длиннее семи. Параметры системы Bevy это список того, что она читает
+// и пишет, а не аргументы, которые кто-то передаёт руками, поэтому
+// проверка здесь выключена. Если список вырастет ещё, систему стоит
+// разделить на «следить за кнопкой» и «менять выделение».
+#[allow(clippy::too_many_arguments)]
 pub fn select_with_mouse(
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &Transform), With<CameraRig>>,
     cursor_ground: Res<CursorGround>,
+    pointer_over_ui: Res<PointerOverUi>,
     views: Query<(&UnitView, &Transform)>,
     mut drag: ResMut<SelectionDrag>,
     mut selection: ResMut<Selection>,
@@ -118,6 +126,12 @@ pub fn select_with_mouse(
     // Нажатие: начало возможной рамки. Нажать можно только там, где
     // есть курсор.
     if buttons.just_pressed(MouseButton::Left) {
+        if pointer_over_ui.over {
+            // Нажали на отладочное окно, а не на сцену. Проверяется
+            // только нажатие: рамка, начатая на сцене и отпущенная над
+            // окном, завершится как обычно.
+            return;
+        }
         if let Some(cursor) = cursor {
             drag.start = Some(cursor);
             drag.current = cursor;
@@ -318,6 +332,7 @@ mod tests {
             .init_resource::<CursorGround>()
             .init_resource::<Selection>()
             .init_resource::<SelectionDrag>()
+            .init_resource::<PointerOverUi>()
             .add_systems(Startup, setup_box)
             .add_systems(Update, (track, select_with_mouse, show_box).chain());
 
@@ -505,5 +520,45 @@ mod tests {
 
         release(&mut app, MouseButton::Left);
         assert!(!box_node(&mut app).1, "после отпускания рамка скрыта");
+    }
+
+    fn set_pointer_over_ui(app: &mut App, over: bool) {
+        app.world_mut().resource_mut::<PointerOverUi>().over = over;
+    }
+
+    #[test]
+    fn press_over_a_debug_window_starts_neither_a_click_nor_a_box() {
+        let mut app = test_app();
+        select(&mut app, vec![unit(2)]);
+        set_pointer_over_ui(&mut app, true);
+
+        // Клик на месте над кубом.
+        move_cursor(&mut app, Some(cube_on_screen(1)));
+        press(&mut app, MouseButton::Left);
+        release(&mut app, MouseButton::Left);
+        assert_eq!(selected(&app), vec![unit(2)]);
+
+        // Протяжка через два куба.
+        let margin = Vec2::new(30.0, 30.0);
+        move_cursor(&mut app, Some(cube_on_screen(0) - margin));
+        press(&mut app, MouseButton::Left);
+        move_cursor(&mut app, Some(cube_on_screen(1) + margin));
+        frame(&mut app);
+        assert!(!box_node(&mut app).1, "рамки на экране нет");
+        release(&mut app, MouseButton::Left);
+        assert_eq!(selected(&app), vec![unit(2)]);
+    }
+
+    #[test]
+    fn box_started_on_the_scene_ends_normally_over_a_debug_window() {
+        let mut app = test_app();
+        let margin = Vec2::new(30.0, 30.0);
+        move_cursor(&mut app, Some(cube_on_screen(0) - margin));
+        press(&mut app, MouseButton::Left);
+        move_cursor(&mut app, Some(cube_on_screen(1) + margin));
+        set_pointer_over_ui(&mut app, true);
+        frame(&mut app);
+        release(&mut app, MouseButton::Left);
+        assert_eq!(selected(&app), vec![unit(0), unit(1)]);
     }
 }

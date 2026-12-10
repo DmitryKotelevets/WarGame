@@ -1,0 +1,248 @@
+//! Инспектор выделенного юнита: отладочное окно с его данными из мира
+//! симуляции.
+//!
+//! Окно нарисовано библиотекой egui через крейт `bevy_egui` (решение
+//! № 33 в docs/decisions.md). Интерфейс egui описывается заново каждый
+//! кадр обычным кодом: «окно, в нём такие строки». Хранить и обновлять
+//! виджеты не нужно, поэтому для отладочных панелей он удобнее
+//! интерфейса Bevy.
+//!
+//! Что показать, решает обычная функция `inspector_lines`: её можно
+//! проверить тестом. Система `show` только выводит готовые строки.
+//!
+//! При нескольких выделенных показано их число и данные первого юнита
+//! списка: блок на каждого при рамке на сотню юнитов не поместился бы
+//! на экран.
+//!
+//! Здесь же ресурс `PointerOverUi`: «курсор над отладочным окном».
+//! Выделение и приказы смотрят на него и не реагируют на нажатия по окну.
+//! Остальной клиент про egui не знает.
+//!
+//! Тексты на английском (решение № 22).
+
+use bevy::prelude::*;
+use bevy_egui::input::EguiWantsInput;
+use bevy_egui::{EguiContexts, egui};
+use sim::unit::UnitId;
+use sim::unit_store::UnitStore;
+use sim::vec2::Vec2Fixed;
+
+use crate::selection::Selection;
+use crate::simulation::SimWorld;
+use crate::unit_view::fixed_to_f32;
+
+/// Курсор над отладочным окном egui (или тащит его). Обновляется раз
+/// в кадр системой `track_pointer_over_ui`.
+///
+/// Отдельный ресурс, а не чтение `EguiWantsInput` прямо в системах мыши:
+/// так про egui знает только этот модуль, а в тестах значение можно
+/// выставить вручную.
+#[derive(Resource, Default)]
+pub struct PointerOverUi {
+    pub over: bool,
+}
+
+/// Число метров с двумя знаками после запятой.
+fn metres(value: f32) -> String {
+    let text = format!("{value:.2}");
+    // Число чуть меньше нуля после округления печатается как `-0.00`.
+    if text == "-0.00" {
+        return "0.00".to_string();
+    }
+    text
+}
+
+/// Точка симуляции как `x, y` в метрах.
+fn point_text(point: Vec2Fixed) -> String {
+    let x = metres(fixed_to_f32(point.x));
+    let y = metres(fixed_to_f32(point.y));
+    format!("{x}, {y}")
+}
+
+/// Строки окна инспектора. Пустой список: показывать нечего, окна нет.
+///
+/// Юнит из выделения, которого нет в мире, это паника. Гибели юнитов
+/// ещё нет (шаг 7.7); когда появится, выделение нужно будет чистить,
+/// и до тех пор такой случай означает ошибку, а не норму.
+pub fn inspector_lines(selected: &[UnitId], units: &UnitStore) -> Vec<String> {
+    // `first` даёт первый элемент среза или `None`, если срез пуст.
+    let first = match selected.first() {
+        Some(first) => *first,
+        None => return Vec::new(),
+    };
+    let unit = match units.get(first) {
+        Some(unit) => unit,
+        None => panic!("inspector_lines: selected unit {first:?} is not in the world"),
+    };
+
+    let target_line = match unit.move_target {
+        Some(target) => format!("Target: {}", point_text(target)),
+        None => "Target: none".to_string(),
+    };
+    let state_line = match unit.move_target {
+        Some(_) => "State: moving",
+        None => "State: standing",
+    };
+
+    vec![
+        format!("Selected: {}", selected.len()),
+        format!(
+            "Unit: index {}, generation {}",
+            unit.id.index, unit.id.generation
+        ),
+        format!("Position: {}", point_text(unit.position)),
+        target_line,
+        state_line.to_string(),
+    ]
+}
+
+/// Запоминает, занят ли курсор отладочным окном. Работает каждый кадр
+/// перед системами мыши.
+///
+/// Значение отстаёт на кадр: egui узнаёт, что курсор над окном, когда
+/// рисует это окно, то есть после систем `Update`.
+pub fn track_pointer_over_ui(
+    egui_input: Res<EguiWantsInput>,
+    mut pointer_over_ui: ResMut<PointerOverUi>,
+) {
+    pointer_over_ui.over = egui_input.wants_pointer_input();
+}
+
+/// Рисует окно инспектора. Работает в расписании `EguiPrimaryContextPass`:
+/// в нём `bevy_egui` принимает описание интерфейса главного окна.
+///
+/// Возвращает `Result`: контекста egui может не быть в первых кадрах
+/// или после закрытия окна, и `?` передаёт эту ошибку Bevy.
+pub fn show(
+    mut contexts: EguiContexts,
+    selection: Res<Selection>,
+    sim_world: Res<SimWorld>,
+) -> Result {
+    let lines = inspector_lines(&selection.units, &sim_world.world.units);
+    if lines.is_empty() {
+        return Ok(());
+    }
+
+    let context = contexts.ctx_mut()?;
+    egui::Window::new("Unit")
+        // Размер окна задаёт текст; тянуть за угол незачем.
+        .resizable(false)
+        .show(context, |ui| {
+            for line in &lines {
+                ui.label(line.as_str());
+            }
+        });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::command::Command;
+    use sim::fixed::Fixed as SimFixed;
+    use sim::tick::Tick;
+
+    /// Мир с тремя юнитами. Второй стоит в точке с дробными
+    /// и отрицательными координатами.
+    fn world_with_three_units() -> (sim::world::World, Vec<UnitId>) {
+        let mut world = sim::world::World::new(1);
+        let ids = vec![
+            world.units.spawn(Vec2Fixed::from_ints(3, 4)),
+            world.units.spawn(Vec2Fixed::new(
+                SimFixed::from_ratio(-17, 4),
+                SimFixed::from_ratio(25, 2),
+            )),
+            world.units.spawn(Vec2Fixed::from_ints(0, -7)),
+        ];
+        (world, ids)
+    }
+
+    #[test]
+    fn nothing_selected_gives_no_lines() {
+        let (world, _) = world_with_three_units();
+        assert_eq!(inspector_lines(&[], &world.units), Vec::<String>::new());
+    }
+
+    #[test]
+    fn standing_unit_shows_its_id_and_position() {
+        let (world, ids) = world_with_three_units();
+        assert_eq!(
+            inspector_lines(&[ids[0]], &world.units),
+            vec![
+                "Selected: 1",
+                "Unit: index 0, generation 0",
+                "Position: 3.00, 4.00",
+                "Target: none",
+                "State: standing",
+            ]
+        );
+    }
+
+    #[test]
+    fn negative_and_fractional_coordinates_are_printed_with_two_digits() {
+        let (world, ids) = world_with_three_units();
+        let lines = inspector_lines(&[ids[1]], &world.units);
+        assert_eq!(lines[1], "Unit: index 1, generation 0");
+        assert_eq!(lines[2], "Position: -4.25, 12.50");
+    }
+
+    #[test]
+    fn zero_is_never_printed_with_a_minus() {
+        assert_eq!(metres(0.0), "0.00");
+        assert_eq!(metres(-0.0), "0.00");
+        assert_eq!(metres(-0.001), "0.00");
+        assert_eq!(metres(-0.01), "-0.01");
+    }
+
+    #[test]
+    fn ordered_unit_shows_its_target_and_moves() {
+        let (mut world, ids) = world_with_three_units();
+        world.schedule_command(
+            Tick::ZERO,
+            Command::MoveTo {
+                unit: ids[0],
+                target: Vec2Fixed::from_ints(15, 10),
+            },
+        );
+        world.step();
+
+        let lines = inspector_lines(&[ids[0]], &world.units);
+        assert_eq!(lines[3], "Target: 15.00, 10.00");
+        assert_eq!(lines[4], "State: moving");
+        // За шаг юнит сдвинулся с места.
+        assert_ne!(lines[2], "Position: 3.00, 4.00");
+    }
+
+    #[test]
+    fn several_selected_show_the_count_and_the_first_unit() {
+        let (world, ids) = world_with_three_units();
+        let lines = inspector_lines(&[ids[2], ids[0], ids[1]], &world.units);
+        assert_eq!(lines[0], "Selected: 3");
+        assert_eq!(lines[1], "Unit: index 2, generation 0");
+        assert_eq!(lines[2], "Position: 0.00, -7.00");
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in the world")]
+    fn selected_unit_missing_from_the_world_is_a_panic() {
+        let (world, _) = world_with_three_units();
+        let stranger = UnitId {
+            index: 99,
+            generation: 0,
+        };
+        inspector_lines(&[stranger], &world.units);
+    }
+
+    #[test]
+    fn pointer_over_ui_copies_what_egui_says() {
+        // `EguiWantsInput` по умолчанию: курсор не над окном. Выставить
+        // в нём «над окном» тест не может: поля закрыты.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<EguiWantsInput>()
+            .insert_resource(PointerOverUi { over: true })
+            .add_systems(Update, track_pointer_over_ui);
+        app.update();
+        assert!(!app.world().resource::<PointerOverUi>().over);
+    }
+}

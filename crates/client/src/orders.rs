@@ -25,6 +25,7 @@ use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
 use sim::vec2::Vec2Fixed;
 
 use crate::cursor::CursorGround;
+use crate::inspector::PointerOverUi;
 use crate::order_marker::OrderMarker;
 use crate::scene::GROUND_SIZE;
 use crate::selection::Selection;
@@ -66,11 +67,16 @@ pub fn on_ground(point: Vec3) -> bool {
 pub fn order_move(
     buttons: Res<ButtonInput<MouseButton>>,
     cursor_ground: Res<CursorGround>,
+    pointer_over_ui: Res<PointerOverUi>,
     selection: Res<Selection>,
     mut sim_world: ResMut<SimWorld>,
     mut order_marker: ResMut<OrderMarker>,
 ) {
     if !buttons.just_pressed(MouseButton::Right) {
+        return;
+    }
+    if pointer_over_ui.over {
+        // Кликнули по отладочному окну, а не по земле под ним.
         return;
     }
     let point = match cursor_ground.point {
@@ -200,6 +206,7 @@ mod tests {
             .insert_resource(Selection { units: selected })
             .insert_resource(new_sim_world())
             .init_resource::<OrderMarker>()
+            .init_resource::<PointerOverUi>()
             .add_systems(Update, order_move);
         app
     }
@@ -364,5 +371,15 @@ mod tests {
         put_old_marker(&mut app, old);
         frame_with_button(&mut app, MouseButton::Left);
         assert_eq!(marker(&app), (Some(old), 0.3));
+    }
+
+    #[test]
+    fn right_click_over_a_debug_window_is_not_an_order() {
+        let mut app = test_app(Some(CLICK), unit_ids());
+        app.world_mut().resource_mut::<PointerOverUi>().over = true;
+        let before = world_hash(&app);
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(world_hash(&app), before);
+        assert_eq!(marker(&app), (None, 0.0));
     }
 }

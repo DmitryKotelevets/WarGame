@@ -9,11 +9,13 @@
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
+use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 
 mod camera;
 mod camera_orbit;
 mod camera_pan;
 mod cursor;
+mod inspector;
 mod order_marker;
 mod orders;
 mod overlay;
@@ -53,12 +55,16 @@ fn main() {
         .add_plugins(DefaultPlugins.set(window_plugin))
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        // Отладочные окна egui. Сам ничего не показывает: окна рисуют
+        // системы в расписании `EguiPrimaryContextPass`.
+        .add_plugins(EguiPlugin::default())
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world())
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()
         .init_resource::<order_marker::OrderMarker>()
+        .init_resource::<inspector::PointerOverUi>()
         // Startup выполняется один раз перед первым кадром.
         .add_systems(
             Startup,
@@ -100,6 +106,7 @@ fn main() {
                 camera_orbit::zoom_and_turn,
                 camera::place,
                 cursor::track,
+                inspector::track_pointer_over_ui,
                 selection_drag::select_with_mouse,
                 selection_drag::show_box,
                 orders::order_move,
@@ -108,5 +115,7 @@ fn main() {
             )
                 .chain(),
         )
+        // Проход egui по главному окну: здесь рисуются отладочные окна.
+        .add_systems(EguiPrimaryContextPass, inspector::show)
         .run();
 }
