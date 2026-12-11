@@ -140,12 +140,13 @@ mod tests {
     use super::*;
     use sim::command::Command;
     use sim::fixed::Fixed as SimFixed;
+    use sim::map::Map;
     use sim::tick::Tick;
 
     /// Мир с тремя юнитами. Второй стоит в точке с дробными
     /// и отрицательными координатами.
     fn world_with_three_units() -> (sim::world::World, Vec<UnitId>) {
-        let mut world = sim::world::World::new(1);
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
         let ids = vec![
             world.units.spawn(Vec2Fixed::from_ints(3, 4)),
             world.units.spawn(Vec2Fixed::new(

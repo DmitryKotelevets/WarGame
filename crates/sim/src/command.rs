@@ -196,6 +196,7 @@ pub fn apply_commands(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::Map;
 
     /// Команда «иди в точку» для коротких записей в тестах.
     fn move_to(unit: UnitId, x: i32, y: i32) -> Command {
@@ -331,7 +332,7 @@ mod tests {
 
     #[test]
     fn move_command_is_applied_on_its_tick() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.schedule_command(Tick::from_raw(3), move_to(id, 7, -8));
 
@@ -352,7 +353,7 @@ mod tests {
 
     #[test]
     fn command_for_the_current_tick_is_applied_by_the_next_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.step();
         world.schedule_command(world.tick, move_to(id, 1, 2));
@@ -365,7 +366,7 @@ mod tests {
 
     #[test]
     fn later_command_of_the_same_tick_wins() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
         world.schedule_command(Tick::ZERO, move_to(id, 2, 2));
@@ -378,7 +379,7 @@ mod tests {
 
     #[test]
     fn new_command_replaces_the_old_target() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
         world.schedule_command(Tick::from_raw(1), move_to(id, 2, 2));
@@ -392,7 +393,7 @@ mod tests {
 
     #[test]
     fn command_for_a_missing_unit_is_skipped() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let bystander = world.units.spawn(Vec2Fixed::from_ints(5, 5));
         // Юнит родился и погиб: его ячейку займёт новый с поколением 1.
         let dead = world.units.spawn(Vec2Fixed::ZERO);
@@ -421,7 +422,7 @@ mod tests {
 
     #[test]
     fn command_for_a_marked_unit_does_not_break_the_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.units.mark_for_removal(id);
         world.schedule_command(Tick::ZERO, move_to(id, 1, 1));
@@ -436,7 +437,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "command for a tick that has already passed")]
     fn scheduling_a_command_for_a_past_tick_panics() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         world.step();
         world.step();
         world.schedule_command(Tick::from_raw(1), move_to(some_id(), 1, 1));

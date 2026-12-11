@@ -48,6 +48,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::map::Map;
     use crate::tick::Tick;
     use crate::unit::UnitId;
     use crate::vec2::Vec2Fixed;
@@ -55,14 +56,14 @@ mod tests {
 
     #[test]
     fn step_advances_tick_by_one() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         world.step();
         assert_eq!(world.tick, Tick::from_raw(1));
     }
 
     #[test]
     fn hundred_steps_give_tick_hundred() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         for _ in 0..100 {
             world.step();
         }
@@ -71,7 +72,7 @@ mod tests {
 
     #[test]
     fn step_in_empty_world_keeps_it_empty() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         world.step();
         assert!(world.units.is_empty());
     }
@@ -79,7 +80,7 @@ mod tests {
     #[test]
     fn step_does_not_touch_the_rng() {
         // Пока ни одна система не берёт случайных чисел.
-        let mut world = World::new(123);
+        let mut world = World::new(123, Map::new(8, 8));
         let state_before = world.rng.state();
         world.step();
         assert_eq!(world.rng.state(), state_before);
@@ -87,7 +88,7 @@ mod tests {
 
     #[test]
     fn step_removes_marked_and_keeps_the_rest() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let stays = world.units.spawn(Vec2Fixed::from_ints(1, 2));
         let dies = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         world.units.mark_for_removal(dies);
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn marked_unit_is_removed_by_the_same_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let dies = world.units.spawn(Vec2Fixed::ZERO);
         world.units.mark_for_removal(dies);
 

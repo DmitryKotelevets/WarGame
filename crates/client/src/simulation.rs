@@ -29,6 +29,11 @@ use sim::vec2::Vec2Fixed;
 /// матча (веха 18).
 const SEED: u64 = 2026;
 
+/// Сторона карты мира в клетках. Заглушка: клиент пока не читает файл
+/// карты, поэтому мир создаётся с ровной картой этого размера
+/// (128 на 128 м). Настоящую карту клиент получит в шаге 4.5.
+const STUB_MAP_SIZE: u32 = 64;
+
 /// Обычная скорость: виртуальное время идёт как реальное.
 const MIN_SPEED: f32 = 1.0;
 
@@ -49,7 +54,8 @@ pub struct SimWorld {
 /// Мир в начале игры: пять стоящих юнитов без приказов. Места выбраны
 /// так, чтобы все были видны из начального положения камеры.
 pub fn new_sim_world() -> SimWorld {
-    let mut world = sim::world::World::new(SEED);
+    let map = sim::map::Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE);
+    let mut world = sim::world::World::new(SEED, map);
     // Массив, а не константа: `Vec2Fixed::from_ints` нельзя вызвать
     // при объявлении `const`.
     let positions = [

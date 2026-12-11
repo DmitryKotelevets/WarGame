@@ -65,6 +65,7 @@ pub fn move_units(world: &mut World) {
 mod tests {
     use super::*;
     use crate::command::Command;
+    use crate::map::Map;
     use crate::unit::{Unit, UnitId};
     use proptest::prelude::*;
 
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn unit_without_target_stays() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         let before = unit(&world, id);
 
@@ -98,7 +99,7 @@ mod tests {
 
     #[test]
     fn unit_moves_along_the_axis_and_stops_at_the_target() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let target = Vec2Fixed::from_ints(10, 0);
         order_move(&mut world, id, target);
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn unit_stays_at_the_target_after_arrival() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         order_move(&mut world, id, Vec2Fixed::from_ints(1, 0));
         for _ in 0..4 {
@@ -146,7 +147,7 @@ mod tests {
 
     #[test]
     fn unit_moves_diagonally_straight_to_the_target() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         // Треугольник 3-4-5: до цели ровно 50 единиц, это 200 шагов.
         let target = Vec2Fixed::from_ints(30, 40);
@@ -183,11 +184,11 @@ mod tests {
     fn movement_is_symmetric_for_opposite_directions() {
         // Округление к нулю не должно делать движение «влево вниз»
         // иным, чем «вправо вверх».
-        let mut positive = World::new(0);
+        let mut positive = World::new(0, Map::new(8, 8));
         let positive_id = positive.units.spawn(Vec2Fixed::ZERO);
         order_move(&mut positive, positive_id, Vec2Fixed::from_ints(10, 10));
 
-        let mut negative = World::new(0);
+        let mut negative = World::new(0, Map::new(8, 8));
         let negative_id = negative.units.spawn(Vec2Fixed::ZERO);
         order_move(&mut negative, negative_id, Vec2Fixed::from_ints(-10, -10));
 
@@ -209,7 +210,7 @@ mod tests {
 
     #[test]
     fn target_closer_than_one_step_is_reached_in_one_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let target = Vec2Fixed::new(Fixed::from_ratio(1, 10), Fixed::ZERO);
         order_move(&mut world, id, target);
@@ -222,7 +223,7 @@ mod tests {
 
     #[test]
     fn target_equal_to_position_is_reached_in_one_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let start = Vec2Fixed::from_ints(3, 4);
         let id = world.units.spawn(start);
         order_move(&mut world, id, start);
@@ -235,7 +236,7 @@ mod tests {
 
     #[test]
     fn new_command_on_the_way_turns_the_unit() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         order_move(&mut world, id, Vec2Fixed::from_ints(10, 0));
         for _ in 0..4 {
@@ -262,7 +263,7 @@ mod tests {
 
     #[test]
     fn units_move_independently() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let right = world.units.spawn(Vec2Fixed::ZERO);
         let down = world.units.spawn(Vec2Fixed::from_ints(0, 5));
         let idle = world.units.spawn(Vec2Fixed::from_ints(7, 7));
@@ -292,7 +293,7 @@ mod tests {
 
     #[test]
     fn marked_unit_with_a_target_does_not_break_the_step() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         order_move(&mut world, id, Vec2Fixed::from_ints(10, 0));
         world.units.mark_for_removal(id);
@@ -313,7 +314,7 @@ mod tests {
             target_x in -1000i32..1000,
             target_y in -1000i32..1000,
         ) {
-            let mut world = World::new(0);
+            let mut world = World::new(0, Map::new(8, 8));
             let id = world.units.spawn(Vec2Fixed::from_ints(start_x, start_y));
             let target = Vec2Fixed::from_ints(target_x, target_y);
             order_move(&mut world, id, target);

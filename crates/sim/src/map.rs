@@ -12,10 +12,11 @@
 //! Высота здесь называется `elevation`, чтобы не путать её с размером
 //! прямоугольника по вертикали (`size_y`).
 //!
-//! В `World` карта пока не лежит: это отдельный тип. Текст файла карты
+//! Карта лежит в `World::map` и входит в хеш мира. Текст файла карты
 //! разбирает `map_text.rs`.
 
 use crate::fixed::Fixed;
+use crate::hash::StateHasher;
 use crate::vec2::Vec2Fixed;
 
 /// Сторона клетки в единицах мира (метрах). Куб юнита тоже 2 м: юнит
@@ -131,6 +132,51 @@ impl Map {
             self.panic_outside(cell);
         }
         Vec2Fixed::new(center_coordinate(cell.x), center_coordinate(cell.y))
+    }
+
+    /// Записывает карту в хеш мира: размеры, потом клетки в порядке
+    /// хранения, у каждой проходимость и высота. Порядок это часть
+    /// формата хеша (см. `World::hash`).
+    ///
+    /// Карта входит в хеш целиком, хотя пока не меняется: два мира
+    /// с разными картами это разные миры, а в вехе 10 клетки начнут
+    /// меняться во время игры.
+    pub fn hash_into(&self, hasher: &mut StateHasher) {
+        // Разбор на поля целиком: новое поле карты без строки здесь
+        // не скомпилируется.
+        let Map {
+            size_x,
+            size_y,
+            passable,
+            elevation,
+        } = self;
+
+        hasher.write_u32(*size_x);
+        hasher.write_u32(*size_y);
+        // `zip` идёт по двум спискам сразу, парами: клетка целиком,
+        // потом следующая.
+        for (passable, elevation) in passable.iter().zip(elevation) {
+            hasher.write_bool(*passable);
+            hasher.write_i64(elevation.raw());
+        }
+    }
+
+    /// Проверяет правила, верные для любой исправной карты. Нарушение
+    /// это паника с названием правила (см. `invariants.rs`).
+    pub fn check_invariants(&self) {
+        if self.size_x == 0 || self.size_y == 0 {
+            panic!("invariant violated: map size is zero");
+        }
+        if self.size_x > MAX_MAP_SIZE || self.size_y > MAX_MAP_SIZE {
+            panic!("invariant violated: map size exceeds the limit");
+        }
+        let cell_count = to_usize(self.size_x) * to_usize(self.size_y);
+        if self.passable.len() != cell_count {
+            panic!("invariant violated: passability list length differs from the cell count");
+        }
+        if self.elevation.len() != cell_count {
+            panic!("invariant violated: elevation list length differs from the cell count");
+        }
     }
 
     /// Номер клетки в списках `passable` и `elevation`.
@@ -340,6 +386,108 @@ mod tests {
         let map = Map::new(4, 3);
         assert_eq!(map.cell_center(cell(0, 0)), Vec2Fixed::from_ints(1, 1));
         assert_eq!(map.cell_center(cell(3, 2)), Vec2Fixed::from_ints(7, 5));
+    }
+
+    /// Хеш одной карты.
+    fn hash_of(map: &Map) -> u64 {
+        let mut hasher = StateHasher::new();
+        map.hash_into(&mut hasher);
+        hasher.finish().raw()
+    }
+
+    #[test]
+    fn hash_of_the_smallest_map_is_written_field_by_field() {
+        // Карта 1 на 1: размеры, потом одна клетка (проходима, высота 0).
+        let mut by_hand = StateHasher::new();
+        by_hand.write_u32(1);
+        by_hand.write_u32(1);
+        by_hand.write_bool(true);
+        by_hand.write_i64(0);
+        assert_eq!(hash_of(&Map::new(1, 1)), by_hand.finish().raw());
+    }
+
+    #[test]
+    fn hash_depends_on_the_size() {
+        let hashes = [
+            hash_of(&Map::new(8, 8)),
+            hash_of(&Map::new(8, 9)),
+            hash_of(&Map::new(9, 8)),
+        ];
+        assert_ne!(hashes[0], hashes[1]);
+        assert_ne!(hashes[0], hashes[2]);
+        assert_ne!(hashes[1], hashes[2]);
+        // Клеток поровну, но форма разная.
+        assert_ne!(hash_of(&Map::new(2, 3)), hash_of(&Map::new(3, 2)));
+    }
+
+    #[test]
+    fn hash_depends_on_passability_and_its_place() {
+        let flat = Map::new(4, 3);
+        let mut first = Map::new(4, 3);
+        first.set_passable(cell(1, 2), false);
+        let mut second = Map::new(4, 3);
+        second.set_passable(cell(2, 1), false);
+
+        assert_ne!(hash_of(&first), hash_of(&flat));
+        assert_ne!(hash_of(&second), hash_of(&flat));
+        assert_ne!(hash_of(&first), hash_of(&second));
+    }
+
+    #[test]
+    fn hash_depends_on_elevation() {
+        let flat = Map::new(4, 3);
+        let mut hill = Map::new(4, 3);
+        hill.set_elevation(cell(3, 0), Fixed::ONE);
+        assert_ne!(hash_of(&hill), hash_of(&flat));
+
+        // Сдвиг на самый маленький шаг сетки тоже виден.
+        let mut bump = Map::new(4, 3);
+        bump.set_elevation(cell(3, 0), Fixed::from_raw(1));
+        assert_ne!(hash_of(&bump), hash_of(&flat));
+        assert_ne!(hash_of(&bump), hash_of(&hill));
+    }
+
+    #[test]
+    fn healthy_maps_pass_the_invariant_check() {
+        Map::new(1, 1).check_invariants();
+        Map::new(MAX_MAP_SIZE, 3).check_invariants();
+
+        let mut map = Map::new(4, 3);
+        map.set_passable(cell(1, 1), false);
+        map.set_elevation(cell(2, 2), Fixed::ONE);
+        map.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: passability list length differs")]
+    fn short_passability_list_is_caught() {
+        let mut map = Map::new(4, 3);
+        map.passable.pop();
+        map.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: elevation list length differs")]
+    fn long_elevation_list_is_caught() {
+        let mut map = Map::new(4, 3);
+        map.elevation.push(Fixed::ZERO);
+        map.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: map size is zero")]
+    fn zero_size_is_caught() {
+        let mut map = Map::new(4, 3);
+        map.size_y = 0;
+        map.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: map size exceeds the limit")]
+    fn too_large_size_is_caught() {
+        let mut map = Map::new(4, 3);
+        map.size_x = MAX_MAP_SIZE + 1;
+        map.check_invariants();
     }
 
     proptest! {

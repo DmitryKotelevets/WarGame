@@ -135,6 +135,7 @@ mod tests {
     use crate::simulation::advance;
     use bevy::time::TimeUpdateStrategy;
     use sim::command::Command;
+    use sim::map::Map;
     use sim::tick::Tick;
     use std::time::Duration;
 
@@ -163,7 +164,7 @@ mod tests {
     /// число наносекунд, и кадры по полтика не накапливают ошибку.
     /// В мире один юнит; он получает приказ сразу, на тике 0.
     fn test_app(frame: Duration) -> App {
-        let mut world = sim::world::World::new(1);
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
         let unit = world.units.spawn(near_point());
         world.schedule_command(
             Tick::ZERO,

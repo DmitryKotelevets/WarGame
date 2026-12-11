@@ -14,6 +14,7 @@ use crate::scenario::Scenario;
 use sim::command::Command;
 use sim::hash::WorldHash;
 use sim::invariants::check_invariants;
+use sim::map::Map;
 use sim::tick::Tick;
 use sim::world::World;
 
@@ -27,9 +28,15 @@ pub struct RunSummary {
     pub hash: WorldHash,
 }
 
+/// Сторона карты прогона в клетках. Заглушка: сценарий пока не умеет
+/// называть карту, поэтому каждый прогон идёт на ровной карте этого
+/// размера (128 на 128 м). Строка `map` в сценарии это шаг 4.4.
+const STUB_MAP_SIZE: u32 = 64;
+
 /// Прогоняет сценарий от начала до конца.
 pub fn run_scenario(scenario: &Scenario) -> RunSummary {
-    let mut world = World::new(scenario.seed);
+    let map = Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE);
+    let mut world = World::new(scenario.seed, map);
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
     // это индекс в этом списке.
@@ -69,6 +76,7 @@ pub fn run_scenario(scenario: &Scenario) -> RunSummary {
 mod tests {
     use super::*;
     use crate::scenario::{ScenarioMove, parse_scenario};
+    use sim::map::Map;
     use sim::vec2::Vec2Fixed;
     use sim::world::World;
 
@@ -98,7 +106,7 @@ mod tests {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
         let summary = run_scenario(&reference_scenario());
-        assert_eq!(summary.hash, WorldHash::from_raw(0x2bf6_3f77_e1c6_a86d));
+        assert_eq!(summary.hash, WorldHash::from_raw(0x272f_351e_c5f6_db8d));
     }
 
     #[test]
@@ -135,7 +143,10 @@ mod tests {
             moves: Vec::new(),
         };
         let summary = run_scenario(&scenario);
-        assert_eq!(summary.hash, World::new(77).hash());
+        assert_eq!(
+            summary.hash,
+            World::new(77, Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE)).hash()
+        );
         assert_eq!(summary.tick, Tick::ZERO);
         assert_eq!(summary.unit_count, 0);
     }
@@ -170,6 +181,6 @@ mod tests {
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario);
-        assert_eq!(summary.hash, WorldHash::from_raw(0x2bf6_3f77_e1c6_a86d));
+        assert_eq!(summary.hash, WorldHash::from_raw(0x272f_351e_c5f6_db8d));
     }
 }

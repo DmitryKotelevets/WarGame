@@ -8,8 +8,8 @@
 //! Формат тот же, что у сценария (`scenario.rs`), плюс две строки:
 //!
 //! ```text
-//! version 1                 # sim::SIM_VERSION на момент записи
-//! hash 2bf63f77e1c6a86d     # хеш мира после последнего тика
+//! version 2                 # sim::SIM_VERSION на момент записи
+//! hash 272f351ec5f6db8d     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! unit 3 4
@@ -230,7 +230,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0x2bf6_3f77_e1c6_a86d;
+    const TWO_UNITS_HASH: u64 = 0x272f_351e_c5f6_db8d;
 
     /// Сценарий из файла репозитория. Текст вставлен при сборке.
     fn two_units() -> Scenario {
@@ -264,8 +264,8 @@ mod tests {
         let text = write_replay(&record(two_units()));
         assert_eq!(
             text,
-            "version 1\n\
-             hash 2bf63f77e1c6a86d\n\
+            "version 2\n\
+             hash 272f351ec5f6db8d\n\
              seed 2026\n\
              ticks 10\n\
              unit 3 4\n\
@@ -312,7 +312,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("2bf63f77e1c6a86d"), "{message}");
+        assert!(message.contains("272f351ec5f6db8d"), "{message}");
     }
 
     #[test]
@@ -381,7 +381,7 @@ mod tests {
         // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
         for word in [
             "2bf63f77",
-            "2bf63f77e1c6a86d0",
+            "272f351ec5f6db8d0",
             "2bf63f77e1c6a86g",
             "+bf63f77e1c6a86d",
         ] {

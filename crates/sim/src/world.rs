@@ -13,6 +13,7 @@
 
 use crate::command::{Command, CommandQueue};
 use crate::hash::{StateHasher, WorldHash};
+use crate::map::Map;
 use crate::rng::Rng;
 use crate::tick::Tick;
 use crate::unit_store::UnitStore;
@@ -28,18 +29,25 @@ pub struct World {
     pub rng: Rng,
     /// Команды, ждущие своего тика. Ставятся через `schedule_command`.
     pub commands: CommandQueue,
+    /// Карта: сетка клеток с проходимостью и высотой. Задаётся при
+    /// создании мира; системы её пока не читают.
+    pub map: Map,
 }
 
 impl World {
     /// Мир в начале игры: тик 0, юнитов нет. Сид задаёт всю будущую
-    /// случайность: два мира с одним сидом и одними командами проживут
-    /// одинаковую жизнь.
-    pub fn new(seed: u64) -> World {
+    /// случайность: два мира с одним сидом, одной картой и одними
+    /// командами проживут одинаковую жизнь.
+    ///
+    /// Карта передаётся сюда и дальше принадлежит миру: мира без карты
+    /// не бывает, и запасной карты по умолчанию нет.
+    pub fn new(seed: u64, map: Map) -> World {
         World {
             tick: Tick::ZERO,
             units: UnitStore::new(),
             rng: Rng::new(seed),
             commands: CommandQueue::new(),
+            map,
         }
     }
 
@@ -63,7 +71,8 @@ impl World {
 
     /// Хеш всего состояния мира. Мир не меняет.
     ///
-    /// Порядок записи: тик, генератор, юниты, очередь команд. Порядок это часть формата
+    /// Порядок записи: тик, генератор, юниты, очередь команд, карта.
+    /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
     pub fn hash(&self) -> WorldHash {
@@ -74,6 +83,7 @@ impl World {
             units,
             rng,
             commands,
+            map,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -81,6 +91,7 @@ impl World {
         hasher.write_u64(rng.state());
         units.hash_into(&mut hasher);
         commands.hash_into(&mut hasher);
+        map.hash_into(&mut hasher);
         hasher.finish()
     }
 }
@@ -89,6 +100,7 @@ impl World {
 mod tests {
     use super::*;
     // Явное имя: в `proptest::prelude` есть свой `Rng` (см. `rng.rs`).
+    use crate::map::CellCoord;
     use crate::rng::Rng;
     use crate::unit::UnitId;
     use crate::vec2::Vec2Fixed;
@@ -96,22 +108,84 @@ mod tests {
 
     #[test]
     fn new_world_is_empty_at_tick_zero() {
-        let world = World::new(0);
+        let world = World::new(0, Map::new(8, 8));
         assert_eq!(world.tick, Tick::ZERO);
         assert!(world.units.is_empty());
     }
 
     #[test]
     fn new_world_seeds_its_rng() {
-        let world = World::new(777);
+        let world = World::new(777, Map::new(8, 8));
         assert_eq!(world.rng, Rng::new(777));
         // Другой сид это другой мир.
-        assert_ne!(World::new(778).rng, world.rng);
+        assert_ne!(World::new(778, Map::new(8, 8)).rng, world.rng);
+    }
+
+    #[test]
+    fn new_world_owns_the_given_map() {
+        let mut map = Map::new(5, 4);
+        map.set_passable(CellCoord { x: 2, y: 3 }, false);
+        map.set_elevation(CellCoord { x: 0, y: 1 }, crate::fixed::Fixed::ONE);
+
+        // `clone()` здесь нужен тесту: карта уходит в мир насовсем,
+        // а сравнить её надо с тем, что было до этого.
+        let world = World::new(0, map.clone());
+        assert_eq!(world.map, map);
+    }
+
+    #[test]
+    fn hash_depends_on_the_map() {
+        let flat = World::new(0, Map::new(8, 8));
+
+        // Другой размер.
+        assert_ne!(World::new(0, Map::new(8, 9)).hash(), flat.hash());
+
+        // Одна непроходимая клетка.
+        let mut wall = Map::new(8, 8);
+        wall.set_passable(CellCoord { x: 3, y: 4 }, false);
+        let wall = World::new(0, wall);
+        assert_ne!(wall.hash(), flat.hash());
+
+        // Та же клетка в другом месте.
+        let mut other_wall = Map::new(8, 8);
+        other_wall.set_passable(CellCoord { x: 4, y: 3 }, false);
+        assert_ne!(World::new(0, other_wall).hash(), wall.hash());
+
+        // Высота одной клетки, на самый маленький шаг сетки.
+        let mut bump = Map::new(8, 8);
+        bump.set_elevation(CellCoord { x: 3, y: 4 }, crate::fixed::Fixed::from_raw(1));
+        assert_ne!(World::new(0, bump).hash(), flat.hash());
+    }
+
+    #[test]
+    fn map_is_hashed_after_everything_else() {
+        // Хеш мира это хеш прежних полей, за которыми записана карта.
+        let world = sample_world();
+        let mut hasher = StateHasher::new();
+        hasher.write_u32(world.tick.raw());
+        hasher.write_u64(world.rng.state());
+        world.units.hash_into(&mut hasher);
+        world.commands.hash_into(&mut hasher);
+        world.map.hash_into(&mut hasher);
+        assert_eq!(world.hash(), hasher.finish());
+    }
+
+    #[test]
+    fn steps_do_not_change_the_map() {
+        let mut map = Map::new(8, 8);
+        map.set_passable(CellCoord { x: 1, y: 1 }, false);
+        let mut world = World::new(3, map.clone());
+        let id = world.units.spawn(Vec2Fixed::from_ints(1, 1));
+        world.schedule_command(Tick::from_raw(2), move_to(id, 13, 9));
+        for _ in 0..100 {
+            world.step();
+        }
+        assert_eq!(world.map, map);
     }
 
     /// Небольшой мир для тестов хеша: сид 5, два юнита, три шага.
     fn sample_world() -> World {
-        let mut world = World::new(5);
+        let mut world = World::new(5, Map::new(8, 8));
         world.units.spawn(Vec2Fixed::from_ints(1, 2));
         world.units.spawn(Vec2Fixed::from_ints(-3, 4));
         for _ in 0..3 {
@@ -131,7 +205,10 @@ mod tests {
 
     #[test]
     fn hash_depends_on_seed() {
-        assert_ne!(World::new(1).hash(), World::new(2).hash());
+        assert_ne!(
+            World::new(1, Map::new(8, 8)).hash(),
+            World::new(2, Map::new(8, 8)).hash()
+        );
     }
 
     #[test]
@@ -160,14 +237,14 @@ mod tests {
 
     #[test]
     fn hash_depends_on_each_coordinate() {
-        let mut first = World::new(0);
+        let mut first = World::new(0, Map::new(8, 8));
         first.units.spawn(Vec2Fixed::from_ints(1, 2));
-        let mut second = World::new(0);
+        let mut second = World::new(0, Map::new(8, 8));
         second.units.spawn(Vec2Fixed::from_ints(2, 1));
         assert_ne!(first.hash(), second.hash());
 
         // Сдвиг на самый маленький шаг сетки тоже виден.
-        let mut third = World::new(0);
+        let mut third = World::new(0, Map::new(8, 8));
         let id = third.units.spawn(Vec2Fixed::from_ints(1, 2));
         let unit = third.units.get_mut(id).expect("юнит только что создан");
         unit.position.x = crate::fixed::Fixed::from_raw(unit.position.x.raw() + 1);
@@ -176,7 +253,7 @@ mod tests {
 
     #[test]
     fn hash_depends_on_removal_mark() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let before = world.hash();
         world.units.mark_for_removal(id);
@@ -188,12 +265,12 @@ mod tests {
         // В обоих мирах сейчас нет юнитов и тик равен 1, но в первом
         // ячейка 0 уже была занята: следующий юнит получит в нём
         // поколение 1, а во втором поколение 0. Это разные состояния.
-        let mut first = World::new(0);
+        let mut first = World::new(0, Map::new(8, 8));
         let id = first.units.spawn(Vec2Fixed::ZERO);
         first.units.mark_for_removal(id);
         first.step();
 
-        let mut second = World::new(0);
+        let mut second = World::new(0, Map::new(8, 8));
         second.step();
 
         assert!(first.units.is_empty());
@@ -207,7 +284,7 @@ mod tests {
         // логики симуляции, после которого старые реплеи перестают
         // сходиться. Число меняется только с согласия автора, обычно
         // вместе с `SIM_VERSION`.
-        let mut world = World::new(2026);
+        let mut world = World::new(2026, Map::new(8, 8));
         world.units.spawn(Vec2Fixed::from_ints(3, 4));
         let removed = world.units.spawn(Vec2Fixed::from_ints(-5, 6));
         let marked = world.units.spawn(Vec2Fixed::from_ints(7, -8));
@@ -217,7 +294,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x65b7_d042_950a_e43c));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x7aa9_b019_bd13_defc));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -266,7 +343,7 @@ mod tests {
 
     #[test]
     fn hash_depends_on_move_target() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let without_target = world.hash();
 
@@ -284,12 +361,12 @@ mod tests {
 
     #[test]
     fn applied_command_equals_target_set_by_hand() {
-        let mut commanded = World::new(0);
+        let mut commanded = World::new(0, Map::new(8, 8));
         let id = commanded.units.spawn(Vec2Fixed::ZERO);
         commanded.schedule_command(Tick::ZERO, move_to(id, 3, 4));
         commanded.step();
 
-        let mut by_hand = World::new(0);
+        let mut by_hand = World::new(0, Map::new(8, 8));
         let id = by_hand.units.spawn(Vec2Fixed::ZERO);
         // Цель выставлена до шага: в мире с командой юнит в этом же
         // тике уже делает первый шаг к цели.
@@ -305,7 +382,11 @@ mod tests {
         // Второй эталон: в хеш попадают применённая команда (цель
         // у юнита и восемь шагов к ней, тики 2-9) и команда, которая
         // ещё ждёт в очереди. Правила те же, что у `reference_hash`.
-        let mut world = World::new(2026);
+        //
+        // Карта 64 на 64, как в прогонах `tools`: сценарий
+        // `scenarios/two_units.txt` повторяет этот мир и обязан дать
+        // это же число.
+        let mut world = World::new(2026, Map::new(64, 64));
         let first = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         let second = world.units.spawn(Vec2Fixed::from_ints(-5, 6));
         world.schedule_command(Tick::from_raw(2), move_to(first, 10, -20));
@@ -314,7 +395,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x2bf6_3f77_e1c6_a86d));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x272f_351e_c5f6_db8d));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,
@@ -357,8 +438,8 @@ mod tests {
                 0..100,
             ),
         ) {
-            let mut first = World::new(seed);
-            let mut second = World::new(seed);
+            let mut first = World::new(seed, Map::new(8, 8));
+            let mut second = World::new(seed, Map::new(8, 8));
             prop_assert_eq!(first.hash(), second.hash());
             for (kind, pick, x, y) in actions {
                 apply(&mut first, kind, pick, x, y);

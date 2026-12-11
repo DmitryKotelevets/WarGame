@@ -10,7 +10,8 @@
 //! Сами правила записаны рядом с данными, которые они проверяют, потому
 //! что поля хранилища и очереди закрыты:
 //! - `UnitStore::check_invariants`: юниты и ячейки;
-//! - `CommandQueue::check_invariants`: очередь команд.
+//! - `CommandQueue::check_invariants`: очередь команд;
+//! - `Map::check_invariants`: карта.
 //!
 //! Здесь единая точка входа и место для будущих правил, которые связывают
 //! разные части мира (цель атаки существует, юнит внутри карты).
@@ -36,30 +37,46 @@ pub fn check_invariants(world: &World) {
         // Проверять нечего: любое состояние генератора допустимо.
         rng: _,
         commands,
+        map,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он
     // нужен очереди: она сама не знает, какой тик сейчас.
     units.check_invariants();
     commands.check_invariants(*tick);
+    map.check_invariants();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::Command;
+    use crate::map::Map;
     use crate::tick::Tick;
     use crate::vec2::Vec2Fixed;
 
     #[test]
     fn empty_world_passes() {
-        let world = World::new(0);
+        let world = World::new(0, Map::new(8, 8));
+        check_invariants(&world);
+    }
+
+    #[test]
+    fn world_with_the_example_map_passes() {
+        let text = include_str!("../../../maps/example.txt");
+        let map = match crate::map_text::parse_map(text) {
+            Ok(map) => map,
+            Err(message) => panic!("карта-образец должна разобраться: {message}"),
+        };
+        let mut world = World::new(0, map);
+        check_invariants(&world);
+        world.step();
         check_invariants(&world);
     }
 
     #[test]
     fn world_with_units_and_a_reused_slot_passes() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let dies = world.units.spawn(Vec2Fixed::from_ints(1, 2));
         world.units.spawn(Vec2Fixed::from_ints(3, 4));
         check_invariants(&world);
@@ -76,7 +93,7 @@ mod tests {
 
     #[test]
     fn world_with_queued_commands_passes() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.step();
         // Одна команда на текущий тик, одна на далёкий.
@@ -91,7 +108,7 @@ mod tests {
 
     #[test]
     fn world_passes_after_a_hundred_steps_of_movement() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         world.schedule_command(
             Tick::from_raw(2),
@@ -109,7 +126,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
     fn check_reaches_the_unit_store() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let unit = world.units.get_mut(id).expect("юнит только что создан");
         unit.id.index = 7;
@@ -119,7 +136,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "invariant violated: command for a past tick is still queued")]
     fn check_passes_the_world_tick_to_the_queue() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         world.step();
         world.step();
         // `World::schedule_command` такую команду не пустит, поэтому
@@ -141,7 +158,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
     fn step_runs_the_check_in_debug_builds() {
-        let mut world = World::new(0);
+        let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let unit = world.units.get_mut(id).expect("юнит только что создан");
         unit.id.index = 7;
@@ -150,7 +167,7 @@ mod tests {
 
     #[test]
     fn check_does_not_change_the_world() {
-        let mut world = World::new(9);
+        let mut world = World::new(9, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
         world.schedule_command(
             Tick::from_raw(3),
