@@ -19,6 +19,7 @@ pub mod fixed_sqrt;
 pub mod hash;
 pub mod invariants;
 pub mod map;
+pub mod map_picture;
 pub mod map_text;
 pub mod movement;
 pub mod rng;
