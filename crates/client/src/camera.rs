@@ -16,6 +16,8 @@
 
 use bevy::prelude::*;
 
+use crate::terrain::GroundRect;
+
 /// При запуске камера стоит на этой высоте над фокусом (метры)...
 const CAMERA_HEIGHT: f32 = 40.0;
 
@@ -27,8 +29,8 @@ const CAMERA_BACK: f32 = 28.0;
 /// Состояние камеры. Меняется вводом, читается системой `place`.
 #[derive(Component)]
 pub struct CameraRig {
-    /// Точка на земле, на которую смотрит камера. Высота (Y) всегда 0,
-    /// пока нет рельефа (веха 4).
+    /// Точка на земле, на которую смотрит камера. Высота (Y) всегда 0:
+    /// рельеф пока только рисуется, фокус по нему не поднимается.
     pub focus: Vec3,
     /// Во сколько раз камера дальше от фокуса, чем при запуске.
     /// Множитель, а не метры: при 1 камера стоит ровно там же, где
@@ -40,7 +42,8 @@ pub struct CameraRig {
     pub yaw: f32,
 }
 
-/// Камера при запуске: смотрит в центр сцены, без зума и поворота.
+/// Камера без зума и поворота, смотрит в начало координат. В игре
+/// сразу после создания её переводит на центр карты `look_at_map`.
 pub fn start_rig() -> CameraRig {
     CameraRig {
         focus: Vec3::ZERO,
@@ -70,6 +73,19 @@ pub fn setup(mut commands: Commands) {
     commands.spawn((Camera3d::default(), camera_transform(&rig), rig));
 }
 
+/// Переводит фокус камеры на центр карты. Выполняется один раз при
+/// запуске, сразу после `setup`.
+///
+/// Отдельная система, а не часть `setup`: начало координат это угол
+/// карты, а не её центр, и размеры карты знает только ресурс
+/// `GroundRect`.
+pub fn look_at_map(ground: Res<GroundRect>, mut rigs: Query<&mut CameraRig>) {
+    let mut rig = rigs
+        .single_mut()
+        .expect("look_at_map: there must be exactly one camera");
+    rig.focus = crate::terrain::center(&ground);
+}
+
 /// Ставит камеру по её состоянию. Работает каждый кадр, после систем
 /// ввода, которые это состояние меняют.
 pub fn place(mut cameras: Query<(&CameraRig, &mut Transform)>) {
@@ -94,6 +110,24 @@ mod tests {
         let transform = camera_transform(&start_rig());
         // Точное сравнение: поворот на угол 0 не меняет числа.
         assert_eq!(transform.translation, Vec3::new(0.0, 40.0, 28.0));
+    }
+
+    #[test]
+    fn at_startup_the_camera_looks_at_the_centre_of_the_map() {
+        let mut app = App::new();
+        app.insert_resource(GroundRect {
+            width: 64.0,
+            depth: 40.0,
+        })
+        .add_systems(Startup, (setup, look_at_map).chain())
+        .add_systems(Update, place);
+        app.update();
+
+        let mut query = app.world_mut().query::<(&CameraRig, &Transform)>();
+        let (rig, transform) = query.single(app.world()).expect("камера одна");
+        assert_eq!(rig.focus, Vec3::new(32.0, 0.0, -20.0));
+        // Камера стоит на том же смещении от фокуса, что и раньше.
+        assert_eq!(transform.translation, Vec3::new(32.0, 40.0, 8.0));
     }
 
     #[test]

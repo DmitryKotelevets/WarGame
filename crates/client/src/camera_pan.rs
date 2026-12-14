@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::camera::CameraRig;
-use crate::scene::GROUND_SIZE;
+use crate::terrain::GroundRect;
 
 /// Скорость панорамы без зума, метров в секунду. С зумом умножается
 /// на расстояние камеры: вдали вид проходит больше метров, а на экране
@@ -81,19 +81,19 @@ pub fn pan_direction(keys: Vec2, edge: Vec2) -> Vec2 {
 }
 
 /// Фокус после панорамы в экранном направлении `direction` в течение
-/// `seconds`. Фокус не выходит за квадрат земли.
-pub fn moved_focus(rig: &CameraRig, direction: Vec2, seconds: f32) -> Vec3 {
+/// `seconds`. Фокус не выходит за прямоугольник карты `ground`.
+pub fn moved_focus(rig: &CameraRig, ground: &GroundRect, direction: Vec2, seconds: f32) -> Vec3 {
     let distance = PAN_SPEED * rig.distance * seconds;
     // Без поворота «вверх по экрану» это -Z в Bevy. Тот же поворот,
     // что у камеры, переводит экранное направление в мир.
     let screen_step = Vec3::new(direction.x, 0.0, -direction.y) * distance;
     let moved = rig.focus + Quat::from_rotation_y(rig.yaw) * screen_step;
 
-    let limit = GROUND_SIZE / 2.0;
+    // Карта занимает x от 0 до ширины и z от минус глубины до 0.
     Vec3::new(
-        moved.x.clamp(-limit, limit),
+        moved.x.clamp(0.0, ground.width),
         moved.y,
-        moved.z.clamp(-limit, limit),
+        moved.z.clamp(-ground.depth, 0.0),
     )
 }
 
@@ -102,6 +102,7 @@ pub fn pan(
     keys: Res<ButtonInput<KeyCode>>,
     real_time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    ground: Res<GroundRect>,
     mut rigs: Query<&mut CameraRig>,
 ) {
     let edge = match windows.single() {
@@ -119,7 +120,7 @@ pub fn pan(
     let mut rig = rigs
         .single_mut()
         .expect("pan: there must be exactly one camera");
-    let focus = moved_focus(&rig, direction, real_time.delta_secs());
+    let focus = moved_focus(&rig, &ground, direction, real_time.delta_secs());
     rig.focus = focus;
 }
 
@@ -132,8 +133,15 @@ mod tests {
     use std::time::Duration;
 
     // Сравнение `f32` через `==` в этих тестах законно там, где нет
-    // поворота: числа 0, 1, 15, 25, 0.125 и их произведения хранятся
+    // поворота: числа 0, 1, 15, 40, 64, 0.125 и их произведения хранятся
     // точно, а поворот на угол 0 их не меняет.
+
+    /// Карта тестов: 64 м по x и 40 м по y симуляции. Стороны разные,
+    /// чтобы перепутанные оси были видны.
+    const GROUND: GroundRect = GroundRect {
+        width: 64.0,
+        depth: 40.0,
+    };
 
     fn keys_with(pressed: &[KeyCode]) -> ButtonInput<KeyCode> {
         let mut keys = ButtonInput::<KeyCode>::default();
@@ -212,37 +220,40 @@ mod tests {
     #[test]
     fn focus_moves_with_pan_speed() {
         let start = rig_at(Vec3::ZERO);
-        // Полсекунды: 15 м, внутри земли.
-        let right = moved_focus(&start, Vec2::X, 0.5);
+        // Полсекунды: 15 м, внутри карты.
+        let right = moved_focus(&start, &GROUND, Vec2::X, 0.5);
         assert_eq!(right, Vec3::new(PAN_SPEED * 0.5, 0.0, 0.0));
 
         // «Вверх по экрану» уменьшает Z.
-        let up = moved_focus(&start, Vec2::Y, 0.5);
+        let up = moved_focus(&start, &GROUND, Vec2::Y, 0.5);
         assert_eq!(up, Vec3::new(0.0, 0.0, -PAN_SPEED * 0.5));
 
-        assert_eq!(moved_focus(&rig_at(right), Vec2::ZERO, 0.5), right);
+        assert_eq!(moved_focus(&rig_at(right), &GROUND, Vec2::ZERO, 0.5), right);
     }
 
     #[test]
-    fn focus_stops_at_the_edge_of_the_ground() {
-        let start = rig_at(Vec3::ZERO);
-        let limit = GROUND_SIZE / 2.0;
-        // За 10 секунд фокус ушёл бы на 300 м.
-        assert_eq!(moved_focus(&start, Vec2::X, 10.0).x, limit);
-        assert_eq!(moved_focus(&start, -Vec2::X, 10.0).x, -limit);
-        assert_eq!(moved_focus(&start, Vec2::Y, 10.0).z, -limit);
-        assert_eq!(moved_focus(&start, -Vec2::Y, 10.0).z, limit);
+    fn focus_stops_at_the_edge_of_the_map() {
+        // Из середины карты. За 10 секунд фокус ушёл бы на 300 м.
+        let start = rig_at(Vec3::new(30.0, 0.0, -20.0));
+        assert_eq!(moved_focus(&start, &GROUND, Vec2::X, 10.0).x, 64.0);
+        assert_eq!(moved_focus(&start, &GROUND, -Vec2::X, 10.0).x, 0.0);
+        // «Вверх по экрану» это дальний край карты: z равен минус глубине.
+        assert_eq!(moved_focus(&start, &GROUND, Vec2::Y, 10.0).z, -40.0);
+        assert_eq!(moved_focus(&start, &GROUND, -Vec2::Y, 10.0).z, 0.0);
     }
 
     #[test]
     fn after_a_turn_up_the_screen_is_a_different_world_direction() {
         // Четверть оборота: камера стоит на +X и смотрит в сторону -X.
+        // Фокус в середине карты, чтобы 15 м влево остались внутри неё.
+        let start = Vec3::new(30.0, 0.0, -20.0);
         let turned = CameraRig {
+            focus: start,
             yaw: FRAC_PI_2,
             ..start_rig()
         };
-        let up = moved_focus(&turned, Vec2::Y, 0.5);
-        let expected = Vec3::new(-PAN_SPEED * 0.5, 0.0, 0.0);
+        let up = moved_focus(&turned, &GROUND, Vec2::Y, 0.5);
+        let expected = start + Vec3::new(-PAN_SPEED * 0.5, 0.0, 0.0);
         // Синус и косинус в `f32` не точны: сравнение с допуском.
         assert!((up - expected).length() < 1e-4, "{up}");
     }
@@ -253,7 +264,7 @@ mod tests {
             distance: 1.5,
             ..start_rig()
         };
-        let right = moved_focus(&far, Vec2::X, 0.5);
+        let right = moved_focus(&far, &GROUND, Vec2::X, 0.5);
         assert_eq!(right, Vec3::new(PAN_SPEED * 1.5 * 0.5, 0.0, 0.0));
     }
 
@@ -267,6 +278,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
+            .insert_resource(GROUND)
             // Плагина ввода нет: клавиши тест нажимает сам.
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Startup, setup)

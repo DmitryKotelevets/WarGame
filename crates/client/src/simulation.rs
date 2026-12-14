@@ -14,7 +14,8 @@
 //! На детерминизм это не влияет: время Bevy решает только, когда вызвать
 //! `step()`, а не что он сделает.
 //!
-//! Пока нет ни карты, ни создания юнитов из игры (шаг 6.6), мир
+//! Карту мир получает из файла: его читает `load_map`, а рисует модуль
+//! `terrain`. Создания юнитов из игры пока нет (шаг 6.6), поэтому мир
 //! начинается с пяти стоящих юнитов. Приказы им отдаёт игрок мышью
 //! (модуль `orders`).
 //!
@@ -23,16 +24,17 @@
 //! скорость.
 
 use bevy::prelude::*;
+use sim::map::Map;
 use sim::vec2::Vec2Fixed;
 
 /// Сид мира. Пока постоянный: выбор сида появится вместе с настройкой
 /// матча (веха 18).
 const SEED: u64 = 2026;
 
-/// Сторона карты мира в клетках. Заглушка: клиент пока не читает файл
-/// карты, поэтому мир создаётся с ровной картой этого размера
-/// (128 на 128 м). Настоящую карту клиент получит в шаге 4.5.
-const STUB_MAP_SIZE: u32 = 64;
+/// Файл карты. Путь считается от текущей папки, как в `tools` (решение
+/// № 36): клиент запускается из корня репозитория. Пока постоянный:
+/// выбор карты появится вместе с настройкой матча (веха 18).
+pub const MAP_PATH: &str = "maps/field.txt";
 
 /// Обычная скорость: виртуальное время идёт как реальное.
 const MIN_SPEED: f32 = 1.0;
@@ -51,21 +53,40 @@ pub struct SimWorld {
     pub world: sim::world::World,
 }
 
-/// Мир в начале игры: пять стоящих юнитов без приказов. Места выбраны
-/// так, чтобы все были видны из начального положения камеры.
-pub fn new_sim_world() -> SimWorld {
-    let map = sim::map::Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE);
+/// Читает и разбирает файл карты. Ошибка это готовое сообщение для
+/// человека на английском, с именем файла.
+pub fn load_map(path: &str) -> Result<Map, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("cannot read '{path}': {error}")),
+    };
+    match sim::map_text::parse_map(&text) {
+        Ok(map) => Ok(map),
+        Err(message) => Err(format!("{path}: {message}")),
+    }
+}
+
+/// Места пяти юнитов в начале игры. Подобраны под карту `MAP_PATH`:
+/// чуть ближе к камере, чем центр карты (32, 32), на ровном месте.
+/// Функция, а не константа: `Vec2Fixed::from_ints` нельзя вызвать
+/// при объявлении `const`.
+pub fn start_positions() -> [Vec2Fixed; 5] {
+    [
+        Vec2Fixed::from_ints(22, 27),
+        Vec2Fixed::from_ints(27, 27),
+        Vec2Fixed::from_ints(32, 27),
+        Vec2Fixed::from_ints(27, 32),
+        Vec2Fixed::from_ints(32, 32),
+    ]
+}
+
+/// Мир в начале игры: карта и пять стоящих юнитов без приказов.
+///
+/// Места юнитов не зависят от карты. На чужой карте юнит может оказаться
+/// в стене или за краем: правила «юнит внутри карты» в симуляции пока нет.
+pub fn new_sim_world(map: Map) -> SimWorld {
     let mut world = sim::world::World::new(SEED, map);
-    // Массив, а не константа: `Vec2Fixed::from_ints` нельзя вызвать
-    // при объявлении `const`.
-    let positions = [
-        Vec2Fixed::from_ints(-15, -5),
-        Vec2Fixed::from_ints(-10, -5),
-        Vec2Fixed::from_ints(-5, -5),
-        Vec2Fixed::from_ints(-10, 0),
-        Vec2Fixed::from_ints(-5, 0),
-    ];
-    for position in positions {
+    for position in start_positions() {
         world.units.spawn(position);
     }
     SimWorld { world }
@@ -135,6 +156,11 @@ mod tests {
     use sim::tick::Tick;
     use sim::unit::Unit;
 
+    /// Ровная карта того же размера, что карта клиента.
+    fn flat_map() -> Map {
+        Map::new(32, 32)
+    }
+
     // Сравнение `f32` через `==` здесь законно: все скорости это степени
     // двойки, они хранятся точно.
 
@@ -156,7 +182,7 @@ mod tests {
 
     #[test]
     fn new_world_has_five_standing_units_in_different_places() {
-        let mut sim_world = new_sim_world();
+        let mut sim_world = new_sim_world(flat_map());
         assert_eq!(sim_world.world.tick, Tick::ZERO);
         assert_eq!(sim_world.world.commands.len(), 0);
 
@@ -175,6 +201,60 @@ mod tests {
         assert_eq!(after, units);
     }
 
+    #[test]
+    fn new_world_keeps_the_given_map() {
+        let mut map = flat_map();
+        map.set_passable(sim::map::CellCoord { x: 3, y: 4 }, false);
+        let sim_world = new_sim_world(map.clone());
+        assert_eq!(sim_world.world.map, map);
+    }
+
+    #[test]
+    fn start_positions_are_passable_cells_of_the_client_map() {
+        // Текст вставлен при сборке: тест не зависит от текущей папки.
+        let text = include_str!("../../../maps/field.txt");
+        let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
+        for position in start_positions() {
+            let cell = map.cell_at(position).expect("юнит стоит внутри карты");
+            assert!(map.is_passable(cell), "{cell:?}");
+        }
+    }
+
+    #[test]
+    fn map_path_points_into_the_maps_folder() {
+        // Тот же файл, что вставлен в тесты через `include_str!`.
+        assert_eq!(MAP_PATH, "maps/field.txt");
+    }
+
+    #[test]
+    fn load_map_reads_a_map_file() {
+        // `cargo test` запускает тесты из папки крейта, поэтому путь
+        // строится от неё.
+        let path = format!("{}/../../{MAP_PATH}", env!("CARGO_MANIFEST_DIR"));
+        let map = load_map(&path).expect("файл карты из репозитория правильный");
+        assert_eq!(map.size_x(), 32);
+        assert_eq!(map.size_y(), 32);
+    }
+
+    #[test]
+    fn load_map_names_the_file_in_its_errors() {
+        let missing = format!("{}/no_such_map.txt", env!("CARGO_MANIFEST_DIR"));
+        let message = load_map(&missing).expect_err("файла нет");
+        // Конец сообщения пишет операционная система: проверяем начало.
+        assert!(
+            message.starts_with(&format!("cannot read '{missing}': ")),
+            "{message}"
+        );
+
+        // `Cargo.toml` это не карта: первая же запись ей незнакома.
+        let not_a_map = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+        let message = load_map(&not_a_map).expect_err("это не карта");
+        assert!(
+            message.starts_with(&format!("{not_a_map}: line ")),
+            "{message}"
+        );
+    }
+
     /// Приложение Bevy без окна: только время, расписания и две системы
     /// этого модуля (шаг мира и управление временем). Каждый `app.update()` это один кадр, и время за кадр
     /// задано вручную: ровно один тик. Так тест не зависит от настоящих
@@ -187,7 +267,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(tick_time)
             .insert_resource(frame_time)
-            .insert_resource(new_sim_world())
+            .insert_resource(new_sim_world(flat_map()))
             // Плагина ввода нет: клавиши тест нажимает сам.
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(FixedUpdate, advance)

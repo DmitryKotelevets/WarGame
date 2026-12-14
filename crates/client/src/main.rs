@@ -10,6 +10,7 @@
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
+use std::process::ExitCode;
 
 mod camera;
 mod camera_orbit;
@@ -23,6 +24,7 @@ mod scene;
 mod selection;
 mod selection_drag;
 mod simulation;
+mod terrain;
 mod unit_view;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый
@@ -30,7 +32,22 @@ mod unit_view;
 /// как все тексты для игрока (решение № 22).
 const GAME_TITLE: &str = "RTS (working title)";
 
-fn main() {
+fn main() -> ExitCode {
+    // Карта читается до создания окна: без неё мира нет, и показывать
+    // нечего. Ошибка печатается в поток ошибок, программа завершается
+    // с кодом 1, как `tools`.
+    let map = match simulation::load_map(simulation::MAP_PATH) {
+        Ok(map) => map,
+        Err(message) => {
+            eprintln!("error: {message}");
+            eprintln!("the game must be started from the repository root");
+            return ExitCode::from(1);
+        }
+    };
+    // Размеры карты для камеры и приказов. Считаются до того, как карта
+    // уйдёт во владение мира.
+    let ground_rect = terrain::ground_rect(&map);
+
     // Версия правил симуляции видна в заголовке: по ней сразу понятно,
     // с какими реплеями совместима запущенная сборка.
     let window_title = format!("{GAME_TITLE}, sim v{}", sim::SIM_VERSION);
@@ -59,18 +76,22 @@ fn main() {
         // системы в расписании `EguiPrimaryContextPass`.
         .add_plugins(EguiPlugin::default())
         .insert_resource(tick_time)
-        .insert_resource(simulation::new_sim_world())
+        .insert_resource(simulation::new_sim_world(map))
+        .insert_resource(ground_rect)
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()
         .init_resource::<order_marker::OrderMarker>()
         .init_resource::<inspector::PointerOverUi>()
-        // Startup выполняется один раз перед первым кадром.
+        // Startup выполняется один раз перед первым кадром. `chain` у пары
+        // систем камеры задаёт порядок: фокус переводится на центр карты
+        // после того, как камера создана.
         .add_systems(
             Startup,
             (
                 scene::setup,
-                camera::setup,
+                terrain::setup,
+                (camera::setup, camera::look_at_map).chain(),
                 overlay::setup,
                 unit_view::setup,
                 selection_drag::setup_box,
@@ -118,4 +139,6 @@ fn main() {
         // Проход egui по главному окну: здесь рисуются отладочные окна.
         .add_systems(EguiPrimaryContextPass, inspector::show)
         .run();
+
+    ExitCode::SUCCESS
 }

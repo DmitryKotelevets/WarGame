@@ -13,9 +13,10 @@
 //! Все юниты получают одну и ту же точку и встанут друг в друга:
 //! расстановка группы это шаг 6.4.
 //!
-//! Клик мимо земли приказа не даёт. Луч у горизонта пересекает плоскость
+//! Клик мимо карты приказа не даёт. Луч у горизонта пересекает плоскость
 //! высоты 0 за километры от сцены, и приказ туда увёл бы юниты навсегда.
-//! Настоящие границы появятся с картой (веха 4).
+//! Граница это прямоугольник карты (`terrain::GroundRect`). Клик
+//! по непроходимой клетке внутри карты пока обычный приказ.
 
 use bevy::prelude::*;
 use sim::command::Command;
@@ -27,9 +28,9 @@ use sim::vec2::Vec2Fixed;
 use crate::cursor::CursorGround;
 use crate::inspector::PointerOverUi;
 use crate::order_marker::OrderMarker;
-use crate::scene::GROUND_SIZE;
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
+use crate::terrain::GroundRect;
 
 /// Число клиента как число симуляции. Обратная к `unit_view::fixed_to_f32`.
 ///
@@ -56,18 +57,13 @@ pub fn sim_point(point: Vec3) -> Vec2Fixed {
     Vec2Fixed::new(f32_to_fixed(point.x), f32_to_fixed(-point.z))
 }
 
-/// Лежит ли точка на квадрате земли.
-pub fn on_ground(point: Vec3) -> bool {
-    let half = GROUND_SIZE / 2.0;
-    point.x.abs() <= half && point.z.abs() <= half
-}
-
 /// Правый клик: приказ выделенным юнитам ехать в точку под курсором.
 /// Работает каждый кадр после `cursor::track` и выделения мышью.
 pub fn order_move(
     buttons: Res<ButtonInput<MouseButton>>,
     cursor_ground: Res<CursorGround>,
     pointer_over_ui: Res<PointerOverUi>,
+    ground: Res<GroundRect>,
     selection: Res<Selection>,
     mut sim_world: ResMut<SimWorld>,
     mut order_marker: ResMut<OrderMarker>,
@@ -84,7 +80,8 @@ pub fn order_move(
         // Курсор не над землёй: показывать некуда.
         None => return,
     };
-    if !on_ground(point) {
+    if !crate::terrain::contains(&ground, point) {
+        // Точка за краем карты.
         return;
     }
     if selection.units.is_empty() {
@@ -177,23 +174,17 @@ mod tests {
         assert_eq!(back.z, point.z);
     }
 
-    #[test]
-    fn ground_is_a_square_around_the_origin() {
-        let half = GROUND_SIZE / 2.0;
-        assert!(on_ground(Vec3::ZERO));
-        assert!(on_ground(Vec3::new(half - 0.1, 0.0, -half + 0.1)));
-        assert!(!on_ground(Vec3::new(half + 0.1, 0.0, 0.0)));
-        assert!(!on_ground(Vec3::new(-half - 0.1, 0.0, 0.0)));
-        assert!(!on_ground(Vec3::new(0.0, 0.0, half + 0.1)));
-        assert!(!on_ground(Vec3::new(0.0, 0.0, -half - 0.1)));
-    }
-
     /// Точка на земле, в которую тесты отдают приказ, и она же в осях
     /// симуляции. Дроби из степеней двойки: перевод точный.
     const CLICK: Vec3 = Vec3::new(8.5, 0.0, -3.25);
 
     fn click_target() -> Vec2Fixed {
         Vec2Fixed::new(SimFixed::from_ratio(17, 2), SimFixed::from_ratio(13, 4))
+    }
+
+    /// Ровная карта 32 на 32 клетки (64 на 64 м), как карта клиента.
+    fn test_map() -> sim::map::Map {
+        sim::map::Map::new(32, 32)
     }
 
     /// Приложение Bevy без окна: мир из пяти юнитов и система `order_move`.
@@ -204,7 +195,8 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .insert_resource(CursorGround { ray: None, point })
             .insert_resource(Selection { units: selected })
-            .insert_resource(new_sim_world())
+            .insert_resource(new_sim_world(test_map()))
+            .insert_resource(crate::terrain::ground_rect(&test_map()))
             .init_resource::<OrderMarker>()
             .init_resource::<PointerOverUi>()
             .add_systems(Update, order_move);
@@ -213,7 +205,7 @@ mod tests {
 
     /// Идентификаторы всех пяти юнитов мира по порядку.
     fn unit_ids() -> Vec<UnitId> {
-        let sim_world = new_sim_world();
+        let sim_world = new_sim_world(test_map());
         sim_world.world.units.iter().map(|unit| unit.id).collect()
     }
 
@@ -266,8 +258,8 @@ mod tests {
         let before = units(&app);
         frame_with_button(&mut app, MouseButton::Right);
 
-        // Самый дальний из двух едет около 24 м; при скорости 1/4 за тик
-        // это меньше ста шагов. С запасом.
+        // Самый дальний из двух едет около 37 м; при скорости 1/4 за тик
+        // это меньше 150 шагов. С запасом.
         for _ in 0..200 {
             step(&mut app);
         }
@@ -300,12 +292,25 @@ mod tests {
         frame_with_button(&mut app, MouseButton::Right);
         assert_eq!(world_hash(&app), before);
 
-        // Луч попал в плоскость далеко за краем земли.
+        // Луч попал в плоскость далеко за краем карты.
         let far_away = Vec3::new(0.0, 0.0, -500.0);
-        let mut app = test_app(Some(far_away), ids);
+        let mut app = test_app(Some(far_away), ids.clone());
         let before = world_hash(&app);
         frame_with_button(&mut app, MouseButton::Right);
         assert_eq!(world_hash(&app), before);
+
+        // Сразу за каждым из четырёх краёв карты 64 на 64 м.
+        for outside in [
+            Vec3::new(-0.5, 0.0, -10.0),
+            Vec3::new(64.5, 0.0, -10.0),
+            Vec3::new(10.0, 0.0, 0.5),
+            Vec3::new(10.0, 0.0, -64.5),
+        ] {
+            let mut app = test_app(Some(outside), ids.clone());
+            let before = world_hash(&app);
+            frame_with_button(&mut app, MouseButton::Right);
+            assert_eq!(world_hash(&app), before, "{outside}");
+        }
     }
 
     #[test]
