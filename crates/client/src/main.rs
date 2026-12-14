@@ -16,6 +16,7 @@ mod camera;
 mod camera_orbit;
 mod camera_pan;
 mod cursor;
+mod ground_height;
 mod inspector;
 mod order_marker;
 mod orders;
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
     // Размеры карты для камеры и приказов. Считаются до того, как карта
     // уйдёт во владение мира.
     let ground_rect = terrain::ground_rect(&map);
+    let ground_top = ground_height::ground_top(&map);
 
     // Версия правил симуляции видна в заголовке: по ней сразу понятно,
     // с какими реплеями совместима запущенная сборка.
@@ -78,6 +80,7 @@ fn main() -> ExitCode {
         .insert_resource(tick_time)
         .insert_resource(simulation::new_sim_world(map))
         .insert_resource(ground_rect)
+        .insert_resource(ground_top)
         .init_resource::<cursor::CursorGround>()
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()

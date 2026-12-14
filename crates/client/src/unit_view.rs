@@ -18,6 +18,10 @@
 //! точка Bevy (x, высота, -y). Ось y симуляции уходит от камеры. Минус
 //! нужен: без него картина сверху была бы зеркальной.
 //!
+//! Куб стоит на рельефе: высоту земли под ним даёт `ground_height`.
+//! Между тиками он идёт по прямой между двумя точками и по склону
+//! не наклоняется.
+//!
 //! Кубы создаются один раз при запуске: юниты пока не появляются
 //! и не гибнут во время игры.
 
@@ -25,9 +29,11 @@ use bevy::prelude::*;
 // У Bevy есть свой `Fixed` (метка времени с постоянным шагом,
 // `Time<Fixed>`), поэтому число симуляции получает здесь другое имя.
 use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
+use sim::map::Map;
 use sim::unit::UnitId;
 use sim::vec2::Vec2Fixed;
 
+use crate::ground_height::ground_height;
 use crate::simulation::SimWorld;
 
 /// Сторона куба в метрах. Заметен с высоты камеры, но не закрывает сцену.
@@ -61,7 +67,8 @@ pub fn fixed_to_f32(value: SimFixed) -> f32 {
     units as f32
 }
 
-/// Точка симуляции в координатах Bevy: центр куба, стоящего на земле.
+/// Точка симуляции в координатах Bevy: центр куба, стоящего на земле
+/// высоты 0.
 pub fn world_position(position: Vec2Fixed) -> Vec3 {
     Vec3::new(
         fixed_to_f32(position.x),
@@ -69,6 +76,13 @@ pub fn world_position(position: Vec2Fixed) -> Vec3 {
         CUBE_SIZE / 2.0,
         -fixed_to_f32(position.y),
     )
+}
+
+/// Центр куба, стоящего на рельефе карты в этой точке симуляции.
+pub fn standing_position(map: &Map, position: Vec2Fixed) -> Vec3 {
+    let mut centre = world_position(position);
+    centre.y += ground_height(map, centre.x, centre.z);
+    centre
 }
 
 /// Создаёт по кубу на каждый юнит мира. Выполняется один раз при запуске.
@@ -84,7 +98,7 @@ pub fn setup(
     let material = materials.add(CUBE_COLOR);
 
     for unit in sim_world.world.units.iter() {
-        let position = world_position(unit.position);
+        let position = standing_position(&sim_world.world.map, unit.position);
         commands.spawn((
             UnitView {
                 id: unit.id,
@@ -112,7 +126,7 @@ pub fn record_positions(sim_world: Res<SimWorld>, mut views: Query<&mut UnitView
             None => panic!("record_positions: unit {:?} is gone", view.id),
         };
         view.previous = view.current;
-        view.current = world_position(unit.position);
+        view.current = standing_position(&sim_world.world.map, unit.position);
     }
 }
 
@@ -156,6 +170,28 @@ mod tests {
         assert_eq!(
             world_position(Vec2Fixed::from_ints(3, 4)),
             Vec3::new(3.0, CUBE_SIZE / 2.0, -4.0)
+        );
+    }
+
+    #[test]
+    fn cube_stands_on_the_ground_under_it() {
+        // Клетка (2, 2) поднята на 4 м: её углы на высоте 1 м, и центр
+        // клетки, точка (5, 5), тоже на высоте 1 м.
+        let mut map = Map::new(4, 4);
+        map.set_elevation(sim::map::CellCoord { x: 2, y: 2 }, SimFixed::from_int(4));
+
+        let on_the_hill = standing_position(&map, Vec2Fixed::from_ints(5, 5));
+        assert_eq!(on_the_hill, Vec3::new(5.0, CUBE_SIZE / 2.0 + 1.0, -5.0));
+
+        // На ровном месте и на ровной карте куб стоит как раньше.
+        let on_the_flat = Vec2Fixed::from_ints(1, 1);
+        assert_eq!(
+            standing_position(&map, on_the_flat),
+            world_position(on_the_flat)
+        );
+        assert_eq!(
+            standing_position(&Map::new(4, 4), Vec2Fixed::from_ints(5, 5)),
+            world_position(Vec2Fixed::from_ints(5, 5))
         );
     }
 

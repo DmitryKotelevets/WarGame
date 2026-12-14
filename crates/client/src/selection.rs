@@ -20,23 +20,19 @@
 //! и моделями (веха 15) способ придётся менять.
 //!
 //! Выделенный юнит отмечен кольцом на земле. Оно нарисовано отладочными
-//! линиями, как кружок под курсором.
-
-use std::f32::consts::FRAC_PI_2;
+//! линиями и лежит на рельефе (`ground_height::ring_on_ground`).
 
 use bevy::prelude::*;
 use bevy::shape::{Aabb3d, RayCast3d};
 use sim::unit::UnitId;
 
+use crate::ground_height::ring_on_ground;
+use crate::simulation::SimWorld;
 use crate::unit_view::{CUBE_SIZE, UnitView};
 
 /// Радиус кольца выделения, метры. Чуть больше половины диагонали
 /// основания куба (1,41 м), чтобы кольцо было видно вокруг него.
 const RING_RADIUS: f32 = 1.6;
-
-/// Кольцо приподнято над землёй (метры): линия точно в плоскости земли
-/// мерцала бы, споря с ней за пиксели.
-const RING_LIFT: f32 = 0.05;
 
 /// Цвет кольца: зелёный, привычный для «своих» в RTS.
 const RING_COLOR: Color = Color::srgb(0.2, 1.0, 0.3);
@@ -82,20 +78,19 @@ pub fn unit_under_ray(ray: Ray3d, cubes: &[(UnitId, Vec3)]) -> Option<UnitId> {
 /// кадр после `unit_view::interpolate`, чтобы кольцо не отставало от куба.
 pub fn draw_rings(
     selection: Res<Selection>,
+    sim_world: Res<SimWorld>,
     views: Query<(&UnitView, &Transform)>,
     mut gizmos: Gizmos,
 ) {
-    // Круг по умолчанию стоит вертикально. Поворот на четверть оборота
-    // вокруг X кладёт его на землю.
-    let flat = Quat::from_rotation_x(FRAC_PI_2);
-
     for (view, transform) in &views {
         if !selection.units.contains(&view.id) {
             continue;
         }
-        let centre = transform.translation;
-        let position = Vec3::new(centre.x, RING_LIFT, centre.z);
-        gizmos.circle(Isometry3d::new(position, flat), RING_RADIUS, RING_COLOR);
+        // Кольцо вокруг того места, где куб нарисован. Высота центра
+        // не важна: каждая точка кольца берёт высоту земли под собой.
+        let ring = ring_on_ground(&sim_world.world.map, transform.translation, RING_RADIUS);
+        // `linestrip` соединяет точки отрезками по порядку.
+        gizmos.linestrip(ring, RING_COLOR);
     }
 }
 

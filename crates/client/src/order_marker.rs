@@ -12,11 +12,13 @@
 //! Время у маркера реальное (`Time<Real>`), как у камеры: на паузе он
 //! виден и исчезает как обычно, ускорение симуляции его не торопит.
 //!
-//! Нарисован отладочными линиями, как кольца выделения.
-
-use std::f32::consts::FRAC_PI_2;
+//! Нарисован отладочными линиями, как кольца выделения, и так же лежит
+//! на рельефе.
 
 use bevy::prelude::*;
+
+use crate::ground_height::ring_on_ground;
+use crate::simulation::SimWorld;
 
 /// Сколько секунд маркер виден.
 pub const LIFETIME: f32 = 0.5;
@@ -27,10 +29,6 @@ const START_RADIUS: f32 = 1.5;
 /// Радиус кольца в конце жизни, метры. Не ноль: кольцо, сжавшееся
 /// в точку, в последних кадрах было бы не видно.
 const END_RADIUS: f32 = 0.3;
-
-/// Кольцо приподнято над землёй (метры): линия точно в плоскости земли
-/// мерцала бы, споря с ней за пиксели.
-const MARKER_LIFT: f32 = 0.05;
 
 /// Цвет маркера: тот же зелёный, что у колец выделения.
 const MARKER_COLOR: Color = Color::srgb(0.2, 1.0, 0.3);
@@ -58,7 +56,7 @@ pub fn marker_radius(age: f32) -> Option<f32> {
 
 /// Рисует маркер. Работает каждый кадр сразу после `orders::order_move`
 /// и до `age`: в кадре клика маркер виден в полном размере.
-pub fn draw(order_marker: Res<OrderMarker>, mut gizmos: Gizmos) {
+pub fn draw(order_marker: Res<OrderMarker>, sim_world: Res<SimWorld>, mut gizmos: Gizmos) {
     let point = match order_marker.point {
         Some(point) => point,
         None => return,
@@ -69,11 +67,8 @@ pub fn draw(order_marker: Res<OrderMarker>, mut gizmos: Gizmos) {
         None => return,
     };
 
-    // Круг по умолчанию стоит вертикально. Поворот на четверть оборота
-    // вокруг X кладёт его на землю.
-    let flat = Quat::from_rotation_x(FRAC_PI_2);
-    let position = Vec3::new(point.x, MARKER_LIFT, point.z);
-    gizmos.circle(Isometry3d::new(position, flat), radius, MARKER_COLOR);
+    let ring = ring_on_ground(&sim_world.world.map, point, radius);
+    gizmos.linestrip(ring, MARKER_COLOR);
 }
 
 /// Старит маркер на время кадра и убирает его, когда жизнь кончилась.

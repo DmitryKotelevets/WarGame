@@ -7,8 +7,9 @@
 //! в одном месте. Точка нужна приказу и маркеру, луч нужен выделению:
 //! куб выше земли, и клик по его верхней грани попадает в землю за ним.
 //!
-//! Земля это плоскость высоты 0, пока нет карты. Рельеф заменит
-//! плоскость в вехе 4.
+//! Точка ищется на рельефе карты (`ground_height::ray_ground_point`).
+//! `ground_point` в этом файле это пересечение с плоскостью высоты 0:
+//! ниже неё земли нет, и поиск по рельефу заканчивается на ней.
 //!
 //! Луч строится по `Transform` камеры, а не по `GlobalTransform`, как
 //! в примерах Bevy. `GlobalTransform` обновляется в конце кадра, и пока
@@ -19,6 +20,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::camera::CameraRig;
+use crate::ground_height::{GroundTop, ray_ground_point};
+use crate::simulation::SimWorld;
 
 /// Что находится под курсором, в координатах Bevy.
 #[derive(Resource, Default)]
@@ -31,8 +34,8 @@ pub struct CursorGround {
     pub point: Option<Vec3>,
 }
 
-/// Где луч пересекает землю. Луч, идущий вверх или вдоль земли,
-/// её не пересекает: `None`.
+/// Где луч пересекает плоскость высоты 0. Луч, идущий вверх или вдоль
+/// плоскости, её не пересекает: `None`.
 pub fn ground_point(ray: Ray3d) -> Option<Vec3> {
     // Плоскость задаётся точкой на ней и направлением «вверх от неё».
     let ground = InfinitePlane3d::new(Vec3::Y);
@@ -61,6 +64,8 @@ pub fn sim_xy(point: Vec3) -> Vec2 {
 pub fn track(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &Transform), With<CameraRig>>,
+    sim_world: Res<SimWorld>,
+    ground_top: Res<GroundTop>,
     mut cursor_ground: ResMut<CursorGround>,
 ) {
     let cursor = match windows.single() {
@@ -78,7 +83,7 @@ pub fn track(
         None => None,
     };
     cursor_ground.point = match cursor_ground.ray {
-        Some(ray) => ground_point(ray),
+        Some(ray) => ray_ground_point(&sim_world.world.map, *ground_top, ray),
         None => None,
     };
 }
@@ -89,6 +94,7 @@ pub fn track(
 pub mod tests {
     use super::*;
     use crate::camera::{camera_transform, setup, start_rig};
+    use crate::ground_height::ground_top;
     use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
 
     /// Сравнение с допуском в сантиметр: проекция и обратная матрица
@@ -213,9 +219,20 @@ pub mod tests {
         assert!(right.y.abs() < 0.01 && up.y.abs() < 0.01);
     }
 
+    /// Мир с ровной картой и высота её верха (ноль): ресурсы, которые
+    /// читает `track`. Нужны и тестам `selection_drag`.
+    pub fn insert_flat_ground(app: &mut App) {
+        let map = sim::map::Map::new(8, 8);
+        app.insert_resource(ground_top(&map));
+        app.insert_resource(SimWorld {
+            world: sim::world::World::new(1, map),
+        });
+    }
+
     /// Приложение Bevy без окна и без рендера: камера и система `track`.
     fn test_app() -> App {
         let mut app = App::new();
+        insert_flat_ground(&mut app);
         app.add_plugins(MinimalPlugins)
             .init_resource::<CursorGround>()
             .add_systems(Startup, setup)

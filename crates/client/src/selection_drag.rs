@@ -327,6 +327,8 @@ mod tests {
     /// что в клиенте.
     fn test_app() -> App {
         let mut app = App::new();
+        // Ровная земля: её читает `track`.
+        crate::cursor::tests::insert_flat_ground(&mut app);
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<CursorGround>()
