@@ -6,6 +6,7 @@
 
 seed 2026
 ticks 10
+map maps/flat_64.txt
 
 unit 3 4      # номер 0
 unit -5 6     # номер 1

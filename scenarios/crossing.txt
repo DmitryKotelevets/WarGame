@@ -8,6 +8,7 @@
 
 seed 20261204
 ticks 600
+map maps/flat_64.txt
 
 unit 0 0             # 0
 unit 10 0            # 1

@@ -2,7 +2,7 @@
 //!
 //! Реплей отвечает на вопрос «даёт ли эта сборка тот же мир, что и та,
 //! на которой прогон записан». Для этого в файле лежит всё, от чего
-//! зависит прогон (сид, юниты, приказы с тиками), и то, с чем его
+//! зависит прогон (сид, имя карты, юниты, приказы с тиками), и то, с чем его
 //! сверить (версия правил и хеш мира после последнего тика).
 //!
 //! Формат тот же, что у сценария (`scenario.rs`), плюс две строки:
@@ -12,9 +12,14 @@
 //! hash 272f351ec5f6db8d     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
+//! map maps/flat_64.txt
 //! unit 3 4
 //! at 2 move 0 10 -20
 //! ```
+//!
+//! От карты в реплее только имя файла, а не содержимое: если файл
+//! карты после записи изменили, проверка сообщит, что хеш разошёлся,
+//! и причину не назовёт.
 //!
 //! Отдельного формата нет намеренно: сценарий и реплей описывают одно
 //! и то же, и второй разбор тех же строк был бы повторением. Строки
@@ -29,6 +34,7 @@ use crate::run::{RunSummary, run_scenario};
 use crate::scenario::{Scenario, parse_scenario};
 use sim::fixed::Fixed;
 use sim::hash::WorldHash;
+use sim::map::Map;
 
 /// Записанный прогон.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -41,12 +47,12 @@ pub struct Replay {
     pub scenario: Scenario,
 }
 
-/// Прогоняет сценарий и возвращает его реплей.
+/// Прогоняет сценарий на карте `map` и возвращает его реплей.
 ///
 /// Сценарий передаётся во владение (без `&`): он целиком переезжает
 /// в реплей, и копировать его незачем.
-pub fn record(scenario: Scenario) -> Replay {
-    let summary = run_scenario(&scenario);
+pub fn record(scenario: Scenario, map: &Map) -> Replay {
+    let summary = run_scenario(&scenario, map);
     Replay {
         sim_version: sim::SIM_VERSION,
         hash: summary.hash,
@@ -62,6 +68,7 @@ pub fn write_replay(replay: &Replay) -> String {
     text.push_str(&format!("hash {}\n", replay.hash));
     text.push_str(&format!("seed {}\n", replay.scenario.seed));
     text.push_str(&format!("ticks {}\n", replay.scenario.ticks));
+    text.push_str(&format!("map {}\n", replay.scenario.map_path));
 
     for position in &replay.scenario.units {
         let x = whole_coordinate(position.x);
@@ -198,9 +205,9 @@ fn parse_hash(word: &str, line_number: usize) -> Result<WorldHash, String> {
     }
 }
 
-/// Прогоняет реплей заново и сверяет результат с записанным.
-/// `Ok` значит: эта сборка дала тот же хеш.
-pub fn check_replay(replay: &Replay) -> Result<RunSummary, String> {
+/// Прогоняет реплей заново на карте `map` и сверяет результат
+/// с записанным. `Ok` значит: эта сборка дала тот же хеш.
+pub fn check_replay(replay: &Replay, map: &Map) -> Result<RunSummary, String> {
     // Версия проверяется до прогона: при других правилах хеш разойдётся
     // заведомо, и сообщение «хеш не сошёлся» скрыло бы настоящую причину.
     if replay.sim_version != sim::SIM_VERSION {
@@ -211,7 +218,7 @@ pub fn check_replay(replay: &Replay) -> Result<RunSummary, String> {
         ));
     }
 
-    let summary = run_scenario(&replay.scenario);
+    let summary = run_scenario(&replay.scenario, map);
     if summary.hash != replay.hash {
         return Err(format!(
             "replay diverged: recorded hash {}, this run gives {}",
@@ -231,6 +238,12 @@ mod tests {
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
     const TWO_UNITS_HASH: u64 = 0x272f_351e_c5f6_db8d;
+
+    /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
+    /// оба сценария репозитория.
+    fn flat_map() -> Map {
+        Map::new(64, 64)
+    }
 
     /// Сценарий из файла репозитория. Текст вставлен при сборке.
     fn two_units() -> Scenario {
@@ -253,7 +266,7 @@ mod tests {
 
     #[test]
     fn record_keeps_version_hash_and_scenario() {
-        let replay = record(two_units());
+        let replay = record(two_units(), &flat_map());
         assert_eq!(replay.sim_version, sim::SIM_VERSION);
         assert_eq!(replay.hash, WorldHash::from_raw(TWO_UNITS_HASH));
         assert_eq!(replay.scenario, two_units());
@@ -261,13 +274,14 @@ mod tests {
 
     #[test]
     fn written_replay_has_the_documented_lines() {
-        let text = write_replay(&record(two_units()));
+        let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
             "version 2\n\
              hash 272f351ec5f6db8d\n\
              seed 2026\n\
              ticks 10\n\
+             map maps/flat_64.txt\n\
              unit 3 4\n\
              unit -5 6\n\
              at 2 move 0 10 -20\n\
@@ -280,7 +294,7 @@ mod tests {
         // `crossing` несёт отрицательные и большие координаты и два
         // приказа одному юниту на один тик.
         for scenario in [two_units(), crossing()] {
-            let replay = record(scenario);
+            let replay = record(scenario, &flat_map());
             let parsed = parse_replay(&write_replay(&replay)).expect("реплей правильный");
             assert_eq!(parsed, replay);
         }
@@ -288,31 +302,44 @@ mod tests {
 
     #[test]
     fn version_and_hash_lines_may_stand_anywhere_and_carry_comments() {
-        let parsed =
-            parse_replay("seed 7\n  hash   00000000000000ff # итог\nticks 0\n\nversion 3#версия\n")
-                .expect("реплей правильный");
+        let parsed = parse_replay(
+            "seed 7\n  hash   00000000000000ff # итог\nticks 0\nmap a.txt\n\nversion 3#версия\n",
+        )
+        .expect("реплей правильный");
         assert_eq!(parsed.sim_version, 3);
         assert_eq!(parsed.hash, WorldHash::from_raw(0xff));
         assert_eq!(parsed.scenario.seed, 7);
         assert_eq!(parsed.scenario.ticks, 0);
+        assert_eq!(parsed.scenario.map_path, "a.txt");
     }
 
     #[test]
     fn recorded_replay_passes_the_check() {
         for scenario in [two_units(), crossing()] {
-            let expected = run_scenario(&scenario);
-            let replay = record(scenario);
-            assert_eq!(check_replay(&replay), Ok(expected));
+            let expected = run_scenario(&scenario, &flat_map());
+            let replay = record(scenario, &flat_map());
+            assert_eq!(check_replay(&replay, &flat_map()), Ok(expected));
         }
     }
 
     #[test]
     fn wrong_hash_fails_the_check_and_names_both_hashes() {
-        let mut replay = record(two_units());
+        let mut replay = record(two_units(), &flat_map());
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
-        let message = check_replay(&replay).expect_err("хеш испорчен");
+        let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
         assert!(message.contains("272f351ec5f6db8d"), "{message}");
+    }
+
+    #[test]
+    fn another_map_fails_the_check() {
+        // Реплей записан на ровной карте, а проверяется на карте
+        // с препятствием: карта входит в хеш, прогон обязан разойтись.
+        let replay = record(two_units(), &flat_map());
+        let mut walled = flat_map();
+        walled.set_passable(sim::map::CellCoord { x: 0, y: 0 }, false);
+        let message = check_replay(&replay, &walled).expect_err("карта другая");
+        assert!(message.starts_with("replay diverged: "), "{message}");
     }
 
     #[test]
@@ -325,6 +352,7 @@ mod tests {
             scenario: Scenario {
                 seed: 1,
                 ticks: 1,
+                map_path: "maps/flat_64.txt".to_string(),
                 units: Vec::new(),
                 moves: vec![ScenarioMove {
                     tick: Tick::from_raw(0),
@@ -333,7 +361,7 @@ mod tests {
                 }],
             },
         };
-        let message = check_replay(&replay).expect_err("версия чужая");
+        let message = check_replay(&replay, &flat_map()).expect_err("версия чужая");
         assert_eq!(
             message,
             format!(
@@ -425,7 +453,7 @@ mod tests {
     #[test]
     fn scenario_parser_rejects_a_replay() {
         // `tools run` не должен молча принять реплей и пропустить сверку.
-        let text = write_replay(&record(two_units()));
+        let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             parse_scenario(&text),
             Err("line 1: unknown record 'version'".to_string())
@@ -437,7 +465,7 @@ mod tests {
     fn writing_a_fractional_coordinate_panics() {
         // Формат хранит только целые координаты. Дробную нельзя тихо
         // округлить: реплей описывал бы другой мир.
-        let mut replay = record(two_units());
+        let mut replay = record(two_units(), &flat_map());
         replay.scenario.units[0].x = Fixed::from_ratio(1, 2);
         write_replay(&replay);
     }

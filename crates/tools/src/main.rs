@@ -15,6 +15,10 @@
 //! прогоняет реплей заново и сверяет хеш с записанным. `map` читает файл
 //! карты (формат описан в `sim::map_text`) и печатает её символами.
 //!
+//! Сценарий и реплей называют свою карту строкой `map <файл>`. Этот путь,
+//! как и пути в аргументах, считается от текущей папки: команды
+//! запускаются из корня репозитория.
+//!
 //! Ошибка печатается в поток ошибок, программа завершается с кодом 1:
 //! так скрипт или CI отличит неудачу от успеха, не читая текст.
 //!
@@ -30,6 +34,7 @@ mod scenario;
 
 // `Write` даёт файлу метод `write_all`.
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -75,18 +80,20 @@ fn execute(arguments: &[String]) -> Result<String, String> {
 /// `tools run`: прогон сценария.
 fn run_command(scenario_path: &str) -> Result<String, String> {
     let scenario = load_scenario(scenario_path)?;
-    let summary = run::run_scenario(&scenario);
+    let map = load_scenario_map(Path::new(""), &scenario)?;
+    let summary = run::run_scenario(&scenario, &map);
     Ok(summary_text(scenario.seed, &summary))
 }
 
 /// `tools record`: прогон сценария и запись реплея в новый файл.
 fn record_command(scenario_path: &str, replay_path: &str) -> Result<String, String> {
     let scenario = load_scenario(scenario_path)?;
+    let map = load_scenario_map(Path::new(""), &scenario)?;
     // Сводка считается тем же прогоном, что и `tools run`. Реплей
     // прогоняет сценарий ещё раз сам: два прогона обязаны сойтись.
-    let summary = run::run_scenario(&scenario);
+    let summary = run::run_scenario(&scenario, &map);
     let seed = scenario.seed;
-    let replay = replay::record(scenario);
+    let replay = replay::record(scenario, &map);
     if replay.hash != summary.hash {
         return Err(format!(
             "two runs of '{scenario_path}' gave different hashes: {} and {}",
@@ -114,12 +121,13 @@ fn record_command(scenario_path: &str, replay_path: &str) -> Result<String, Stri
 
 /// `tools replay`: повторный прогон реплея и сверка хеша.
 fn replay_command(replay_path: &str) -> Result<String, String> {
-    let text = read_text(replay_path)?;
+    let text = read_text(Path::new(replay_path))?;
     let replay = match replay::parse_replay(&text) {
         Ok(replay) => replay,
         Err(message) => return Err(format!("{replay_path}: {message}")),
     };
-    let summary = match replay::check_replay(&replay) {
+    let map = load_scenario_map(Path::new(""), &replay.scenario)?;
+    let summary = match replay::check_replay(&replay, &map) {
         Ok(summary) => summary,
         Err(message) => return Err(format!("{replay_path}: {message}")),
     };
@@ -131,13 +139,8 @@ fn replay_command(replay_path: &str) -> Result<String, String> {
 
 /// `tools map`: рисунок карты символами.
 fn map_command(map_path: &str) -> Result<String, String> {
-    let text = read_text(map_path)?;
-    let map = match sim::map_text::parse_map(&text) {
-        Ok(map) => map,
-        // К ошибке разбора добавляем имя файла, как у сценария.
-        Err(message) => return Err(format!("{map_path}: {message}")),
-    };
-    // Карта пока не связана с миром и сценарием, поэтому юнитов на
+    let map = load_map(Path::new(map_path))?;
+    // Команда рисует саму карту, без сценария, поэтому юнитов на
     // рисунке нет: хранилище пустое.
     let units = sim::unit_store::UnitStore::new();
     let picture = sim::map_picture::map_picture(&map, &units);
@@ -152,16 +155,39 @@ fn map_command(map_path: &str) -> Result<String, String> {
 }
 
 /// Читает файл целиком.
-fn read_text(path: &str) -> Result<String, String> {
+fn read_text(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
-        Err(error) => Err(format!("cannot read '{path}': {error}")),
+        // `display()` печатает путь: сам `Path` этого не умеет, потому что
+        // путь в системе не обязан быть правильным текстом.
+        Err(error) => Err(format!("cannot read '{}': {error}", path.display())),
     }
+}
+
+/// Читает и разбирает файл карты.
+fn load_map(path: &Path) -> Result<sim::map::Map, String> {
+    let text = read_text(path)?;
+    match sim::map_text::parse_map(&text) {
+        Ok(map) => Ok(map),
+        // К ошибке разбора добавляем имя файла, как у сценария.
+        Err(message) => Err(format!("{}: {message}", path.display())),
+    }
+}
+
+/// Читает карту, названную в строке `map` сценария.
+///
+/// Путь из сценария считается от папки `root`. Программа передаёт пустой
+/// путь, то есть текущую папку. Тесты передают корень репозитория:
+/// `cargo test` запускает их из папки крейта, а не из корня.
+fn load_scenario_map(root: &Path, scenario: &scenario::Scenario) -> Result<sim::map::Map, String> {
+    // `join` приставляет путь из сценария к `root`; к пустому `root`
+    // он не добавляет ничего.
+    load_map(&root.join(&scenario.map_path))
 }
 
 /// Читает и разбирает файл сценария.
 fn load_scenario(path: &str) -> Result<scenario::Scenario, String> {
-    let text = read_text(path)?;
+    let text = read_text(Path::new(path))?;
     match scenario::parse_scenario(&text) {
         Ok(scenario) => Ok(scenario),
         // К ошибке разбора добавляем имя файла: в ней самой только
@@ -200,6 +226,72 @@ mod tests {
     /// cargo при сборке: тест не зависит от того, откуда его запустили.
     fn map_path(name: &str) -> String {
         format!("{}/../../maps/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// Корень репозитория: от него считаются пути в строках `map`.
+    fn repository_root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Сценарий, от которого тесту нужна только строка `map`.
+    fn scenario_with_map(map_path: &str) -> scenario::Scenario {
+        scenario::Scenario {
+            seed: 1,
+            ticks: 0,
+            map_path: map_path.to_string(),
+            units: Vec::new(),
+            moves: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scenario_map_is_read_from_the_root() {
+        let scenario = scenario_with_map("maps/example.txt");
+        let map = load_scenario_map(&repository_root(), &scenario).expect("карта правильная");
+        assert_eq!(map.size_x(), 16);
+        assert_eq!(map.size_y(), 8);
+        // Клетка стены из рисунка: третья строка сверху, пятый столбец.
+        assert!(!map.is_passable(sim::map::CellCoord { x: 4, y: 5 }));
+    }
+
+    #[test]
+    fn scenario_map_that_does_not_exist_is_named_in_the_error() {
+        let scenario = scenario_with_map("maps/no_such_map.txt");
+        let root = repository_root();
+        let message = match load_scenario_map(&root, &scenario) {
+            Ok(map) => panic!("файла нет, а карта прочитана: {map:?}"),
+            Err(message) => message,
+        };
+        let path = root.join("maps/no_such_map.txt");
+        assert!(
+            message.starts_with(&format!("cannot read '{}': ", path.display())),
+            "сообщение: {message}"
+        );
+    }
+
+    #[test]
+    fn scenario_map_that_is_not_a_map_is_named_in_the_error() {
+        // Сценарий это не карта: первая же запись ей незнакома.
+        let scenario = scenario_with_map("scenarios/two_units.txt");
+        let root = repository_root();
+        let path = root.join("scenarios/two_units.txt");
+        assert_eq!(
+            load_scenario_map(&root, &scenario),
+            Err(format!("{}: line 7: unknown record 'seed'", path.display()))
+        );
+    }
+
+    #[test]
+    fn every_scenario_of_the_repository_names_a_readable_map() {
+        for name in ["two_units.txt", "crossing.txt", "on_example_map.txt"] {
+            let path = repository_root().join("scenarios").join(name);
+            let path = path.to_string_lossy();
+            let scenario = load_scenario(&path).expect("сценарий правильный");
+            match load_scenario_map(&repository_root(), &scenario) {
+                Ok(_) => {}
+                Err(message) => panic!("{name}: {message}"),
+            }
+        }
     }
 
     #[test]

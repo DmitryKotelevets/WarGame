@@ -18,9 +18,10 @@
 use crate::run::run_scenario;
 use crate::scenario::{Scenario, parse_scenario};
 use sim::hash::WorldHash;
+use sim::map::Map;
 
 /// Сценарии репозитория и хеши, которые они должны давать.
-const REFERENCE_HASHES: [(&str, u64); 2] = [
+const REFERENCE_HASHES: [(&str, u64); 3] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0x272f_351e_c5f6_db8d),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -28,6 +29,9 @@ const REFERENCE_HASHES: [(&str, u64); 2] = [
     // сверки нет: число подтверждается тем, что его дают все три системы
     // в обеих сборках.
     ("crossing.txt", 0xe949_97ca_b471_5962),
+    // Карта с препятствиями и высотами из `maps/example.txt`. Посчитан
+    // самой программой (macOS, ARM) в шаге 4.4, независимой сверки нет.
+    ("on_example_map.txt", 0x4528_bb18_df4e_be40),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -36,26 +40,40 @@ fn scenarios_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios")
 }
 
-/// Читает и разбирает сценарий из папки `scenarios/`.
-fn load(file_name: &str) -> Scenario {
+/// Читает и разбирает сценарий из папки `scenarios/` и карту, которую
+/// он называет строкой `map`.
+fn load(file_name: &str) -> (Scenario, Map) {
     let path = scenarios_dir().join(file_name);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => panic!("не читается {}: {error}", path.display()),
     };
-    match parse_scenario(&text) {
+    let scenario = match parse_scenario(&text) {
         Ok(scenario) => scenario,
         Err(message) => panic!("{file_name}: {message}"),
-    }
+    };
+
+    // Путь к карте в сценарии записан от корня репозитория.
+    let map_path = scenarios_dir().join("..").join(&scenario.map_path);
+    let map_text = match std::fs::read_to_string(&map_path) {
+        Ok(map_text) => map_text,
+        Err(error) => panic!("не читается {}: {error}", map_path.display()),
+    };
+    let map = match sim::map_text::parse_map(&map_text) {
+        Ok(map) => map,
+        Err(message) => panic!("{}: {message}", scenario.map_path),
+    };
+
+    (scenario, map)
 }
 
 #[test]
 fn every_scenario_gives_its_reference_hash_twice() {
     for (file_name, expected) in REFERENCE_HASHES {
-        let scenario = load(file_name);
+        let (scenario, map) = load(file_name);
 
-        let first = run_scenario(&scenario);
-        let second = run_scenario(&scenario);
+        let first = run_scenario(&scenario, &map);
+        let second = run_scenario(&scenario, &map);
         // Два прогона в одной программе: ловит состояние вне мира
         // и порядок обхода, который меняется от запуска к запуску.
         assert_eq!(first, second, "{file_name}: два прогона разошлись");
@@ -105,11 +123,24 @@ fn every_scenario_file_is_in_the_table() {
 
 #[test]
 fn crossing_scenario_is_long_and_all_its_moves_come_due() {
-    let scenario = load("crossing.txt");
+    let (scenario, _map) = load("crossing.txt");
     assert_eq!(scenario.ticks, 600);
     assert_eq!(scenario.units.len(), 8);
     assert!(scenario.moves.len() >= 20);
     for scenario_move in &scenario.moves {
         assert!(scenario_move.tick.raw() < scenario.ticks);
+    }
+}
+
+#[test]
+fn example_map_scenario_runs_on_a_map_with_walls_and_hills() {
+    // Сценарий нужен ради карты: если её подменить ровной, тест
+    // на эталонный хеш потерял бы смысл.
+    let (scenario, map) = load("on_example_map.txt");
+    assert_eq!(scenario.map_path, "maps/example.txt");
+    assert_ne!(map, Map::new(map.size_x(), map.size_y()));
+    // Все юниты стоят внутри карты.
+    for position in &scenario.units {
+        assert!(map.cell_at(*position).is_some());
     }
 }

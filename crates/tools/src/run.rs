@@ -1,10 +1,13 @@
 //! Прогон сценария без окна.
 //!
-//! Строит мир по сценарию, делает заданное число шагов и возвращает хеш
+//! Строит мир по сценарию и карте, делает заданное число шагов и возвращает хеш
 //! того, что получилось. Ни окна, ни времени здесь нет: шаги идут подряд
 //! так быстро, как считает процессор. Один и тот же сценарий обязан дать
 //! один и тот же хеш на любой машине; на этом стоят тест детерминизма
 //! и проверка реплеев.
+//!
+//! Карту прогон получает готовой: файл из строки `map` сценария читает
+//! `main.rs`, а тесты передают карту, собранную в памяти.
 //!
 //! Мир меняется только так, как это разрешено любому внешнему коду:
 //! юниты создаются до первого шага, приказы идут через
@@ -28,15 +31,14 @@ pub struct RunSummary {
     pub hash: WorldHash,
 }
 
-/// Сторона карты прогона в клетках. Заглушка: сценарий пока не умеет
-/// называть карту, поэтому каждый прогон идёт на ровной карте этого
-/// размера (128 на 128 м). Строка `map` в сценарии это шаг 4.4.
-const STUB_MAP_SIZE: u32 = 64;
-
-/// Прогоняет сценарий от начала до конца.
-pub fn run_scenario(scenario: &Scenario) -> RunSummary {
-    let map = Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE);
-    let mut world = World::new(scenario.seed, map);
+/// Прогоняет сценарий от начала до конца на карте `map`.
+///
+/// Поле `scenario.map_path` здесь не читается: какую карту передали,
+/// на той прогон и идёт.
+pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
+    // Копия карты: мир забирает карту во владение, а вызывающему она ещё
+    // нужна (запись реплея и тест детерминизма прогоняют сценарий дважды).
+    let mut world = World::new(scenario.seed, map.clone());
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
     // это индекс в этом списке.
@@ -76,15 +78,21 @@ pub fn run_scenario(scenario: &Scenario) -> RunSummary {
 mod tests {
     use super::*;
     use crate::scenario::{ScenarioMove, parse_scenario};
-    use sim::map::Map;
+    use sim::map::CellCoord;
     use sim::vec2::Vec2Fixed;
-    use sim::world::World;
+
+    /// Ровная карта 64 на 64, как `maps/flat_64.txt`: на ней посчитан
+    /// эталонный хеш `sim`.
+    fn flat_map() -> Map {
+        Map::new(64, 64)
+    }
 
     /// Сценарий, равный тесту `reference_hash_with_commands` из `sim`.
     fn reference_scenario() -> Scenario {
         Scenario {
             seed: 2026,
             ticks: 10,
+            map_path: "maps/flat_64.txt".to_string(),
             units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
             moves: vec![
                 ScenarioMove {
@@ -105,21 +113,21 @@ mod tests {
     fn run_matches_the_reference_hash_of_sim() {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
-        let summary = run_scenario(&reference_scenario());
+        let summary = run_scenario(&reference_scenario(), &flat_map());
         assert_eq!(summary.hash, WorldHash::from_raw(0x272f_351e_c5f6_db8d));
     }
 
     #[test]
     fn summary_reports_tick_and_unit_count() {
-        let summary = run_scenario(&reference_scenario());
+        let summary = run_scenario(&reference_scenario(), &flat_map());
         assert_eq!(summary.tick, Tick::from_raw(10));
         assert_eq!(summary.unit_count, 2);
     }
 
     #[test]
     fn two_runs_give_the_same_hash() {
-        let first = run_scenario(&reference_scenario());
-        let second = run_scenario(&reference_scenario());
+        let first = run_scenario(&reference_scenario(), &flat_map());
+        let second = run_scenario(&reference_scenario(), &flat_map());
         assert_eq!(first, second);
         assert_ne!(first.hash, WorldHash::from_raw(0));
     }
@@ -129,8 +137,8 @@ mod tests {
         let mut other = reference_scenario();
         other.seed = 2027;
         assert_ne!(
-            run_scenario(&other).hash,
-            run_scenario(&reference_scenario()).hash
+            run_scenario(&other, &flat_map()).hash,
+            run_scenario(&reference_scenario(), &flat_map()).hash
         );
     }
 
@@ -139,16 +147,40 @@ mod tests {
         let scenario = Scenario {
             seed: 77,
             ticks: 0,
+            map_path: "no_such_file.txt".to_string(),
             units: Vec::new(),
             moves: Vec::new(),
         };
-        let summary = run_scenario(&scenario);
-        assert_eq!(
-            summary.hash,
-            World::new(77, Map::new(STUB_MAP_SIZE, STUB_MAP_SIZE)).hash()
-        );
+        // Карта не ровная и не 64 на 64: в мир должна попасть именно она.
+        let mut map = Map::new(5, 7);
+        map.set_passable(CellCoord { x: 2, y: 3 }, false);
+        let summary = run_scenario(&scenario, &map);
+        assert_eq!(summary.hash, World::new(77, map.clone()).hash());
         assert_eq!(summary.tick, Tick::ZERO);
         assert_eq!(summary.unit_count, 0);
+    }
+
+    #[test]
+    fn another_map_gives_another_hash() {
+        let mut walled = flat_map();
+        walled.set_passable(CellCoord { x: 10, y: 10 }, false);
+        assert_ne!(
+            run_scenario(&reference_scenario(), &walled).hash,
+            run_scenario(&reference_scenario(), &flat_map()).hash
+        );
+        assert_ne!(
+            run_scenario(&reference_scenario(), &Map::new(64, 63)).hash,
+            run_scenario(&reference_scenario(), &flat_map()).hash
+        );
+    }
+
+    #[test]
+    fn flat_map_file_equals_a_new_map() {
+        // На этом держатся прежние эталонные хеши: сценарии, которые
+        // раньше шли на `Map::new(64, 64)`, теперь называют этот файл.
+        let text = include_str!("../../../maps/flat_64.txt");
+        let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
+        assert_eq!(map, flat_map());
     }
 
     #[test]
@@ -159,8 +191,8 @@ mod tests {
         let mut without = reference_scenario();
         without.moves.truncate(1);
         assert_ne!(
-            run_scenario(&with_late_move).hash,
-            run_scenario(&without).hash
+            run_scenario(&with_late_move, &flat_map()).hash,
+            run_scenario(&without, &flat_map()).hash
         );
     }
 
@@ -171,7 +203,10 @@ mod tests {
         standing.moves.clear();
         let mut moving = reference_scenario();
         moving.moves.truncate(1);
-        assert_ne!(run_scenario(&moving).hash, run_scenario(&standing).hash);
+        assert_ne!(
+            run_scenario(&moving, &flat_map()).hash,
+            run_scenario(&standing, &flat_map()).hash
+        );
     }
 
     #[test]
@@ -180,7 +215,7 @@ mod tests {
         let text = include_str!("../../../scenarios/two_units.txt");
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
-        let summary = run_scenario(&scenario);
+        let summary = run_scenario(&scenario, &flat_map());
         assert_eq!(summary.hash, WorldHash::from_raw(0x272f_351e_c5f6_db8d));
     }
 }

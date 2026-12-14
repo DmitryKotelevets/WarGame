@@ -5,6 +5,7 @@
 //! ```text
 //! seed 2026             # сид мира, ровно один раз
 //! ticks 10              # сколько шагов сделать, ровно один раз
+//! map maps/example.txt  # файл карты, ровно один раз
 //! unit 3 4              # юнит в точке (3, 4)
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
 //! ```
@@ -13,10 +14,18 @@
 //! `unit`: юниты получают номера 0, 1, 2... по порядку этих строк,
 //! и приказы ссылаются на юнит по номеру.
 //!
-//! Формат свой и разбирается вручную: четыре вида строк не стоят
+//! Путь в строке `map` считается от текущей папки, как и путь к самому
+//! сценарию в аргументах программы: команды запускаются из корня
+//! репозитория. Путь это одно слово, пробел и `#` в нём невозможны.
+//! Карта обязательна: мира без карты не бывает, а запасная карта
+//! по умолчанию спрятала бы забытую строку.
+//!
+//! Формат свой и разбирается вручную: пять видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
-//! Этот модуль только читает текст. Мир из сценария строит `run.rs`.
+//! Этот модуль только читает текст: файл карты он не открывает, только
+//! запоминает его имя. Карту читает `main.rs`, мир из сценария строит
+//! `run.rs`.
 
 use sim::tick::Tick;
 use sim::vec2::Vec2Fixed;
@@ -38,6 +47,8 @@ pub struct Scenario {
     pub seed: u64,
     /// Сколько шагов сделать.
     pub ticks: u32,
+    /// Путь к файлу карты, как он записан в строке `map`.
+    pub map_path: String,
     /// Начальные позиции юнитов. Юниты создаются до первого шага.
     pub units: Vec<Vec2Fixed>,
     /// Приказы в порядке строк файла.
@@ -47,10 +58,11 @@ pub struct Scenario {
 /// Разбирает текст сценария. Ошибка это готовое сообщение для человека
 /// на английском, с номером строки, если ошибка в конкретной строке.
 pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
-    // `None`, пока строка `seed` или `ticks` не встретилась: так видно
+    // `None`, пока строка `seed`, `ticks` или `map` не встретилась: так видно
     // и отсутствие строки, и её повтор.
     let mut seed: Option<u64> = None;
     let mut ticks: Option<u32> = None;
+    let mut map_path: Option<String> = None;
     let mut units = Vec::new();
     let mut moves = Vec::new();
     // Номера строк приказов, по одному на элемент `moves`. Нужны для
@@ -89,6 +101,15 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     return Err(format!("line {line_number}: 'ticks' is given twice"));
                 }
                 ticks = Some(parse_u32(words[1], line_number)?);
+            }
+            "map" => {
+                if words.len() != 2 {
+                    return Err(format!("line {line_number}: expected 'map <file>'"));
+                }
+                if map_path.is_some() {
+                    return Err(format!("line {line_number}: 'map' is given twice"));
+                }
+                map_path = Some(words[1].to_string());
             }
             "unit" => {
                 if words.len() != 3 {
@@ -135,6 +156,10 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         Some(ticks) => ticks,
         None => return Err("scenario has no 'ticks' line".to_string()),
     };
+    let map_path = match map_path {
+        Some(map_path) => map_path,
+        None => return Err("scenario has no 'map' line".to_string()),
+    };
 
     // Проверка идёт после цикла: приказ может стоять в файле раньше
     // строки `unit`, на которую он ссылается.
@@ -151,6 +176,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
     Ok(Scenario {
         seed,
         ticks,
+        map_path,
         units,
         moves,
     })
@@ -199,14 +225,14 @@ mod tests {
 
     #[test]
     fn full_scenario_is_parsed() {
-        let text =
-            "seed 2026\nticks 10\nunit 3 4\nunit -5 6\nat 2 move 0 10 -20\nat 100 move 1 -30 40\n";
+        let text = "seed 2026\nticks 10\nmap maps/flat_64.txt\nunit 3 4\nunit -5 6\nat 2 move 0 10 -20\nat 100 move 1 -30 40\n";
         let scenario = parse_scenario(text).expect("сценарий правильный");
         assert_eq!(
             scenario,
             Scenario {
                 seed: 2026,
                 ticks: 10,
+                map_path: "maps/flat_64.txt".to_string(),
                 units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
                 moves: vec![
                     ScenarioMove {
@@ -226,9 +252,10 @@ mod tests {
 
     #[test]
     fn comments_blank_lines_and_extra_spaces_are_ignored() {
-        let plain = parse_scenario("seed 1\nticks 2\nunit 3 4\n").expect("сценарий правильный");
+        let plain =
+            parse_scenario("seed 1\nticks 2\nmap a.txt\nunit 3 4\n").expect("сценарий правильный");
         let noisy = parse_scenario(
-            "# заголовок\n\n   seed   1   # сид\n\t\nticks 2#без пробела\n  unit\t3  4\n   # конец",
+            "# заголовок\n\n   seed   1   # сид\n\t\nticks 2#без пробела\nmap a.txt\n  unit\t3  4\n   # конец",
         )
         .expect("сценарий правильный");
         assert_eq!(noisy, plain);
@@ -236,7 +263,7 @@ mod tests {
 
     #[test]
     fn minimal_scenario_has_no_units_and_no_moves() {
-        let scenario = parse_scenario("seed 0\nticks 0").expect("сценарий правильный");
+        let scenario = parse_scenario("seed 0\nticks 0\nmap a.txt").expect("сценарий правильный");
         assert_eq!(scenario.seed, 0);
         assert_eq!(scenario.ticks, 0);
         assert!(scenario.units.is_empty());
@@ -245,16 +272,17 @@ mod tests {
 
     #[test]
     fn the_largest_seed_is_accepted() {
-        let scenario =
-            parse_scenario("seed 18446744073709551615\nticks 1").expect("сценарий правильный");
+        let scenario = parse_scenario("seed 18446744073709551615\nticks 1\nmap a.txt")
+            .expect("сценарий правильный");
         assert_eq!(scenario.seed, u64::MAX);
     }
 
     #[test]
     fn line_order_does_not_matter() {
         // Приказ стоит раньше юнита, которому он отдан, а сид в конце.
-        let scenario = parse_scenario("at 5 move 1 7 8\nunit 1 1\nticks 9\nunit 2 2\nseed 3\n")
-            .expect("сценарий правильный");
+        let scenario =
+            parse_scenario("at 5 move 1 7 8\nunit 1 1\nticks 9\nunit 2 2\nmap a.txt\nseed 3\n")
+                .expect("сценарий правильный");
         assert_eq!(scenario.seed, 3);
         assert_eq!(scenario.ticks, 9);
         // Номера юнитов идут по порядку строк `unit`.
@@ -358,12 +386,53 @@ mod tests {
     #[test]
     fn move_for_a_unit_that_does_not_exist_is_an_error() {
         assert_eq!(
-            error_of("seed 1\nticks 1\nunit 0 0\nunit 1 1\nat 0 move 2 5 5"),
-            "line 5: move refers to unit 2, but the scenario has 2 units"
+            error_of("seed 1\nticks 1\nmap a.txt\nunit 0 0\nunit 1 1\nat 0 move 2 5 5"),
+            "line 6: move refers to unit 2, but the scenario has 2 units"
         );
         assert_eq!(
-            error_of("at 0 move 0 5 5\nseed 1\nticks 1"),
+            error_of("at 0 move 0 5 5\nseed 1\nticks 1\nmap a.txt"),
             "line 1: move refers to unit 0, but the scenario has 0 units"
+        );
+    }
+
+    #[test]
+    fn map_line_gives_the_path_as_written() {
+        let scenario =
+            parse_scenario("seed 1\nticks 1\nmap maps/example.txt\n").expect("сценарий правильный");
+        assert_eq!(scenario.map_path, "maps/example.txt");
+    }
+
+    #[test]
+    fn map_line_may_stand_anywhere_and_carry_a_comment() {
+        let scenario = parse_scenario("  map   maps/a.txt#карта\nunit 1 1\nticks 1\nseed 1\n")
+            .expect("сценарий правильный");
+        assert_eq!(scenario.map_path, "maps/a.txt");
+    }
+
+    #[test]
+    fn missing_map_is_an_error() {
+        assert_eq!(error_of("seed 1\nticks 1\n"), "scenario has no 'map' line");
+    }
+
+    #[test]
+    fn repeated_map_is_an_error() {
+        // Даже одинаковая строка дважды это ошибка: как у `seed` и `ticks`.
+        assert_eq!(
+            error_of("seed 1\nticks 1\nmap a.txt\n\nmap a.txt\n"),
+            "line 5: 'map' is given twice"
+        );
+    }
+
+    #[test]
+    fn map_line_needs_exactly_one_file() {
+        assert_eq!(
+            error_of("seed 1\nticks 1\nmap\n"),
+            "line 3: expected 'map <file>'"
+        );
+        // Путь с пробелом это два слова.
+        assert_eq!(
+            error_of("seed 1\nmap my maps/a.txt\nticks 1\n"),
+            "line 2: expected 'map <file>'"
         );
     }
 }
