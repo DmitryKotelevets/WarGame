@@ -14,6 +14,7 @@
 use crate::command::{Command, CommandQueue};
 use crate::hash::{StateHasher, WorldHash};
 use crate::map::Map;
+use crate::path_queue::PathQueue;
 use crate::rng::Rng;
 use crate::tick::Tick;
 use crate::unit_store::UnitStore;
@@ -30,9 +31,11 @@ pub struct World {
     /// Команды, ждущие своего тика. Ставятся через `schedule_command`.
     pub commands: CommandQueue,
     /// Карта: сетка клеток с проходимостью и высотой. Задаётся при
-    /// создании мира. По ней считается путь юнита, когда применяется
-    /// команда `MoveTo`.
+    /// создании мира. По ней считаются пути юнитов.
     pub map: Map,
+    /// Запросы пути, ждущие обслуживания. Ставит их команда `MoveTo`,
+    /// обслуживает система `process_path_requests`.
+    pub path_queue: PathQueue,
 }
 
 impl World {
@@ -49,6 +52,7 @@ impl World {
             rng: Rng::new(seed),
             commands: CommandQueue::new(),
             map,
+            path_queue: PathQueue::new(),
         }
     }
 
@@ -72,7 +76,8 @@ impl World {
 
     /// Хеш всего состояния мира. Мир не меняет.
     ///
-    /// Порядок записи: тик, генератор, юниты, очередь команд, карта.
+    /// Порядок записи: тик, генератор, юниты, очередь команд, очередь
+    /// запросов пути, карта.
     /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
@@ -85,6 +90,7 @@ impl World {
             rng,
             commands,
             map,
+            path_queue,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -92,6 +98,7 @@ impl World {
         hasher.write_u64(rng.state());
         units.hash_into(&mut hasher);
         commands.hash_into(&mut hasher);
+        path_queue.hash_into(&mut hasher);
         map.hash_into(&mut hasher);
         hasher.finish()
     }
@@ -167,6 +174,7 @@ mod tests {
         hasher.write_u64(world.rng.state());
         world.units.hash_into(&mut hasher);
         world.commands.hash_into(&mut hasher);
+        world.path_queue.hash_into(&mut hasher);
         world.map.hash_into(&mut hasher);
         assert_eq!(world.hash(), hasher.finish());
     }
@@ -295,7 +303,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xa99e_c951_edaa_987a));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xbbac_bfa3_f092_1a8e));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -420,7 +428,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x765b_81df_481e_b0b7));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xd1bc_f692_8656_df95));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

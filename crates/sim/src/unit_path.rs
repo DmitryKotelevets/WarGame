@@ -3,7 +3,13 @@
 //! `path_for_unit` соединяет два этапа. `find_path` находит маршрут
 //! по клеткам, `smooth_path` оставляет от него точки поворота. Здесь
 //! клетки превращаются обратно в точки мира, по которым юнит пойдёт
-//! по прямым. Функция чистая; вызывает её команда `MoveTo`.
+//! по прямым. Функция чистая.
+//!
+//! В игре путь считает очередь запросов (`path_queue.rs`): она ведёт
+//! поиск кусками по тикам и превращает найденные клетки в точки той же
+//! функцией `points_from_cells`. `path_for_unit` это путь целиком
+//! за один вызов: им пользуются тесты, и он же служит образцом того,
+//! что очередь должна выдать в итоге.
 //!
 //! Какие точки попадают в путь:
 //! - первая точка поворота (клетка, где юнит стоит) пропускается: юнит
@@ -26,7 +32,7 @@
 //! поиска пути. Правило временное: запрет юнитов и целей вне карты
 //! это отдельный шаг.
 
-use crate::map::Map;
+use crate::map::{CellCoord, Map};
 use crate::path_smoothing::smooth_path;
 use crate::pathfinding::find_path;
 use crate::vec2::Vec2Fixed;
@@ -50,7 +56,18 @@ pub fn path_for_unit(map: &Map, from: Vec2Fixed, target: Vec2Fixed) -> Option<Ve
     // `?` в конце: если пути нет (`None`), функция сразу возвращает
     // `None`; иначе в `cells` попадает сам путь.
     let cells = find_path(map, start_cell, goal_cell)?;
-    let turning_points = smooth_path(map, &cells);
+    Some(points_from_cells(map, &cells, target))
+}
+
+/// Точки пути юнита по найденному пути из клеток: путь сглаживается,
+/// у промежуточных точек поворота берутся центры клеток, в конце
+/// ставится сама точка приказа `target`. Список не бывает пустым.
+///
+/// `cells` это результат поиска пути: клетки от клетки юнита до клетки
+/// цели. Отдельная функция, потому что поиск бывает двух видов: сразу
+/// (`path_for_unit`) и кусками по тикам (`path_queue.rs`).
+pub fn points_from_cells(map: &Map, cells: &[CellCoord], target: Vec2Fixed) -> Vec<Vec2Fixed> {
+    let turning_points = smooth_path(map, cells);
 
     // Первая точка поворота это клетка юнита, последняя это клетка цели.
     // Между ними берём центры клеток, в конце ставим саму цель.
@@ -63,14 +80,13 @@ pub fn path_for_unit(map: &Map, from: Vec2Fixed, target: Vec2Fixed) -> Option<Ve
         path.push(map.cell_center(*cell));
     }
     path.push(target);
-    Some(path)
+    path
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixed::Fixed;
-    use crate::map::CellCoord;
     use crate::test_maps::map_from;
 
     fn cell(x: u32, y: u32) -> CellCoord {

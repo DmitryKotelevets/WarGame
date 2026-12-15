@@ -11,7 +11,8 @@
 //! что поля хранилища и очереди закрыты:
 //! - `UnitStore::check_invariants`: юниты и ячейки;
 //! - `CommandQueue::check_invariants`: очередь команд;
-//! - `Map::check_invariants`: карта.
+//! - `Map::check_invariants`: карта;
+//! - `PathQueue::check_invariants`: очередь запросов пути.
 //!
 //! Здесь единая точка входа и место для будущих правил, которые связывают
 //! разные части мира (цель атаки существует, юнит внутри карты).
@@ -38,6 +39,7 @@ pub fn check_invariants(world: &World) {
         rng: _,
         commands,
         map,
+        path_queue,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он
@@ -45,6 +47,23 @@ pub fn check_invariants(world: &World) {
     units.check_invariants();
     commands.check_invariants(*tick);
     map.check_invariants();
+    path_queue.check_invariants(map);
+
+    // Правило, которое связывает очередь и юниты: пока юнит ждёт путь,
+    // он стоит. Приказ очищает путь, а новый путь записывается только
+    // вместе с удалением запроса. Запрос погибшего юнита законен:
+    // очередь выбросит его, когда до него дойдёт.
+    for request in path_queue.requests() {
+        // Два условия в одном `if`: юнит жив и путь у него не пуст.
+        if let Some(unit) = units.get(request.unit)
+            && !unit.path.is_empty()
+        {
+            panic!(
+                "World: unit {:?} waits for a path but already has one",
+                request.unit
+            );
+        }
+    }
 }
 
 #[cfg(test)]

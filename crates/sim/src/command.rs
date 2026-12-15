@@ -14,9 +14,9 @@
 //! это часть правил игры, и он не должен зависеть от случая.
 
 use crate::hash::StateHasher;
+use crate::path_queue::PathRequest;
 use crate::tick::Tick;
 use crate::unit::UnitId;
-use crate::unit_path::path_for_unit;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -184,14 +184,12 @@ pub fn apply_commands(world: &mut World) {
         match command {
             Command::MoveTo { unit, target } => match world.units.get_mut(unit) {
                 Some(found) => {
-                    // Прежний путь, если был, заменяется новым целиком.
-                    match path_for_unit(&world.map, found.position, target) {
-                        Some(path) => found.path = path,
-                        // Пути нет: цель в стене или до неё не дойти.
-                        // Юнит останавливается: приказ отменил прежний,
-                        // а выполнить новый нельзя.
-                        None => found.path.clear(),
-                    }
+                    // Путь считает очередь запросов (`path_queue.rs`),
+                    // а не сама команда: работа поиска на тик ограничена.
+                    // Прежний путь отменяется сразу: пока новый не готов,
+                    // юнит стоит, и поиск идёт от места, где он стоит.
+                    found.path.clear();
+                    world.path_queue.add(PathRequest { unit, target });
                 }
                 None => {
                     // Юнита уже нет: он погиб между приказом и его тиком.

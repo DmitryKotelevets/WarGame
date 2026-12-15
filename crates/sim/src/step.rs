@@ -13,6 +13,7 @@
 use crate::command::apply_commands;
 use crate::invariants::check_invariants;
 use crate::movement::move_units;
+use crate::path_queue::process_path_requests;
 use crate::world::World;
 
 impl World {
@@ -22,8 +23,14 @@ impl World {
         // уже в этом тике.
         apply_commands(self);
 
-        // Движение идёт после команд: юнит делает первый шаг в том же
-        // тике, в котором получил приказ.
+        // Запросы пути идут после команд и перед движением: приказ этого
+        // тика уже стоит в очереди, а путь, найденный в этом тике,
+        // движение сразу и использует.
+        process_path_requests(self);
+
+        // Движение идёт после команд и путей: если бюджета поиска
+        // хватило, юнит делает первый шаг в том же тике, в котором
+        // получил приказ.
         move_units(self);
 
         // Удаление идёт после всех систем: каждая из них видела один

@@ -2,8 +2,13 @@
 //!
 //! `find_path` получает карту, клетку старта и клетку цели и возвращает
 //! кратчайший путь: клетки по порядку от старта до цели. Функция чистая:
-//! мир она не видит и ничего не меняет. К движению юнитов её подключает
-//! отдельный шаг.
+//! мир она не видит и ничего не меняет.
+//!
+//! Сам поиск живёт в структуре `PathSearch`: её можно вести кусками,
+//! раскрывая за вызов ограниченное число клеток. Так работает очередь
+//! запросов пути (`path_queue.rs`): трудный поиск растягивается
+//! на несколько тиков и не задерживает ни один из них. `find_path` это
+//! тот же поиск за один вызов.
 //!
 //! Как работает A*. У каждой достигнутой клетки есть стоимость пути
 //! до неё от старта. Из достигнутых клеток каждый раз берётся та, у которой
@@ -26,8 +31,8 @@
 //! оценке выигрывает клетка ближе к цели, и поиск меньше расползается
 //! вширь.
 //!
-//! На каждый запрос создаются три списка длиной в число клеток карты.
-//! Повторное использование памяти и предел работы на тик это шаг 4.11.
+//! На каждый поиск создаются три списка длиной в число клеток карты.
+//! Память между поисками не переиспользуется: сначала замер.
 
 // `BinaryHeap` это куча: очередь, из которой всегда достаётся наибольший
 // элемент. `Reverse` переворачивает сравнение, и достаётся наименьший.
@@ -85,92 +90,203 @@ struct QueueEntry {
 /// Непроходимая цель это `None`. Непроходимый старт не мешает: юнит,
 /// оказавшийся в стене, должен суметь из неё выйти. Клетка вне карты
 /// это паника: вызывающий получает клетки из `Map::cell_at`.
+///
+/// Это поиск `PathSearch`, выполненный за один раз, без предела работы.
 pub fn find_path(map: &Map, start: CellCoord, goal: CellCoord) -> Option<Vec<CellCoord>> {
-    if !map.contains(start) {
-        panic_outside(map, "start", start);
+    let mut search = PathSearch::new(map, start, goal);
+    // Предел заведомо недостижим: клеток на карте не больше 1024 * 1024.
+    match search.advance(map, u32::MAX) {
+        SearchStep::Found(path) => Some(path),
+        SearchStep::NoPath => None,
+        SearchStep::NotFinished => {
+            panic!("find_path: a search without a limit did not finish")
+        }
     }
-    if !map.contains(goal) {
-        panic_outside(map, "goal", goal);
-    }
-    if !map.is_passable(goal) {
-        return None;
-    }
+}
 
-    let cell_count = map.size_x() as usize * map.size_y() as usize;
+/// Чем кончился вызов `PathSearch::advance`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SearchStep {
+    /// Путь найден: клетки по порядку от старта до цели.
+    Found(Vec<CellCoord>),
+    /// Пути нет: обойдено всё, куда можно дойти, цели там нет.
+    NoPath,
+    /// Предел работы исчерпан, поиск не окончен. Следующий вызов
+    /// `advance` продолжит с того же места.
+    NotFinished,
+}
+
+/// Поиск пути, который можно прервать и продолжить.
+///
+/// Здесь лежит всё, что A* помнит между шагами. `advance` раскрывает
+/// не больше заданного числа клеток и возвращается; следующий вызов
+/// продолжает с того же места. Поиск, выполненный кусками любого
+/// размера, раскрывает те же клетки в том же порядке и даёт тот же
+/// путь, что поиск за один вызов.
+///
+/// «Раскрыть клетку» значит достать её из очереди и шагнуть от неё
+/// к соседям. Это единица работы поиска: в ней считается предел.
+pub struct PathSearch {
+    start: CellCoord,
+    goal: CellCoord,
     // Три списка, по записи на клетку, под номером клетки.
-    // Стоимость лучшего найденного пути от старта до клетки.
-    let mut cost: Vec<u32> = vec![NOT_REACHED; cell_count];
-    // Номер клетки, из которой в эту пришли лучшим путём. По этим
-    // записям путь восстанавливается от цели назад.
-    let mut came_from: Vec<Option<u32>> = vec![None; cell_count];
-    // От клетки уже шагали: путь до неё окончательный.
-    let mut done: Vec<bool> = vec![false; cell_count];
+    /// Стоимость лучшего найденного пути от старта до клетки.
+    cost: Vec<u32>,
+    /// Номер клетки, из которой в эту пришли лучшим путём. По этим
+    /// записям путь восстанавливается от цели назад.
+    came_from: Vec<Option<u32>>,
+    /// Клетка раскрыта: путь до неё окончательный.
+    done: Vec<bool>,
+    /// Клетки, до которых поиск дошёл, но которые ещё не раскрыл.
+    queue: BinaryHeap<Reverse<QueueEntry>>,
+    /// Сколько клеток раскрыто за все вызовы `advance`.
+    expanded: u32,
+    /// `advance` уже вернул `Found` или `NoPath`.
+    finished: bool,
+}
 
-    let start_number = cell_number(map, start);
-    let goal_number = cell_number(map, goal);
-    cost[start_number as usize] = 0;
-
-    let mut queue = BinaryHeap::new();
-    let start_remaining = remaining_cost(start, goal);
-    queue.push(Reverse(QueueEntry {
-        estimate: start_remaining,
-        remaining: start_remaining,
-        cell_number: start_number,
-    }));
-
-    // `pop` достаёт запись с наименьшей тройкой; когда очередь пуста,
-    // возвращает `None`, и цикл кончается.
-    while let Some(Reverse(entry)) = queue.pop() {
-        let number = entry.cell_number as usize;
-        if done[number] {
-            // Устаревшая запись: к этой клетке потом нашёлся путь короче,
-            // и от неё уже шагали по более ранней записи.
-            continue;
+impl PathSearch {
+    /// Новый поиск от клетки `start` до клетки `goal`. Ни одна клетка
+    /// ещё не раскрыта. Клетка вне карты это паника.
+    pub fn new(map: &Map, start: CellCoord, goal: CellCoord) -> PathSearch {
+        if !map.contains(start) {
+            panic_outside(map, "start", start);
         }
-        done[number] = true;
-
-        if entry.cell_number == goal_number {
-            return Some(path_back(map, &came_from, goal_number));
+        if !map.contains(goal) {
+            panic_outside(map, "goal", goal);
         }
 
-        let cell = cell_from_number(map, entry.cell_number);
-        for (dx, dy) in DIRECTIONS {
-            let Some(next) = neighbour(map, cell, dx, dy) else {
-                // За краем карты.
-                continue;
+        let cell_count = map.size_x() as usize * map.size_y() as usize;
+        let mut search = PathSearch {
+            start,
+            goal,
+            cost: vec![NOT_REACHED; cell_count],
+            came_from: vec![None; cell_count],
+            done: vec![false; cell_count],
+            queue: BinaryHeap::new(),
+            expanded: 0,
+            finished: false,
+        };
+
+        // Непроходимая цель: очередь остаётся пустой, и первый же
+        // `advance` вернёт `NoPath`, не раскрыв ни одной клетки.
+        if map.is_passable(goal) {
+            let start_number = cell_number(map, start);
+            search.cost[start_number as usize] = 0;
+            let start_remaining = remaining_cost(start, goal);
+            search.queue.push(Reverse(QueueEntry {
+                estimate: start_remaining,
+                remaining: start_remaining,
+                cell_number: start_number,
+            }));
+        }
+        search
+    }
+
+    /// Клетка, от которой идёт поиск.
+    pub fn start(&self) -> CellCoord {
+        self.start
+    }
+
+    /// Клетка, до которой идёт поиск.
+    pub fn goal(&self) -> CellCoord {
+        self.goal
+    }
+
+    /// Сколько клеток раскрыто за все вызовы `advance`.
+    pub fn expanded(&self) -> u32 {
+        self.expanded
+    }
+
+    /// Продолжает поиск: раскрывает не больше `max_cells` клеток.
+    ///
+    /// `map` это та же карта, что была передана в `new`. После `Found`
+    /// или `NoPath` поиск окончен, ещё один вызов это паника.
+    pub fn advance(&mut self, map: &Map, max_cells: u32) -> SearchStep {
+        if self.finished {
+            panic!("PathSearch::advance: the search has already finished");
+        }
+        let cell_count = map.size_x() as usize * map.size_y() as usize;
+        if cell_count != self.cost.len() {
+            panic!(
+                "PathSearch::advance: the map has {cell_count} cells, \
+                 the search was created for {}",
+                self.cost.len()
+            );
+        }
+
+        let goal_number = cell_number(map, self.goal);
+        // Сколько клеток раскрыто в этом вызове.
+        let mut expanded_now: u32 = 0;
+
+        loop {
+            // Предел проверяется до того, как клетка достана из очереди:
+            // вызов с пределом 0 не меняет ничего.
+            if expanded_now == max_cells {
+                return SearchStep::NotFinished;
+            }
+            // `pop` достаёт запись с наименьшей тройкой; когда очередь
+            // пуста, возвращает `None`.
+            let entry = match self.queue.pop() {
+                Some(Reverse(entry)) => entry,
+                None => {
+                    // Обойдено всё, куда можно дойти, цели там нет.
+                    self.finished = true;
+                    return SearchStep::NoPath;
+                }
             };
-            if !map.is_passable(next) {
+            let number = entry.cell_number as usize;
+            if self.done[number] {
+                // Устаревшая запись: к этой клетке потом нашёлся путь
+                // короче, и она уже раскрыта по более ранней записи.
+                // В предел такая запись не считается.
                 continue;
             }
-            let diagonal = dx != 0 && dy != 0;
-            if diagonal && cuts_a_corner(map, cell, next) {
-                continue;
+            self.done[number] = true;
+            self.expanded += 1;
+            expanded_now += 1;
+
+            if entry.cell_number == goal_number {
+                self.finished = true;
+                return SearchStep::Found(path_back(map, &self.came_from, goal_number));
             }
 
-            let step_cost = if diagonal {
-                DIAGONAL_COST
-            } else {
-                STRAIGHT_COST
-            };
-            let new_cost = cost[number] + step_cost;
-            let next_number = cell_number(map, next);
-            // Строго меньше: при равной стоимости остаётся путь,
-            // найденный первым.
-            if new_cost < cost[next_number as usize] {
-                cost[next_number as usize] = new_cost;
-                came_from[next_number as usize] = Some(entry.cell_number);
-                let remaining = remaining_cost(next, goal);
-                queue.push(Reverse(QueueEntry {
-                    estimate: new_cost + remaining,
-                    remaining,
-                    cell_number: next_number,
-                }));
+            let cell = cell_from_number(map, entry.cell_number);
+            for (dx, dy) in DIRECTIONS {
+                let Some(next) = neighbour(map, cell, dx, dy) else {
+                    // За краем карты.
+                    continue;
+                };
+                if !map.is_passable(next) {
+                    continue;
+                }
+                let diagonal = dx != 0 && dy != 0;
+                if diagonal && cuts_a_corner(map, cell, next) {
+                    continue;
+                }
+
+                let step_cost = if diagonal {
+                    DIAGONAL_COST
+                } else {
+                    STRAIGHT_COST
+                };
+                let new_cost = self.cost[number] + step_cost;
+                let next_number = cell_number(map, next);
+                // Строго меньше: при равной стоимости остаётся путь,
+                // найденный первым.
+                if new_cost < self.cost[next_number as usize] {
+                    self.cost[next_number as usize] = new_cost;
+                    self.came_from[next_number as usize] = Some(entry.cell_number);
+                    let remaining = remaining_cost(next, self.goal);
+                    self.queue.push(Reverse(QueueEntry {
+                        estimate: new_cost + remaining,
+                        remaining,
+                        cell_number: next_number,
+                    }));
+                }
             }
         }
     }
-
-    // Очередь опустела: обойдено всё, куда можно дойти, цели там нет.
-    None
 }
 
 /// Оценка остатка пути: его длина, если бы между клетками не было
@@ -618,6 +734,142 @@ mod tests {
                 }
                 None => prop_assert_eq!(expected_cost, None),
             }
+        }
+    }
+
+    // Дальше тесты поиска кусками: `PathSearch`.
+
+    /// Ведёт поиск кусками по `chunk` клеток до конца. Возвращает итог
+    /// и число вызовов `advance`. Заодно проверяет, что ни один вызов
+    /// не раскрыл больше предела.
+    fn search_in_chunks(search: &mut PathSearch, map: &Map, chunk: u32) -> (SearchStep, u32) {
+        let mut calls = 0;
+        loop {
+            let before = search.expanded();
+            let step = search.advance(map, chunk);
+            calls += 1;
+            assert!(
+                search.expanded() - before <= chunk,
+                "за вызов раскрыто больше предела"
+            );
+            match step {
+                SearchStep::NotFinished => continue,
+                SearchStep::Found(_) | SearchStep::NoPath => return (step, calls),
+            }
+        }
+    }
+
+    /// Карта со стеной и проходом: поиску есть что обходить.
+    fn map_with_a_gap() -> Map {
+        map_from(&[
+            "........", "........", "..####..", ".....#..", ".....#..", "........",
+        ])
+    }
+
+    #[test]
+    fn search_without_a_limit_gives_the_path_of_find_path() {
+        let map = map_with_a_gap();
+        let mut search = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+        let step = search.advance(&map, u32::MAX);
+        let path = find_path(&map, cell(3, 0), cell(3, 5)).expect("путь есть");
+        assert_eq!(step, SearchStep::Found(path));
+    }
+
+    #[test]
+    fn search_in_chunks_gives_the_same_path_and_the_same_work() {
+        let map = map_with_a_gap();
+        let mut whole = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+        let expected = whole.advance(&map, u32::MAX);
+
+        for chunk in [1, 3, 7] {
+            let mut search = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+            let (step, calls) = search_in_chunks(&mut search, &map, chunk);
+            assert_eq!(step, expected, "кусок {chunk}");
+            assert_eq!(search.expanded(), whole.expanded(), "кусок {chunk}");
+            // Путь в обход стены за один кусок из семи клеток не найти.
+            assert!(calls > 1, "кусок {chunk}");
+        }
+    }
+
+    #[test]
+    fn search_with_a_limit_stops_exactly_at_the_limit() {
+        let map = map_with_a_gap();
+        let mut search = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+        assert_eq!(search.advance(&map, 4), SearchStep::NotFinished);
+        assert_eq!(search.expanded(), 4);
+        assert_eq!(search.advance(&map, 2), SearchStep::NotFinished);
+        assert_eq!(search.expanded(), 6);
+    }
+
+    #[test]
+    fn search_with_a_zero_limit_does_nothing() {
+        let map = map_with_a_gap();
+        let mut search = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+        assert_eq!(search.advance(&map, 0), SearchStep::NotFinished);
+        assert_eq!(search.expanded(), 0);
+        // После пустого вызова поиск идёт как обычно.
+        let path = find_path(&map, cell(3, 0), cell(3, 5)).expect("путь есть");
+        assert_eq!(search.advance(&map, u32::MAX), SearchStep::Found(path));
+    }
+
+    #[test]
+    fn search_in_chunks_for_an_unreachable_goal_ends_with_no_path() {
+        let map = closed_room();
+        // Клеток 25, в стенах комнаты 8, внутри одна: дойти можно до 16.
+        let mut search = PathSearch::new(&map, cell(0, 0), cell(2, 2));
+        let (step, _) = search_in_chunks(&mut search, &map, 5);
+        assert_eq!(step, SearchStep::NoPath);
+        assert_eq!(search.expanded(), 16);
+    }
+
+    #[test]
+    fn search_for_an_impassable_goal_ends_without_work() {
+        let map = closed_room();
+        let mut search = PathSearch::new(&map, cell(0, 0), cell(1, 1));
+        assert_eq!(search.advance(&map, 100), SearchStep::NoPath);
+        assert_eq!(search.expanded(), 0);
+    }
+
+    #[test]
+    fn search_remembers_its_start_and_goal() {
+        let map = map_with_a_gap();
+        let search = PathSearch::new(&map, cell(3, 0), cell(3, 5));
+        assert_eq!(search.start(), cell(3, 0));
+        assert_eq!(search.goal(), cell(3, 5));
+    }
+
+    #[test]
+    #[should_panic(expected = "already finished")]
+    fn advancing_a_finished_search_panics() {
+        let map = Map::new(4, 4);
+        let mut search = PathSearch::new(&map, cell(0, 0), cell(3, 3));
+        search.advance(&map, u32::MAX);
+        search.advance(&map, u32::MAX);
+    }
+
+    proptest! {
+        /// Поиск кусками случайного размера на случайной карте даёт тот
+        /// же итог и ту же работу, что поиск за один вызов.
+        #[test]
+        fn search_in_chunks_agrees_with_the_whole_search_on_random_maps(
+            size_x in 1u32..=12,
+            size_y in 1u32..=12,
+            walls in proptest::collection::vec(0u8..10, 144),
+            start_pick in 0u32..144,
+            goal_pick in 0u32..144,
+            chunk in 1u32..=20,
+        ) {
+            let map = crate::test_maps::random_map(size_x, size_y, &walls);
+            let start = cell(start_pick % size_x, start_pick / 12 % size_y);
+            let goal = cell(goal_pick % size_x, goal_pick / 12 % size_y);
+
+            let mut whole = PathSearch::new(&map, start, goal);
+            let expected = whole.advance(&map, u32::MAX);
+
+            let mut search = PathSearch::new(&map, start, goal);
+            let (step, _) = search_in_chunks(&mut search, &map, chunk);
+            prop_assert_eq!(step, expected);
+            prop_assert_eq!(search.expanded(), whole.expanded());
         }
     }
 }

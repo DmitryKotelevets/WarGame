@@ -22,6 +22,7 @@ pub mod map;
 pub mod map_picture;
 pub mod map_text;
 pub mod movement;
+pub mod path_queue;
 pub mod path_smoothing;
 pub mod pathfinding;
 pub mod rng;
@@ -35,7 +36,7 @@ pub mod world;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 3;
+pub const SIM_VERSION: u32 = 4;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
