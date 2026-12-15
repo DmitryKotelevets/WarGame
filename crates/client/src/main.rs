@@ -16,6 +16,7 @@ mod camera;
 mod camera_orbit;
 mod camera_pan;
 mod cursor;
+mod debug_draw;
 mod ground_height;
 mod inspector;
 mod order_marker;
@@ -86,6 +87,7 @@ fn main() -> ExitCode {
         .init_resource::<selection_drag::SelectionDrag>()
         .init_resource::<order_marker::OrderMarker>()
         .init_resource::<inspector::PointerOverUi>()
+        .init_resource::<debug_draw::DebugDraw>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
         // систем камеры задаёт порядок: фокус переводится на центр карты
         // после того, как камера создана.
@@ -114,6 +116,18 @@ fn main() -> ExitCode {
         .add_systems(
             Update,
             (unit_view::interpolate, selection::draw_rings).chain(),
+        )
+        // Отладочные слои: сетка и пути. Клавиши читаются перед
+        // отрисовкой, чтобы слой появился в кадре нажатия. Порядок
+        // относительно остальных систем не важен: слои только читают мир.
+        .add_systems(
+            Update,
+            (
+                debug_draw::toggle,
+                debug_draw::draw_grid,
+                debug_draw::draw_paths,
+            )
+                .chain(),
         )
         // Камера: сначала ввод меняет её состояние, потом `place` один
         // раз ставит её по этому состоянию. После этого ищется точка
