@@ -22,6 +22,7 @@ pub mod map;
 pub mod map_picture;
 pub mod map_text;
 pub mod movement;
+pub mod path_smoothing;
 pub mod pathfinding;
 pub mod rng;
 pub mod step;
