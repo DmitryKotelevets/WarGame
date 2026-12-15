@@ -1,15 +1,17 @@
-//! Движение юнитов к цели.
+//! Движение юнитов по пути.
 //!
-//! Юнит, у которого есть цель (`Unit::move_target`), каждый тик делает
-//! шаг к ней по прямой с постоянной скоростью. Поиска пути, столкновений
-//! и поворота пока нет: они появятся в вехах 4 и 6.
+//! У юнита есть путь (`Unit::path`): точки, которые осталось пройти.
+//! Каждый тик юнит делает шаг к первой из них по прямой с постоянной
+//! скоростью; дойдя, убирает её из пути и идёт к следующей. Сам путь
+//! в обход препятствий считает `unit_path.rs`, когда применяется приказ.
+//! Столкновений и поворота пока нет: они появятся в вехе 6.
 //!
 //! Два решения, которые важны для детерминизма и для реплеев:
 //! - Направление считается заново каждый тик от текущей позиции. Ошибка
 //!   округления одного шага не накапливается: следующий шаг снова
-//!   нацелен точно в цель.
-//! - Когда до цели остаётся не больше одного шага, юнит не «доезжает
-//!   остаток», а встаёт ровно в цель. Позиция после прибытия совпадает
+//!   нацелен точно в точку пути.
+//! - Когда до точки остаётся не больше одного шага, юнит не «доезжает
+//!   остаток», а встаёт ровно в неё. Позиция после прибытия совпадает
 //!   с целью бит в бит, и юнит не дрожит вокруг точки.
 
 use crate::fixed::Fixed;
@@ -25,27 +27,35 @@ pub fn unit_speed_per_tick() -> Fixed {
     Fixed::from_ratio(1, 4)
 }
 
-/// Система: двигает к цели каждый юнит, у которого она есть.
+/// Система: двигает по пути каждый юнит, у которого он есть.
 /// В `World::step()` идёт сразу после команд.
 pub fn move_units(world: &mut World) {
     let speed = unit_speed_per_tick();
 
     for unit in world.units.iter_mut() {
-        let target = match unit.move_target {
-            Some(target) => target,
-            // Приказа нет: юнит стоит.
+        // Цель шага это первая точка пути. `first` даёт ссылку на неё
+        // или `None`, если список пуст.
+        let target = match unit.path.first() {
+            Some(target) => *target,
+            // Пути нет: юнит стоит.
             None => continue,
         };
 
         let to_target = target - unit.position;
         let distance = to_target.length();
 
-        // До цели не больше одного шага: встаём точно в неё. Сюда же
-        // попадает цель, равная текущей позиции (расстояние 0), поэтому
-        // ниже деления на ноль быть не может.
+        // До точки не больше одного шага: встаём точно в неё и убираем
+        // её из пути. Со следующего тика юнит идёт к следующей точке,
+        // а если точек не осталось, стоит. Остаток шага на повороте
+        // не переносится на следующий отрезок: так проще, а теряется
+        // меньше одного шага на поворот.
+        // Сюда же попадает точка, равная текущей позиции (расстояние 0),
+        // поэтому ниже деления на ноль быть не может.
         if distance <= speed {
             unit.position = target;
-            unit.move_target = None;
+            // `remove(0)` убирает первый элемент и сдвигает остальные.
+            // Точек в пути единицы, сдвиг ничего не стоит.
+            unit.path.remove(0);
             continue;
         }
 
@@ -65,8 +75,11 @@ pub fn move_units(world: &mut World) {
 mod tests {
     use super::*;
     use crate::command::Command;
-    use crate::map::Map;
+    use crate::map::{CellCoord, Map};
+    use crate::map_text::parse_map;
+    use crate::test_maps::{map_from, random_map};
     use crate::unit::{Unit, UnitId};
+    use crate::unit_path::path_for_unit;
     use proptest::prelude::*;
 
     /// Приказывает юниту идти в точку; приказ сработает в ближайшем шаге.
@@ -76,7 +89,9 @@ mod tests {
 
     /// Копия юнита: чтобы сравнивать его состояние до и после шага.
     fn unit(world: &World, id: UnitId) -> Unit {
-        *world.units.get(id).expect("юнит никто не удалял")
+        // `clone` здесь нужен по смыслу: тест сравнивает снимок юнита
+        // до шага с юнитом после шага.
+        world.units.get(id).expect("юнит никто не удалял").clone()
     }
 
     /// Расстояние от юнита до точки.
@@ -119,12 +134,12 @@ mod tests {
         }
         let almost = Vec2Fixed::new(Fixed::from_ratio(39, 4), Fixed::ZERO);
         assert_eq!(unit(&world, id).position, almost);
-        assert_eq!(unit(&world, id).move_target, Some(target));
+        assert_eq!(unit(&world, id).destination(), Some(target));
 
         // Сороковой шаг: юнит точно в цели, цель сброшена.
         world.step();
         assert_eq!(unit(&world, id).position, target);
-        assert_eq!(unit(&world, id).move_target, None);
+        assert_eq!(unit(&world, id).destination(), None);
     }
 
     #[test]
@@ -137,7 +152,7 @@ mod tests {
         }
         let arrived = unit(&world, id);
         assert_eq!(arrived.position, Vec2Fixed::from_ints(1, 0));
-        assert_eq!(arrived.move_target, None);
+        assert_eq!(arrived.destination(), None);
 
         for _ in 0..10 {
             world.step();
@@ -169,7 +184,7 @@ mod tests {
             assert!(steps <= 201, "юнит не доехал за 201 шаг");
 
             // Цель сброшена: юнит приехал.
-            if unit(&world, id).move_target.is_none() {
+            if unit(&world, id).path.is_empty() {
                 break;
             }
         }
@@ -205,7 +220,7 @@ mod tests {
             unit(&negative, negative_id).position,
             Vec2Fixed::from_ints(-10, -10)
         );
-        assert_eq!(unit(&negative, negative_id).move_target, None);
+        assert_eq!(unit(&negative, negative_id).destination(), None);
     }
 
     #[test]
@@ -218,7 +233,7 @@ mod tests {
         world.step();
 
         assert_eq!(unit(&world, id).position, target);
-        assert_eq!(unit(&world, id).move_target, None);
+        assert_eq!(unit(&world, id).destination(), None);
     }
 
     #[test]
@@ -231,7 +246,7 @@ mod tests {
         world.step();
 
         assert_eq!(unit(&world, id).position, start);
-        assert_eq!(unit(&world, id).move_target, None);
+        assert_eq!(unit(&world, id).destination(), None);
     }
 
     #[test]
@@ -258,7 +273,7 @@ mod tests {
             world.step();
         }
         assert_eq!(unit(&world, id).position, new_target);
-        assert_eq!(unit(&world, id).move_target, None);
+        assert_eq!(unit(&world, id).destination(), None);
     }
 
     #[test]
@@ -303,6 +318,232 @@ mod tests {
         assert_eq!(world.units.get(id), None);
     }
 
+    // ---------- Движение в обход препятствий ----------
+
+    /// Мир с картой 7 на 3 клетки (14 на 6 метров) и стеной посередине.
+    /// Из клетки (2, 0) в клетку (2, 2) путь идёт в обход слева, через
+    /// центры клеток (0, 0) и (0, 2): точки (1, 1) и (1, 5).
+    fn world_with_a_wall() -> World {
+        World::new(0, map_from(&[".......", ".####..", "......."]))
+    }
+
+    /// Стоит ли юнит в проходимой клетке карты.
+    fn stands_on_passable_ground(world: &World, id: UnitId) -> bool {
+        match world.map.cell_at(unit(world, id).position) {
+            Some(cell) => world.map.is_passable(cell),
+            None => false,
+        }
+    }
+
+    #[test]
+    fn unit_goes_around_a_wall_and_never_enters_it() {
+        let mut world = world_with_a_wall();
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 1));
+        let target = Vec2Fixed::from_ints(5, 5);
+        order_move(&mut world, id, target);
+
+        // Три отрезка по 4 метра: 16 шагов каждый, всего 48.
+        for step in 1..=48 {
+            world.step();
+            if step < 48 {
+                assert!(
+                    !unit(&world, id).path.is_empty(),
+                    "приехал рано, шаг {step}"
+                );
+            }
+            assert!(
+                stands_on_passable_ground(&world, id),
+                "шаг {step}: юнит в стене или вне карты, {:?}",
+                unit(&world, id).position
+            );
+        }
+
+        assert_eq!(unit(&world, id).position, target);
+        assert!(unit(&world, id).path.is_empty());
+    }
+
+    #[test]
+    fn unit_stops_exactly_at_each_turning_point() {
+        let mut world = world_with_a_wall();
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 1));
+        let target = Vec2Fixed::from_ints(5, 5);
+        order_move(&mut world, id, target);
+
+        let first_turn = Vec2Fixed::from_ints(1, 1);
+        let second_turn = Vec2Fixed::from_ints(1, 5);
+
+        // Путь записан в том же тике, в котором применён приказ.
+        world.step();
+        assert_eq!(unit(&world, id).path, vec![first_turn, second_turn, target]);
+        assert_eq!(unit(&world, id).destination(), Some(target));
+
+        // Шестнадцатый шаг: юнит ровно в первой точке поворота, она
+        // убрана из пути.
+        for _ in 1..16 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).position, first_turn);
+        assert_eq!(unit(&world, id).path, vec![second_turn, target]);
+
+        // Следующий шаг уже идёт ко второй точке: вверх, а не дальше влево.
+        world.step();
+        assert_eq!(
+            unit(&world, id).position,
+            Vec2Fixed::new(Fixed::ONE, Fixed::from_ratio(5, 4))
+        );
+
+        for _ in 17..32 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).position, second_turn);
+        assert_eq!(unit(&world, id).path, vec![target]);
+    }
+
+    #[test]
+    fn new_order_on_the_way_replaces_the_whole_path() {
+        let mut world = world_with_a_wall();
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 1));
+        order_move(&mut world, id, Vec2Fixed::from_ints(5, 5));
+        for _ in 0..8 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).position, Vec2Fixed::from_ints(3, 1));
+        assert_eq!(unit(&world, id).path.len(), 3);
+
+        // Новая цель в том же ряду, стена не мешает: в пути одна точка.
+        let new_target = Vec2Fixed::from_ints(9, 1);
+        order_move(&mut world, id, new_target);
+        world.step();
+        assert_eq!(unit(&world, id).path, vec![new_target]);
+        assert_eq!(
+            unit(&world, id).position,
+            Vec2Fixed::new(Fixed::from_ratio(13, 4), Fixed::ONE)
+        );
+    }
+
+    #[test]
+    fn order_into_a_wall_stops_the_unit() {
+        let mut world = world_with_a_wall();
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 1));
+        order_move(&mut world, id, Vec2Fixed::from_ints(5, 5));
+        for _ in 0..8 {
+            world.step();
+        }
+        let position = Vec2Fixed::from_ints(3, 1);
+        assert_eq!(unit(&world, id).position, position);
+
+        // Точка (5, 3) лежит в клетке стены. Прежний приказ отменён,
+        // новый выполнить нельзя: юнит встаёт там, где был.
+        order_move(&mut world, id, Vec2Fixed::from_ints(5, 3));
+        for _ in 0..5 {
+            world.step();
+            assert_eq!(unit(&world, id).position, position);
+            assert!(unit(&world, id).path.is_empty());
+        }
+    }
+
+    #[test]
+    fn order_to_an_unreachable_place_leaves_the_unit_standing() {
+        // Комната без входа: до клетки (2, 2) не добраться.
+        let map = map_from(&[".....", ".###.", ".#.#.", ".###.", "....."]);
+        let mut world = World::new(0, map);
+        let start = Vec2Fixed::from_ints(1, 1);
+        let id = world.units.spawn(start);
+        order_move(&mut world, id, Vec2Fixed::from_ints(5, 5));
+
+        for _ in 0..5 {
+            world.step();
+            assert_eq!(unit(&world, id).position, start);
+            assert!(unit(&world, id).path.is_empty());
+        }
+    }
+
+    #[test]
+    fn unit_on_the_example_map_goes_through_the_gap_in_the_wall() {
+        // Тот же юнит и тот же приказ, что у юнита 0 в сценарии
+        // `scenarios/on_example_map.txt`: из точки слева от стены в точку
+        // справа от неё. Проход в стене это клетка (4, 3).
+        let text = include_str!("../../../maps/example.txt");
+        let map = parse_map(text).expect("файл карты из репозитория правильный");
+        let mut world = World::new(44, map);
+        let id = world.units.spawn(Vec2Fixed::from_ints(3, 9));
+        let target = Vec2Fixed::from_ints(20, 9);
+        order_move(&mut world, id, target);
+
+        let mut went_through_the_gap = false;
+        for step in 1..=150 {
+            world.step();
+            assert!(
+                stands_on_passable_ground(&world, id),
+                "шаг {step}: юнит в стене или вне карты, {:?}",
+                unit(&world, id).position
+            );
+            if world.map.cell_at(unit(&world, id).position) == Some(CellCoord { x: 4, y: 3 }) {
+                went_through_the_gap = true;
+            }
+        }
+
+        assert!(went_through_the_gap);
+        assert_eq!(unit(&world, id).position, target);
+        assert!(unit(&world, id).path.is_empty());
+    }
+
+    proptest! {
+        /// На случайной карте юнит либо приезжает точно в цель за время,
+        /// которое следует из длины пути, либо, если пути нет, стоит.
+        #[test]
+        fn unit_arrives_or_stays_on_random_maps(
+            size_x in 1u32..=12,
+            size_y in 1u32..=12,
+            walls in prop::collection::vec(0u8..10, 144),
+            start_x in 0u32..12,
+            start_y in 0u32..12,
+            // Цель в половинах метра: не только центры клеток.
+            target_x in 0i32..48,
+            target_y in 0i32..48,
+        ) {
+            let map = random_map(size_x, size_y, &walls);
+            // Остаток от деления кладёт клетку и точку внутрь карты.
+            let start_cell = CellCoord { x: start_x % size_x, y: start_y % size_y };
+            let start = map.cell_center(start_cell);
+            let target = Vec2Fixed::new(
+                Fixed::from_ratio(target_x % (4 * size_x as i32), 2),
+                Fixed::from_ratio(target_y % (4 * size_y as i32), 2),
+            );
+            let expected_path = path_for_unit(&map, start, target);
+
+            let mut world = World::new(0, map);
+            let id = world.units.spawn(start);
+            order_move(&mut world, id, target);
+
+            match expected_path {
+                Some(path) => {
+                    // На каждый отрезок пути: его длина, делённая
+                    // на скорость, и два тика запаса, как в тесте ниже.
+                    let mut max_steps = 0;
+                    let mut leg_start = start;
+                    for point in &path {
+                        let leg = (*point - leg_start).length();
+                        max_steps += (leg / unit_speed_per_tick()).floor_to_int() + 2;
+                        leg_start = *point;
+                    }
+                    for _ in 0..max_steps {
+                        world.step();
+                    }
+                    prop_assert_eq!(unit(&world, id).position, target);
+                    prop_assert!(unit(&world, id).path.is_empty());
+                }
+                None => {
+                    for _ in 0..5 {
+                        world.step();
+                    }
+                    prop_assert_eq!(unit(&world, id).position, start);
+                    prop_assert!(unit(&world, id).path.is_empty());
+                }
+            }
+        }
+    }
+
     proptest! {
         /// Из любой точки в любую юнит приезжает точно в цель, по пути
         /// не удаляется от неё и не тратит заметно больше времени, чем
@@ -333,7 +574,7 @@ mod tests {
             }
 
             prop_assert_eq!(unit(&world, id).position, target);
-            prop_assert_eq!(unit(&world, id).move_target, None);
+            prop_assert_eq!(unit(&world, id).destination(), None);
         }
     }
 }

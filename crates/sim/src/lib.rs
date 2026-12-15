@@ -28,16 +28,21 @@ pub mod rng;
 pub mod step;
 pub mod tick;
 pub mod unit;
+pub mod unit_path;
 pub mod unit_store;
 pub mod vec2;
 pub mod world;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 2;
+pub const SIM_VERSION: u32 = 3;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
+
+// Карты для тестов; в обычную сборку модуль не входит.
+#[cfg(test)]
+mod test_maps;
 
 #[cfg(test)]
 mod tests {

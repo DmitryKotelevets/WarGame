@@ -186,10 +186,10 @@ mod tests {
         assert_eq!(sim_world.world.tick, Tick::ZERO);
         assert_eq!(sim_world.world.commands.len(), 0);
 
-        let units: Vec<Unit> = sim_world.world.units.iter().copied().collect();
+        let units: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
         assert_eq!(units.len(), 5);
         for (index, unit) in units.iter().enumerate() {
-            assert_eq!(unit.move_target, None);
+            assert_eq!(unit.destination(), None);
             for other in &units[index + 1..] {
                 assert_ne!(unit.position, other.position);
             }
@@ -197,7 +197,7 @@ mod tests {
 
         // Никто никуда не едет: после шага все на своих местах.
         sim_world.world.step();
-        let after: Vec<Unit> = sim_world.world.units.iter().copied().collect();
+        let after: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
         assert_eq!(after, units);
     }
 

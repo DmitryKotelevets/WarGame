@@ -16,13 +16,14 @@
 use crate::hash::StateHasher;
 use crate::tick::Tick;
 use crate::unit::UnitId;
+use crate::unit_path::path_for_unit;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
 /// Приказ, меняющий мир.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
-    /// «Иди в точку»: юнит `unit` получает цель движения `target`.
+    /// «Иди в точку»: юнит `unit` получает путь до точки `target`.
     MoveTo { unit: UnitId, target: Vec2Fixed },
 }
 
@@ -182,8 +183,16 @@ pub fn apply_commands(world: &mut World) {
     for command in due {
         match command {
             Command::MoveTo { unit, target } => match world.units.get_mut(unit) {
-                // Прежняя цель, если была, заменяется новой.
-                Some(found) => found.move_target = Some(target),
+                Some(found) => {
+                    // Прежний путь, если был, заменяется новым целиком.
+                    match path_for_unit(&world.map, found.position, target) {
+                        Some(path) => found.path = path,
+                        // Пути нет: цель в стене или до неё не дойти.
+                        // Юнит останавливается: приказ отменил прежний,
+                        // а выполнить новый нельзя.
+                        None => found.path.clear(),
+                    }
+                }
                 None => {
                     // Юнита уже нет: он погиб между приказом и его тиком.
                     // Это обычный случай, а не ошибка, команда пропускается.
@@ -340,14 +349,14 @@ mod tests {
         for _ in 0..3 {
             world.step();
             let unit = world.units.get(id).expect("юнит никто не удалял");
-            assert_eq!(unit.move_target, None);
+            assert_eq!(unit.destination(), None);
         }
         assert_eq!(world.commands.len(), 1);
 
         // Шаг, считающий тик 3.
         world.step();
         let unit = world.units.get(id).expect("юнит никто не удалял");
-        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(7, -8)));
+        assert_eq!(unit.destination(), Some(Vec2Fixed::from_ints(7, -8)));
         assert!(world.commands.is_empty());
     }
 
@@ -361,7 +370,7 @@ mod tests {
         world.step();
 
         let unit = world.units.get(id).expect("юнит никто не удалял");
-        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(1, 2)));
+        assert_eq!(unit.destination(), Some(Vec2Fixed::from_ints(1, 2)));
     }
 
     #[test]
@@ -374,7 +383,7 @@ mod tests {
         world.step();
 
         let unit = world.units.get(id).expect("юнит никто не удалял");
-        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(2, 2)));
+        assert_eq!(unit.destination(), Some(Vec2Fixed::from_ints(2, 2)));
     }
 
     #[test]
@@ -388,7 +397,7 @@ mod tests {
         world.step();
 
         let unit = world.units.get(id).expect("юнит никто не удалял");
-        assert_eq!(unit.move_target, Some(Vec2Fixed::from_ints(2, 2)));
+        assert_eq!(unit.destination(), Some(Vec2Fixed::from_ints(2, 2)));
     }
 
     #[test]
@@ -415,9 +424,9 @@ mod tests {
 
         assert!(world.commands.is_empty());
         let bystander = world.units.get(bystander).expect("юнит никто не удалял");
-        assert_eq!(bystander.move_target, None);
+        assert_eq!(bystander.destination(), None);
         let heir = world.units.get(heir).expect("юнит никто не удалял");
-        assert_eq!(heir.move_target, None);
+        assert_eq!(heir.destination(), None);
     }
 
     #[test]

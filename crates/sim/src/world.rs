@@ -30,7 +30,8 @@ pub struct World {
     /// Команды, ждущие своего тика. Ставятся через `schedule_command`.
     pub commands: CommandQueue,
     /// Карта: сетка клеток с проходимостью и высотой. Задаётся при
-    /// создании мира; системы её пока не читают.
+    /// создании мира. По ней считается путь юнита, когда применяется
+    /// команда `MoveTo`.
     pub map: Map,
 }
 
@@ -294,7 +295,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x7aa9_b019_bd13_defc));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xa99e_c951_edaa_987a));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -348,15 +349,39 @@ mod tests {
         let without_target = world.hash();
 
         let unit = world.units.get_mut(id).expect("юнит только что создан");
-        unit.move_target = Some(Vec2Fixed::from_ints(1, 2));
+        unit.path = vec![Vec2Fixed::from_ints(1, 2)];
         let with_target = world.hash();
         assert_ne!(with_target, without_target);
 
         // Цель в начале координат это не то же самое, что цели нет.
         let unit = world.units.get_mut(id).expect("юнит только что создан");
-        unit.move_target = Some(Vec2Fixed::ZERO);
+        unit.path = vec![Vec2Fixed::ZERO];
         assert_ne!(world.hash(), without_target);
         assert_ne!(world.hash(), with_target);
+    }
+
+    #[test]
+    fn hash_depends_on_every_point_of_the_path() {
+        let first_point = Vec2Fixed::from_ints(1, 2);
+        let second_point = Vec2Fixed::from_ints(3, 4);
+
+        // Три мира отличаются только оставшимся путём юнита.
+        let mut hashes = Vec::new();
+        for path in [
+            vec![first_point],
+            vec![first_point, second_point],
+            vec![second_point, first_point],
+        ] {
+            let mut world = World::new(0, Map::new(8, 8));
+            let id = world.units.spawn(Vec2Fixed::ZERO);
+            let unit = world.units.get_mut(id).expect("юнит только что создан");
+            unit.path = path;
+            hashes.push(world.hash());
+        }
+
+        assert_ne!(hashes[0], hashes[1]);
+        assert_ne!(hashes[0], hashes[2]);
+        assert_ne!(hashes[1], hashes[2]);
     }
 
     #[test]
@@ -371,7 +396,7 @@ mod tests {
         // Цель выставлена до шага: в мире с командой юнит в этом же
         // тике уже делает первый шаг к цели.
         let unit = by_hand.units.get_mut(id).expect("юнит только что создан");
-        unit.move_target = Some(Vec2Fixed::from_ints(3, 4));
+        unit.path = vec![Vec2Fixed::from_ints(3, 4)];
         by_hand.step();
 
         assert_eq!(commanded.hash(), by_hand.hash());
@@ -395,7 +420,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x272f_351e_c5f6_db8d));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x765b_81df_481e_b0b7));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

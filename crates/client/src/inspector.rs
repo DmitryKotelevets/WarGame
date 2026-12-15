@@ -75,11 +75,11 @@ pub fn inspector_lines(selected: &[UnitId], units: &UnitStore) -> Vec<String> {
         None => panic!("inspector_lines: selected unit {first:?} is not in the world"),
     };
 
-    let target_line = match unit.move_target {
+    let target_line = match unit.destination() {
         Some(target) => format!("Target: {}", point_text(target)),
         None => "Target: none".to_string(),
     };
-    let state_line = match unit.move_target {
+    let state_line = match unit.destination() {
         Some(_) => "State: moving",
         None => "State: standing",
     };

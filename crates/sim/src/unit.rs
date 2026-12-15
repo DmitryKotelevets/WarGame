@@ -26,47 +26,56 @@ pub struct UnitId {
     pub generation: u32,
 }
 
-/// Юнит. Пока у него есть место на карте и цель движения; к цели его
-/// двигает система `move_units` из `movement.rs`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Юнит. Пока у него есть место на карте и путь; по пути его ведёт
+/// система `move_units` из `movement.rs`.
+///
+/// `Copy` у юнита нет: внутри лежит список, а список копируется только
+/// явно, через `clone()`.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Unit {
     /// Собственный идентификатор. Повторяет номер ячейки, в которой юнит
     /// лежит, зато при обходе всех юнитов не нужно передавать его отдельно.
     pub id: UnitId,
     pub position: Vec2Fixed,
-    /// Куда юниту приказано идти. `None`: приказа нет, юнит стоит.
-    /// Записывается командой `Command::MoveTo`, сбрасывается по прибытии.
-    pub move_target: Option<Vec2Fixed>,
+    /// Точки, которые юниту осталось пройти, по порядку: сначала
+    /// ближайшая, последней стоит цель приказа. Пустой список: приказа
+    /// нет, юнит стоит. Записывается командой `Command::MoveTo` (путь
+    /// считает `unit_path.rs`); пройденная точка убирается из начала.
+    pub path: Vec<Vec2Fixed>,
 }
 
 impl Unit {
+    /// Куда юнит идёт в итоге: последняя точка пути. `None`: юнит стоит.
+    pub fn destination(&self) -> Option<Vec2Fixed> {
+        // `last` даёт ссылку на последний элемент, `copied` делает
+        // из неё само значение.
+        self.path.last().copied()
+    }
+
     /// Записывает юнит в хеш мира.
     pub fn hash_into(&self, hasher: &mut StateHasher) {
         // Структуры разбираются на поля целиком. Если в `Unit`, `UnitId`
         // или `Vec2Fixed` появится новое поле, эти строки перестанут
         // компилироваться и напомнят добавить его в хеш.
-        let Unit {
-            id,
-            position,
-            move_target,
-        } = *self;
-        let UnitId { index, generation } = id;
-        let Vec2Fixed { x, y } = position;
+        let Unit { id, position, path } = self;
+        let UnitId { index, generation } = *id;
+        let Vec2Fixed { x, y } = *position;
 
         hasher.write_u32(index);
         hasher.write_u32(generation);
         hasher.write_i64(x.raw());
         hasher.write_i64(y.raw());
-        // Сначала признак «цель есть», потом сама цель: иначе цель
-        // в точке (0, 0) нельзя было бы отличить от отсутствия цели.
-        match move_target {
-            Some(target) => {
-                let Vec2Fixed { x, y } = target;
-                hasher.write_bool(true);
-                hasher.write_i64(x.raw());
-                hasher.write_i64(y.raw());
-            }
-            None => hasher.write_bool(false),
+        // Сначала число точек пути, потом сами точки: иначе путь
+        // из одной точки (0, 0) нельзя было бы отличить от пустого.
+        let point_count = match u64::try_from(path.len()) {
+            Ok(count) => count,
+            Err(_) => panic!("Unit: path length does not fit in u64"),
+        };
+        hasher.write_u64(point_count);
+        for point in path {
+            let Vec2Fixed { x, y } = *point;
+            hasher.write_i64(x.raw());
+            hasher.write_i64(y.raw());
         }
     }
 }

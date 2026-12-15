@@ -86,7 +86,7 @@ impl UnitStore {
         self.slots[index].unit = Some(Unit {
             id,
             position,
-            move_target: None,
+            path: Vec::new(),
         });
         id
     }

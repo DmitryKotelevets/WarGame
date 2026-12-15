@@ -228,7 +228,7 @@ mod tests {
 
     fn units(app: &App) -> Vec<Unit> {
         let sim_world = app.world().resource::<SimWorld>();
-        sim_world.world.units.iter().copied().collect()
+        sim_world.world.units.iter().cloned().collect()
     }
 
     fn world_hash(app: &App) -> sim::hash::WorldHash {
@@ -244,10 +244,10 @@ mod tests {
         step(&mut app);
 
         let units = units(&app);
-        assert_eq!(units[1].move_target, Some(click_target()));
-        assert_eq!(units[3].move_target, Some(click_target()));
+        assert_eq!(units[1].destination(), Some(click_target()));
+        assert_eq!(units[3].destination(), Some(click_target()));
         for index in [0, 2, 4] {
-            assert_eq!(units[index].move_target, None);
+            assert_eq!(units[index].destination(), None);
         }
     }
 
@@ -266,7 +266,7 @@ mod tests {
         let after = units(&app);
         for index in [0, 4] {
             assert_eq!(after[index].position, click_target());
-            assert_eq!(after[index].move_target, None);
+            assert_eq!(after[index].destination(), None);
         }
         // Остальные не сдвинулись.
         for index in [1, 2, 3] {
