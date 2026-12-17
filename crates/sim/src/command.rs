@@ -60,6 +60,12 @@ impl CommandQueue {
         self.scheduled.is_empty()
     }
 
+    /// Команды в порядке применения: по тику, внутри тика в порядке
+    /// постановки. Только для чтения (отладочный дамп мира).
+    pub fn scheduled(&self) -> &[ScheduledCommand] {
+        &self.scheduled
+    }
+
     /// Ставит команду на тик `tick`.
     ///
     /// Очередь не знает, какой тик сейчас. Что тик ещё не прошёл,
@@ -220,6 +226,32 @@ mod tests {
             index: 0,
             generation: 0,
         }
+    }
+
+    #[test]
+    fn scheduled_lists_commands_in_the_order_they_will_be_applied() {
+        let mut queue = CommandQueue::new();
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 1, 1));
+        queue.schedule(Tick::from_raw(2), move_to(some_id(), 2, 2));
+        queue.schedule(Tick::from_raw(5), move_to(some_id(), 3, 3));
+        // По тику, а команды одного тика в порядке постановки.
+        assert_eq!(
+            queue.scheduled(),
+            &[
+                ScheduledCommand {
+                    tick: Tick::from_raw(2),
+                    command: move_to(some_id(), 2, 2),
+                },
+                ScheduledCommand {
+                    tick: Tick::from_raw(5),
+                    command: move_to(some_id(), 1, 1),
+                },
+                ScheduledCommand {
+                    tick: Tick::from_raw(5),
+                    command: move_to(some_id(), 3, 3),
+                },
+            ]
+        );
     }
 
     #[test]

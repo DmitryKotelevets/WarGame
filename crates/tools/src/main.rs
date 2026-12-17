@@ -34,6 +34,7 @@
 mod determinism;
 mod files;
 mod mcp;
+mod mcp_read;
 mod mcp_tools;
 mod replay;
 mod run;

@@ -14,8 +14,8 @@
 //! тиков, посмотреть и продвинуть ещё.
 //!
 //! В этом файле протокол, список инструментов и выбор инструмента
-//! по имени. Сами инструменты, которые загружают и двигают мир, лежат
-//! в `mcp_tools.rs`. Чтение мира появится в шаге 5.3.
+//! по имени. Сами инструменты лежат рядом: загрузка и шаги
+//! в `mcp_tools.rs`, чтение мира в `mcp_read.rs`.
 //!
 //! Протокол написан вручную поверх `serde_json`, по ревизии MCP
 //! 2025-11-25 (с рукопожатием `initialize`). Нам нужны четыре метода,
@@ -26,6 +26,7 @@
 //! метод, неизвестный инструмент) это ошибка JSON-RPC. Неудача самого
 //! инструмента это обычный ответ с `isError: true`.
 
+use crate::mcp_read;
 use crate::mcp_tools;
 use serde_json::{Value, json};
 use sim::hash::WorldHash;
@@ -244,6 +245,47 @@ fn tools_list_result() -> Value {
                     "additionalProperties": false,
                 },
             },
+            {
+                "name": "world_state",
+                "description": "Text dump of the loaded world: tick, hash, \
+                                rng state, map size, one line per unit \
+                                (position, cell, what it is doing), queued \
+                                orders and pending path requests.",
+                "inputSchema": { "type": "object", "additionalProperties": false },
+            },
+            {
+                "name": "unit_state",
+                "description": "One unit in detail: exact position, its \
+                                cell, every point of its path, its path \
+                                request and its queued orders.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "index": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "The number after the word 'unit' \
+                                            in world_state",
+                        },
+                    },
+                    "required": ["index"],
+                    "additionalProperties": false,
+                },
+            },
+            {
+                "name": "map_picture",
+                "description": "The map drawn with characters, top row is \
+                                the largest y: '.' passable, '#' obstacle, \
+                                'u' one unit, '2'-'9' several units, '+' ten \
+                                or more.",
+                "inputSchema": { "type": "object", "additionalProperties": false },
+            },
+            {
+                "name": "hash",
+                "description": "Tick and hash of the loaded world. Equal \
+                                hashes mean equal worlds.",
+                "inputSchema": { "type": "object", "additionalProperties": false },
+            },
         ],
     })
 }
@@ -289,6 +331,10 @@ fn call_tool(state: &mut ServerState, params: Option<&Value>) -> Result<Value, R
         "load_scenario" => mcp_tools::load_scenario(state, arguments),
         "load_replay" => mcp_tools::load_replay(state, arguments),
         "advance" => mcp_tools::advance(state, arguments),
+        "world_state" => mcp_read::world_state(state),
+        "unit_state" => mcp_read::unit_state(state, arguments),
+        "map_picture" => mcp_read::map_picture(state),
+        "hash" => mcp_read::hash(state),
         _ => {
             return Err(RpcError {
                 code: INVALID_PARAMS,
@@ -454,8 +500,18 @@ mod tests {
         }
         assert_eq!(
             names,
-            vec!["status", "load_scenario", "load_replay", "advance"]
+            vec![
+                "status",
+                "load_scenario",
+                "load_replay",
+                "advance",
+                "world_state",
+                "unit_state",
+                "map_picture",
+                "hash",
+            ]
         );
+        assert_eq!(tools[5]["inputSchema"]["required"], json!(["index"]));
         // Обязательные аргументы названы в схеме: по ней клиент
         // подсказывает агенту, что передавать.
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["path"]));
@@ -484,6 +540,41 @@ mod tests {
                 .expect("текст")
                 .starts_with("no world loaded"),
         );
+    }
+
+    #[test]
+    fn read_tools_are_reached_by_name() {
+        let mut state = state_with_world();
+        // Каждый инструмент чтения отвечает своим текстом: по первой
+        // строке видно, что вызван именно он.
+        let first_lines = [
+            ("world_state", format!("sim v{}, tick 10", sim::SIM_VERSION)),
+            ("map_picture", "map 8 x 8 cells".to_string()),
+            ("hash", "tick 10".to_string()),
+        ];
+        for (tool, first_line) in &first_lines {
+            let response = request(&mut state, call(1, tool));
+            assert_eq!(response["result"]["isError"], false, "{tool}");
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("текст");
+            assert_eq!(text.lines().next(), Some(first_line.as_str()), "{tool}");
+        }
+
+        let response = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "unit_state", "arguments": { "index": 1 } },
+            }),
+        );
+        assert_eq!(response["result"]["isError"], false);
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("текст");
+        assert_eq!(text.lines().next(), Some("unit 1 gen 0"));
     }
 
     #[test]

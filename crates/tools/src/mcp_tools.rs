@@ -28,6 +28,10 @@ use sim::tick::Tick;
 /// 100 000 тиков это около 55 минут игры; число не измерено.
 pub const MAX_ADVANCE_TICKS: u64 = 100_000;
 
+/// Ответ инструмента, которому нужен мир, когда мира ещё нет. Один
+/// текст на все такие инструменты, здесь и в `mcp_read.rs`.
+pub const NO_WORLD: &str = "no world loaded: call load_scenario or load_replay first";
+
 /// Инструмент `load_scenario`: мир в начале сценария.
 ///
 /// Сценарий здесь только строит мир. Число `ticks` из файла лишь
@@ -116,7 +120,7 @@ pub fn advance(state: &mut ServerState, arguments: &Value) -> Result<String, Str
     let world = match &mut state.world {
         Some(world) => world,
         None => {
-            return Err("no world loaded: call load_scenario or load_replay first".to_string());
+            return Err(NO_WORLD.to_string());
         }
     };
 

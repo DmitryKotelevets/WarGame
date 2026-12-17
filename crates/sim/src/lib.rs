@@ -33,6 +33,7 @@ pub mod unit_path;
 pub mod unit_store;
 pub mod vec2;
 pub mod world;
+pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.

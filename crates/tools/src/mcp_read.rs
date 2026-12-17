@@ -1,0 +1,222 @@
+//! Инструменты MCP-сервера, которые читают мир.
+//!
+//! Четыре взгляда на загруженный мир: общий дамп, один юнит подробно,
+//! рисунок карты и хеш. Мир они не меняют, поэтому состояние сервера
+//! получают неизменяемой ссылкой.
+//!
+//! Своей логики чтения здесь нет: текст собирают функции `sim`
+//! (`world_dump`, `unit_dump`, `map_picture`), которые проверены тестами
+//! в самом `sim`. Здесь только проверка аргументов, поиск юнита
+//! и ответ «мир не загружен».
+
+use crate::mcp::ServerState;
+use crate::mcp_tools::NO_WORLD;
+use serde_json::Value;
+use sim::world::World;
+
+/// Инструмент `world_state`: весь мир текстом.
+pub fn world_state(state: &ServerState) -> Result<String, String> {
+    let world = loaded_world(state)?;
+    // Дамп кончается переводом строки; в ответе инструмента он лишний.
+    Ok(sim::world_dump::world_dump(world).trim_end().to_string())
+}
+
+/// Инструмент `unit_state`: один юнит подробно.
+///
+/// Юнит называется номером ячейки `index`: это число после слова `unit`
+/// в ответе `world_state`. Поколение не спрашивается: в ячейке живёт
+/// не больше одного юнита, и его поколение названо в ответе.
+pub fn unit_state(state: &ServerState, arguments: &Value) -> Result<String, String> {
+    let world = loaded_world(state)?;
+
+    // `as_u64` даёт число, только если в JSON стоит целое без знака.
+    let index = match arguments.get("index").and_then(Value::as_u64) {
+        Some(index) => index,
+        None => return Err("'index' must be a whole number, 0 or greater".to_string()),
+    };
+
+    // Хранилище ищет по полному идентификатору, с поколением, а здесь
+    // известен только номер ячейки: проходим по живым юнитам.
+    for unit in world.units.iter() {
+        if u64::from(unit.id.index) == index {
+            return Ok(sim::world_dump::unit_dump(world, unit)
+                .trim_end()
+                .to_string());
+        }
+    }
+    Err(format!(
+        "no unit with index {index}; world_state lists the units"
+    ))
+}
+
+/// Инструмент `map_picture`: карта символами с юнитами на ней.
+pub fn map_picture(state: &ServerState) -> Result<String, String> {
+    let world = loaded_world(state)?;
+    let picture = sim::map_picture::map_picture(&world.map, &world.units);
+    // Первая строка та же, что печатает `tools map`.
+    Ok(format!(
+        "map {} x {} cells\n{}",
+        world.map.size_x(),
+        world.map.size_y(),
+        picture.trim_end()
+    ))
+}
+
+/// Инструмент `hash`: тик и хеш мира.
+pub fn hash(state: &ServerState) -> Result<String, String> {
+    let world = loaded_world(state)?;
+    Ok(format!("tick {}\nhash {}", world.tick.raw(), world.hash()))
+}
+
+/// Загруженный мир или неудача «мир не загружен».
+fn loaded_world(state: &ServerState) -> Result<&World, String> {
+    match &state.world {
+        Some(world) => Ok(world),
+        None => Err(NO_WORLD.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_tools::{advance, load_scenario};
+    use serde_json::json;
+    use std::path::Path;
+
+    /// Сервер с загруженным сценарием, продвинутым на `ticks` тиков.
+    fn state_with(scenario_path: &str, ticks: u64) -> ServerState {
+        let mut state = ServerState::new();
+        state.root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        load_scenario(&mut state, &json!({ "path": scenario_path }))
+            .expect("сценарий из репозитория загружается");
+        if ticks > 0 {
+            advance(&mut state, &json!({ "ticks": ticks })).expect("шаги сделаны");
+        }
+        state
+    }
+
+    fn world_of(state: &ServerState) -> &World {
+        state.world.as_ref().expect("мир загружен")
+    }
+
+    #[test]
+    fn without_a_world_every_tool_fails_the_same_way() {
+        let state = ServerState::new();
+        let expected = Err("no world loaded: call load_scenario or load_replay first".to_string());
+        assert_eq!(world_state(&state), expected);
+        assert_eq!(unit_state(&state, &json!({ "index": 0 })), expected);
+        assert_eq!(map_picture(&state), expected);
+        assert_eq!(hash(&state), expected);
+    }
+
+    #[test]
+    fn world_state_is_the_dump_of_sim() {
+        let state = state_with("scenarios/two_units.txt", 10);
+        let text = world_state(&state).expect("мир загружен");
+        // Тот же текст, что даёт `sim`, без перевода строки в конце.
+        let dump = sim::world_dump::world_dump(world_of(&state));
+        assert_eq!(text, dump.trim_end());
+        assert!(
+            text.starts_with(&format!(
+                "sim v{}, tick 10\nhash d1bcf6928656df95\n",
+                sim::SIM_VERSION
+            )),
+            "{text}"
+        );
+        assert!(text.contains("\nunits 2\n  unit 0 gen 0: at "), "{text}");
+    }
+
+    #[test]
+    fn hash_names_the_tick_and_the_hash() {
+        let state = state_with("scenarios/two_units.txt", 10);
+        assert_eq!(
+            hash(&state),
+            Ok("tick 10\nhash d1bcf6928656df95".to_string())
+        );
+    }
+
+    #[test]
+    fn unit_state_finds_the_unit_by_its_index() {
+        let state = state_with("scenarios/two_units.txt", 0);
+        let world = world_of(&state);
+        let units: Vec<&sim::unit::Unit> = world.units.iter().collect();
+
+        let first = unit_state(&state, &json!({ "index": 0 })).expect("юнит 0 есть");
+        assert_eq!(
+            first,
+            sim::world_dump::unit_dump(world, units[0]).trim_end()
+        );
+        assert!(
+            first.starts_with("unit 0 gen 0\nposition (3.0000, 4.0000), "),
+            "{first}"
+        );
+
+        let second = unit_state(&state, &json!({ "index": 1 })).expect("юнит 1 есть");
+        assert!(
+            second.starts_with("unit 1 gen 0\nposition (-5.0000, 6.0000), "),
+            "{second}"
+        );
+    }
+
+    #[test]
+    fn unit_state_rejects_a_bad_or_unknown_index() {
+        let state = state_with("scenarios/two_units.txt", 0);
+
+        assert_eq!(
+            unit_state(&state, &json!({ "index": 2 })),
+            Err("no unit with index 2; world_state lists the units".to_string())
+        );
+
+        let expected = Err("'index' must be a whole number, 0 or greater".to_string());
+        let bad_arguments = [
+            json!({ "index": -1 }),
+            json!({ "index": 0.5 }),
+            json!({ "index": "0" }),
+            json!({ "index": null }),
+            json!({}),
+        ];
+        for arguments in &bad_arguments {
+            assert_eq!(
+                unit_state(&state, arguments),
+                expected,
+                "аргументы: {arguments}"
+            );
+        }
+    }
+
+    #[test]
+    fn map_picture_shows_walls_and_units() {
+        // На этой карте есть стены, а юниты стоят внутри карты.
+        let state = state_with("scenarios/on_example_map.txt", 0);
+        let world = world_of(&state);
+        let text = map_picture(&state).expect("мир загружен");
+
+        let picture = sim::map_picture::map_picture(&world.map, &world.units);
+        assert_eq!(
+            text,
+            format!(
+                "map {} x {} cells\n{}",
+                world.map.size_x(),
+                world.map.size_y(),
+                picture.trim_end()
+            )
+        );
+        assert!(text.starts_with("map 16 x 8 cells\n"), "{text}");
+        assert!(text.contains('#'), "{text}");
+        assert!(text.contains('u'), "{text}");
+    }
+
+    #[test]
+    fn reading_does_not_change_the_world() {
+        let state = state_with("scenarios/on_example_map.txt", 5);
+        let hash_before = world_of(&state).hash();
+
+        world_state(&state).expect("мир загружен");
+        unit_state(&state, &json!({ "index": 0 })).expect("юнит 0 есть");
+        map_picture(&state).expect("мир загружен");
+        hash(&state).expect("мир загружен");
+
+        assert_eq!(world_of(&state).hash(), hash_before);
+        assert_eq!(world_of(&state).tick.raw(), 5);
+    }
+}

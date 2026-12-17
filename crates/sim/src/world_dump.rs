@@ -1,0 +1,500 @@
+//! Мир и юнит текстом, для отладки.
+//!
+//! Хеш говорит, что два мира разные, но не говорит чем. Этот модуль
+//! печатает мир так, чтобы его можно было прочитать глазами: тик, юниты,
+//! команды в очереди, запросы пути. Текст читает агент через MCP-сервер
+//! (`tools`) и человек в терминале.
+//!
+//! Функции лежат в `sim`, а не в `tools`, по правилу из `design.md`:
+//! инструменты отладки не имеют своей логики чтения мира и зовут те же
+//! функции, что и тесты. Здесь же они и проверяются.
+//!
+//! Обе функции только читают мир и на симуляцию не влияют. Формат текста
+//! не часть правил игры: его можно менять, не трогая `SIM_VERSION`.
+//!
+//! Координаты печатаются с четырьмя знаками после запятой, остаток
+//! отбрасывается (см. `Debug` у `Fixed`). Два разных числа могут
+//! напечататься одинаково, поэтому `unit_dump` рядом пишет точное
+//! значение `raw`.
+
+use crate::command::Command;
+use crate::unit::{Unit, UnitId};
+use crate::vec2::Vec2Fixed;
+use crate::world::World;
+
+/// Весь мир текстом: по строке на юнит, команду и запрос пути.
+/// Каждая строка кончается `\n`.
+pub fn world_dump(world: &World) -> String {
+    let mut text = String::new();
+
+    text.push_str(&format!(
+        "sim v{}, tick {}\n",
+        crate::SIM_VERSION,
+        world.tick.raw()
+    ));
+    text.push_str(&format!("hash {}\n", world.hash()));
+    // `{:016x}`: шестнадцатеричная запись ровно в 16 цифр, с нулями
+    // впереди. Так же печатается хеш.
+    text.push_str(&format!("rng 0x{:016x}\n", world.rng.state()));
+    text.push_str(&format!(
+        "map {} x {} cells\n",
+        world.map.size_x(),
+        world.map.size_y()
+    ));
+
+    text.push_str(&format!("units {}\n", world.units.len()));
+    for unit in world.units.iter() {
+        text.push_str(&format!(
+            "  {}: at {}, {}, {}\n",
+            unit_name(unit.id),
+            point_text(unit.position),
+            place_text(world, unit.position),
+            activity_text(world, unit)
+        ));
+    }
+
+    let commands = world.commands.scheduled();
+    text.push_str(&format!("commands {}\n", commands.len()));
+    for scheduled in commands {
+        // Все варианты перечислены: новая команда без строки в дампе
+        // не скомпилируется.
+        match scheduled.command {
+            Command::MoveTo { unit, target } => text.push_str(&format!(
+                "  tick {}: move {} to {}\n",
+                scheduled.tick.raw(),
+                unit_name(unit),
+                point_text(target)
+            )),
+        }
+    }
+
+    let requests = world.path_queue.requests();
+    text.push_str(&format!("path requests {}\n", requests.len()));
+    for (index, request) in requests.iter().enumerate() {
+        text.push_str(&format!(
+            "  {} to {}{}\n",
+            unit_name(request.unit),
+            point_text(request.target),
+            search_text(world, index)
+        ));
+    }
+
+    text
+}
+
+/// Один юнит подробно: точная позиция, клетка, весь путь, его запрос
+/// пути и его команды в очереди. Каждая строка кончается `\n`.
+///
+/// Юнит передаётся ссылкой, а не идентификатором: кто вызывает, тот
+/// уже нашёл его в `world.units`.
+pub fn unit_dump(world: &World, unit: &Unit) -> String {
+    let mut text = String::new();
+
+    text.push_str(&format!("{}\n", unit_name(unit.id)));
+    text.push_str(&format!(
+        "position {}, raw ({}, {})\n",
+        point_text(unit.position),
+        unit.position.x.raw(),
+        unit.position.y.raw()
+    ));
+
+    match world.map.cell_at(unit.position) {
+        Some(cell) => {
+            let passable = if world.map.is_passable(cell) {
+                "passable"
+            } else {
+                "impassable"
+            };
+            text.push_str(&format!("cell ({}, {}), {passable}\n", cell.x, cell.y));
+        }
+        None => text.push_str("outside the map\n"),
+    }
+
+    text.push_str(&format!("path {}\n", count_text(unit.path.len(), "point")));
+    for point in &unit.path {
+        text.push_str(&format!("  {}\n", point_text(*point)));
+    }
+
+    // У юнита не больше одного запроса пути (правило из `invariants.rs`).
+    let requests = world.path_queue.requests();
+    match requests.iter().position(|request| request.unit == unit.id) {
+        Some(index) => text.push_str(&format!(
+            "path request {} of {}: to {}{}\n",
+            index + 1,
+            requests.len(),
+            point_text(requests[index].target),
+            search_text(world, index)
+        )),
+        None => text.push_str("path request none\n"),
+    }
+
+    // Сначала считаем свои команды: их число стоит в строке перед ними.
+    let mut command_lines = Vec::new();
+    for scheduled in world.commands.scheduled() {
+        match scheduled.command {
+            Command::MoveTo {
+                unit: ordered,
+                target,
+            } => {
+                if ordered == unit.id {
+                    command_lines.push(format!(
+                        "  tick {}: move to {}\n",
+                        scheduled.tick.raw(),
+                        point_text(target)
+                    ));
+                }
+            }
+        }
+    }
+    text.push_str(&format!("commands {}\n", command_lines.len()));
+    for line in &command_lines {
+        text.push_str(line);
+    }
+
+    text
+}
+
+/// Имя юнита в тексте: номер ячейки и поколение.
+fn unit_name(id: UnitId) -> String {
+    format!("unit {} gen {}", id.index, id.generation)
+}
+
+/// Точка в скобках, координаты как их печатает `Fixed`.
+fn point_text(point: Vec2Fixed) -> String {
+    format!("({:?}, {:?})", point.x, point.y)
+}
+
+/// Где точка на карте: клетка или «вне карты».
+fn place_text(world: &World, point: Vec2Fixed) -> String {
+    match world.map.cell_at(point) {
+        Some(cell) => format!("cell ({}, {})", cell.x, cell.y),
+        None => "outside the map".to_string(),
+    }
+}
+
+/// Чем юнит занят: едет, ждёт путь или стоит.
+fn activity_text(world: &World, unit: &Unit) -> String {
+    match unit.destination() {
+        Some(destination) => format!(
+            "moving to {}, {}",
+            point_text(destination),
+            count_text(unit.path.len(), "path point")
+        ),
+        None => {
+            let mut waits = false;
+            for request in world.path_queue.requests() {
+                if request.unit == unit.id {
+                    waits = true;
+                }
+            }
+            if waits {
+                "waiting for a path".to_string()
+            } else {
+                "standing".to_string()
+            }
+        }
+    }
+}
+
+/// Добавка к строке запроса пути с номером `index` в очереди: сколько
+/// клеток раскрыл начатый поиск. Начатый поиск бывает только у первого
+/// запроса; для остальных и для неначатого это пустая строка.
+fn search_text(world: &World, index: usize) -> String {
+    if index != 0 {
+        return String::new();
+    }
+    match world.path_queue.active_search_expanded() {
+        Some(expanded) => format!(", searching, {expanded} cells expanded"),
+        None => String::new(),
+    }
+}
+
+/// Число со словом: `1 point`, `3 points`.
+fn count_text(count: usize, word: &str) -> String {
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::apply_commands;
+    use crate::fixed::Fixed;
+    use crate::map::{CellCoord, Map};
+    use crate::path_queue::process_with_budget;
+    use crate::tick::Tick;
+
+    fn point(x: i32, y: i32) -> Vec2Fixed {
+        Vec2Fixed::from_ints(x, y)
+    }
+
+    /// Ставит приказ «иди в точку» на тик `tick`.
+    fn order(world: &mut World, tick: u32, unit: UnitId, target: Vec2Fixed) {
+        world.schedule_command(Tick::from_raw(tick), Command::MoveTo { unit, target });
+    }
+
+    /// Первые три строки дампа: их нельзя написать в тесте заранее,
+    /// хеш и состояние генератора берутся у самого мира.
+    fn header(world: &World) -> String {
+        format!(
+            "sim v{}, tick {}\nhash {}\nrng 0x{:016x}\n",
+            crate::SIM_VERSION,
+            world.tick.raw(),
+            world.hash(),
+            world.rng.state()
+        )
+    }
+
+    /// Юнит по идентификатору; в тестах он всегда есть.
+    fn unit_of(world: &World, id: UnitId) -> &Unit {
+        world.units.get(id).expect("юнит есть")
+    }
+
+    #[test]
+    fn empty_world() {
+        let world = World::new(7, Map::new(4, 3));
+        let expected = header(&world)
+            + "map 4 x 3 cells\n\
+               units 0\n\
+               commands 0\n\
+               path requests 0\n";
+        assert_eq!(world_dump(&world), expected);
+    }
+
+    #[test]
+    fn header_names_the_version_the_tick_the_hash_and_the_rng() {
+        let mut world = World::new(7, Map::new(4, 3));
+        world.step();
+        world.step();
+        let dump = world_dump(&world);
+        let lines: Vec<&str> = dump.lines().collect();
+        assert_eq!(lines[0], format!("sim v{}, tick 2", crate::SIM_VERSION));
+        assert_eq!(lines[1], format!("hash {}", world.hash()));
+        // Состояние генератора: `0x` и ровно 16 шестнадцатеричных цифр.
+        assert_eq!(lines[2].len(), "rng 0x".len() + 16);
+        assert!(lines[2].starts_with("rng 0x"));
+    }
+
+    #[test]
+    fn world_with_a_moving_and_a_standing_unit() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let mover = world.units.spawn(point(1, 1));
+        let stander = world.units.spawn(point(-5, 6));
+        order(&mut world, 0, mover, point(11, 1));
+        order(&mut world, 100, stander, point(3, 3));
+        // Четыре шага по четверти единицы вдоль x: из (1, 1) в (2, 1).
+        for _ in 0..4 {
+            world.step();
+        }
+
+        let expected = header(&world)
+            + "map 8 x 8 cells\n\
+               units 2\n\
+               \x20 unit 0 gen 0: at (2.0000, 1.0000), cell (1, 0), \
+               moving to (11.0000, 1.0000), 1 path point\n\
+               \x20 unit 1 gen 0: at (-5.0000, 6.0000), outside the map, standing\n\
+               commands 1\n\
+               \x20 tick 100: move unit 1 gen 0 to (3.0000, 3.0000)\n\
+               path requests 0\n";
+        assert_eq!(world_dump(&world), expected);
+    }
+
+    #[test]
+    fn several_path_points_are_counted_in_the_plural() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(1, 1));
+        world.units.get_mut(id).expect("юнит есть").path =
+            vec![point(3, 3), point(5, 3), point(7, 7)];
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains("moving to (7.0000, 7.0000), 3 path points\n"),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn unit_waiting_for_a_path_and_its_request() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let first = world.units.spawn(point(1, 1));
+        let second = world.units.spawn(point(1, 5));
+        order(&mut world, 0, first, point(11, 1));
+        order(&mut world, 0, second, point(11, 5));
+        // Команды применены, но поиск ещё не начинался.
+        apply_commands(&mut world);
+
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "units 2\n\
+                 \x20 unit 0 gen 0: at (1.0000, 1.0000), cell (0, 0), waiting for a path\n\
+                 \x20 unit 1 gen 0: at (1.0000, 5.0000), cell (0, 2), waiting for a path\n\
+                 commands 0\n\
+                 path requests 2\n\
+                 \x20 unit 0 gen 0 to (11.0000, 1.0000)\n\
+                 \x20 unit 1 gen 0 to (11.0000, 5.0000)\n"
+            ),
+            "{dump}"
+        );
+
+        // Бюджета хватает на две клетки: поиск для первого запроса начат
+        // и не окончен.
+        process_with_budget(&mut world, 2);
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "path requests 2\n\
+                 \x20 unit 0 gen 0 to (11.0000, 1.0000), searching, 2 cells expanded\n\
+                 \x20 unit 1 gen 0 to (11.0000, 5.0000)\n"
+            ),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn negative_and_fractional_coordinates() {
+        let mut world = World::new(1, Map::new(8, 8));
+        world.units.spawn(Vec2Fixed::new(
+            Fixed::from_ratio(-1, 4),
+            Fixed::from_ratio(5, 2),
+        ));
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains("  unit 0 gen 0: at (-0.2500, 2.5000), outside the map, standing\n"),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn generation_of_a_reused_slot_is_printed() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let dies = world.units.spawn(point(1, 1));
+        world.units.mark_for_removal(dies);
+        world.step();
+        world.units.spawn(point(3, 3));
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains("  unit 0 gen 1: at (3.0000, 3.0000)"),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn dumps_do_not_change_the_world() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(1, 1));
+        order(&mut world, 0, id, point(11, 1));
+        world.step();
+        let hash_before = world.hash();
+
+        world_dump(&world);
+        unit_dump(&world, unit_of(&world, id));
+
+        assert_eq!(world.hash(), hash_before);
+    }
+
+    #[test]
+    fn standing_unit_in_detail() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(3, 5));
+        // 3 и 5 в `raw`: умноженные на 2 в степени 32.
+        assert_eq!(
+            unit_dump(&world, unit_of(&world, id)),
+            "unit 0 gen 0\n\
+             position (3.0000, 5.0000), raw (12884901888, 21474836480)\n\
+             cell (1, 2), passable\n\
+             path 0 points\n\
+             path request none\n\
+             commands 0\n"
+        );
+    }
+
+    #[test]
+    fn unit_with_a_path_lists_every_point() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(1, 1));
+        world.units.get_mut(id).expect("юнит есть").path = vec![point(3, 3), point(7, 7)];
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(
+            dump.contains(
+                "path 2 points\n\
+                 \x20 (3.0000, 3.0000)\n\
+                 \x20 (7.0000, 7.0000)\n\
+                 path request none\n"
+            ),
+            "{dump}"
+        );
+
+        world.units.get_mut(id).expect("юнит есть").path = vec![point(3, 3)];
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(
+            dump.contains("path 1 point\n  (3.0000, 3.0000)\n"),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn unit_in_a_wall_and_unit_outside_the_map() {
+        let mut map = Map::new(8, 8);
+        map.set_passable(CellCoord { x: 1, y: 2 }, false);
+        let mut world = World::new(1, map);
+        let in_wall = world.units.spawn(point(3, 5));
+        let outside = world.units.spawn(point(-1, 5));
+
+        let dump = unit_dump(&world, unit_of(&world, in_wall));
+        assert!(dump.contains("\ncell (1, 2), impassable\n"), "{dump}");
+        let dump = unit_dump(&world, unit_of(&world, outside));
+        assert!(dump.contains("\noutside the map\n"), "{dump}");
+    }
+
+    #[test]
+    fn unit_with_a_path_request_shows_its_place_in_the_queue() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let first = world.units.spawn(point(1, 1));
+        let second = world.units.spawn(point(1, 5));
+        order(&mut world, 0, first, point(11, 1));
+        order(&mut world, 0, second, point(11, 5));
+        apply_commands(&mut world);
+        process_with_budget(&mut world, 2);
+
+        let dump = unit_dump(&world, unit_of(&world, first));
+        assert!(
+            dump.contains(
+                "\npath request 1 of 2: to (11.0000, 1.0000), searching, 2 cells expanded\n"
+            ),
+            "{dump}"
+        );
+        let dump = unit_dump(&world, unit_of(&world, second));
+        assert!(
+            dump.contains("\npath request 2 of 2: to (11.0000, 5.0000)\n"),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn unit_shows_only_its_own_commands() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let first = world.units.spawn(point(1, 1));
+        let second = world.units.spawn(point(1, 5));
+        order(&mut world, 50, first, point(5, 5));
+        order(&mut world, 100, second, point(3, 3));
+        order(&mut world, 200, first, point(7, 1));
+
+        let dump = unit_dump(&world, unit_of(&world, first));
+        assert!(
+            dump.ends_with(
+                "commands 2\n\
+                 \x20 tick 50: move to (5.0000, 5.0000)\n\
+                 \x20 tick 200: move to (7.0000, 1.0000)\n"
+            ),
+            "{dump}"
+        );
+        let dump = unit_dump(&world, unit_of(&world, second));
+        assert!(
+            dump.ends_with("commands 1\n  tick 100: move to (3.0000, 3.0000)\n"),
+            "{dump}"
+        );
+    }
+}
