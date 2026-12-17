@@ -11,8 +11,11 @@
 //!
 //! Состояние между вызовами лежит в `ServerState`: мир живёт в памяти,
 //! пока работает программа, и агент может продвинуть его на несколько
-//! тиков, посмотреть и продвинуть ещё. Загрузка сценария и шаги появятся
-//! в шаге 5.2, чтение мира в 5.3; пока инструмент один, `status`.
+//! тиков, посмотреть и продвинуть ещё.
+//!
+//! В этом файле протокол, список инструментов и выбор инструмента
+//! по имени. Сами инструменты, которые загружают и двигают мир, лежат
+//! в `mcp_tools.rs`. Чтение мира появится в шаге 5.3.
 //!
 //! Протокол написан вручную поверх `serde_json`, по ревизии MCP
 //! 2025-11-25 (с рукопожатием `initialize`). Нам нужны четыре метода,
@@ -23,8 +26,12 @@
 //! метод, неизвестный инструмент) это ошибка JSON-RPC. Неудача самого
 //! инструмента это обычный ответ с `isError: true`.
 
+use crate::mcp_tools;
 use serde_json::{Value, json};
+use sim::hash::WorldHash;
+use sim::tick::Tick;
 use sim::world::World;
+use std::path::PathBuf;
 
 /// Ревизия MCP, по которой написан сервер. Клиенту с другой ревизией
 /// сервер по правилам отвечает своей, а клиент решает, годится ли она.
@@ -49,12 +56,30 @@ pub struct ServerState {
     /// Мир, с которым работает агент. `None`, пока сценарий не загружен:
     /// мира без карты не бывает, а карту называет сценарий.
     pub world: Option<World>,
+    /// Папка, от которой считаются пути к сценариям, реплеям и картам.
+    /// У программы она пустая, то есть это текущая папка. Тесты ставят
+    /// сюда корень репозитория: `cargo test` запускает их из папки крейта.
+    pub root: PathBuf,
+    /// Что должно получиться, если мир загружен из реплея. `None` для
+    /// сценария и для реплея, записанного другой версией симуляции.
+    pub replay_check: Option<ReplayCheck>,
+}
+
+/// Обещание реплея: на этом тике у мира должен быть этот хеш.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ReplayCheck {
+    pub tick: Tick,
+    pub hash: WorldHash,
 }
 
 impl ServerState {
     /// Состояние только что запущенного сервера: мира ещё нет.
     pub fn new() -> ServerState {
-        ServerState { world: None }
+        ServerState {
+            world: None,
+            root: PathBuf::new(),
+            replay_check: None,
+        }
     }
 }
 
@@ -182,7 +207,56 @@ fn tools_list_result() -> Value {
                 // Схема аргументов: объект без полей.
                 "inputSchema": { "type": "object", "additionalProperties": false },
             },
+            {
+                "name": "load_scenario",
+                "description": "Load a scenario file and build its world at \
+                                tick 0: units placed, all orders queued. \
+                                Replaces the current world. Does not step.",
+                "inputSchema": path_schema("Path to the scenario file, relative to \
+                                            the repository root, e.g. \
+                                            scenarios/two_units.txt"),
+            },
+            {
+                "name": "load_replay",
+                "description": "Load a replay file and build its world at \
+                                tick 0, like load_scenario. When advance \
+                                reaches the recorded tick, the world hash is \
+                                compared with the recorded one.",
+                "inputSchema": path_schema("Path to the replay file, relative to \
+                                            the repository root"),
+            },
+            {
+                "name": "advance",
+                "description": "Step the loaded world forward by a number of \
+                                ticks (30 ticks are one second of game time). \
+                                Returns the new tick, unit count and world hash.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ticks": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": mcp_tools::MAX_ADVANCE_TICKS,
+                            "description": "How many ticks to step",
+                        },
+                    },
+                    "required": ["ticks"],
+                    "additionalProperties": false,
+                },
+            },
         ],
+    })
+}
+
+/// Схема аргументов инструмента с одним обязательным полем `path`.
+fn path_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": description },
+        },
+        "required": ["path"],
+        "additionalProperties": false,
     })
 }
 
@@ -201,20 +275,42 @@ fn call_tool(state: &mut ServerState, params: Option<&Value>) -> Result<Value, R
         }
     };
 
-    match name {
-        "status" => Ok(tool_text_result(&status_text(state))),
-        _ => Err(RpcError {
-            code: INVALID_PARAMS,
-            message: format!("Unknown tool: {name}"),
-        }),
+    // Клиент вправе не прислать `arguments` вовсе: для инструмента это
+    // то же, что пустой объект.
+    let no_arguments = json!({});
+    let arguments = match params.and_then(|params| params.get("arguments")) {
+        Some(arguments) => arguments,
+        None => &no_arguments,
+    };
+
+    // `Ok` это текст ответа, `Err` это текст неудачи инструмента.
+    let outcome = match name {
+        "status" => Ok(status_text(state)),
+        "load_scenario" => mcp_tools::load_scenario(state, arguments),
+        "load_replay" => mcp_tools::load_replay(state, arguments),
+        "advance" => mcp_tools::advance(state, arguments),
+        _ => {
+            return Err(RpcError {
+                code: INVALID_PARAMS,
+                message: format!("Unknown tool: {name}"),
+            });
+        }
+    };
+
+    // Неудача инструмента (нет файла, мир не загружен) это не ошибка
+    // протокола: запрос был правильный. Она уходит обычным ответом
+    // с пометкой `isError`, и агент читает её текст.
+    match outcome {
+        Ok(text) => Ok(tool_text_result(&text, false)),
+        Err(text) => Ok(tool_text_result(&text, true)),
     }
 }
 
-/// Успешный ответ инструмента: один кусок текста.
-fn tool_text_result(text: &str) -> Value {
+/// Ответ инструмента: один кусок текста и признак неудачи.
+fn tool_text_result(text: &str, is_error: bool) -> Value {
     json!({
         "content": [ { "type": "text", "text": text } ],
-        "isError": false,
+        "isError": is_error,
     })
 }
 
@@ -273,7 +369,9 @@ mod tests {
         for _ in 0..10 {
             world.step();
         }
-        ServerState { world: Some(world) }
+        let mut state = ServerState::new();
+        state.world = Some(world);
+        state
     }
 
     #[test]
@@ -339,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_only_status() {
+    fn tools_list_names_every_tool_with_a_schema() {
         let mut state = ServerState::new();
         let response = request(
             &mut state,
@@ -348,10 +446,78 @@ mod tests {
         let tools = response["result"]["tools"]
             .as_array()
             .expect("список инструментов");
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "status");
-        assert!(tools[0]["description"].is_string());
-        assert_eq!(tools[0]["inputSchema"]["type"], "object");
+        let mut names = Vec::new();
+        for tool in tools {
+            names.push(tool["name"].as_str().expect("имя это строка"));
+            assert!(tool["description"].is_string());
+            assert_eq!(tool["inputSchema"]["type"], "object");
+        }
+        assert_eq!(
+            names,
+            vec!["status", "load_scenario", "load_replay", "advance"]
+        );
+        // Обязательные аргументы названы в схеме: по ней клиент
+        // подсказывает агенту, что передавать.
+        assert_eq!(tools[1]["inputSchema"]["required"], json!(["path"]));
+        assert_eq!(tools[2]["inputSchema"]["required"], json!(["path"]));
+        assert_eq!(tools[3]["inputSchema"]["required"], json!(["ticks"]));
+    }
+
+    #[test]
+    fn tool_failure_is_a_result_with_is_error_and_not_a_protocol_error() {
+        // Мира нет: `advance` выполнить нельзя, но запрос правильный.
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "advance", "arguments": { "ticks": 5 } },
+            }),
+        );
+        assert!(response.get("error").is_none());
+        assert_eq!(response["result"]["isError"], true);
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("текст")
+                .starts_with("no world loaded"),
+        );
+    }
+
+    #[test]
+    fn tools_are_called_with_their_arguments() {
+        // Путь от запроса до инструмента и обратно: загрузка и шаги.
+        let mut state = ServerState::new();
+        state.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let loaded = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "load_scenario",
+                    "arguments": { "path": "scenarios/two_units.txt" },
+                },
+            }),
+        );
+        assert_eq!(loaded["result"]["isError"], false);
+        let advanced = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "advance", "arguments": { "ticks": 10 } },
+            }),
+        );
+        assert_eq!(advanced["result"]["isError"], false);
+        assert_eq!(
+            advanced["result"]["content"][0]["text"],
+            "tick 10, units 2\nhash d1bcf6928656df95"
+        );
     }
 
     #[test]

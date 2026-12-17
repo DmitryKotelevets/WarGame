@@ -31,14 +31,18 @@ pub struct RunSummary {
     pub hash: WorldHash,
 }
 
-/// Прогоняет сценарий от начала до конца на карте `map`.
+/// Строит мир в начале сценария: тик 0, юниты на местах, все приказы
+/// в очереди. Шагов не делает.
+///
+/// Этой функцией пользуются и прогон целиком (`run_scenario`),
+/// и MCP-сервер, который шагает по просьбе агента: мир у обоих обязан
+/// начинаться одинаково, иначе их хеши разошлись бы.
 ///
 /// Поле `scenario.map_path` здесь не читается: какую карту передали,
-/// на той прогон и идёт.
-pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
-    // Копия карты: мир забирает карту во владение, а вызывающему она ещё
-    // нужна (запись реплея и тест детерминизма прогоняют сценарий дважды).
-    let mut world = World::new(scenario.seed, map.clone());
+/// на той мир и строится. Карта передаётся во владение (без `&`):
+/// мир забирает её себе.
+pub fn build_world(scenario: &Scenario, map: Map) -> World {
+    let mut world = World::new(scenario.seed, map);
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
     // это индекс в этом списке.
@@ -57,6 +61,18 @@ pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
         };
         world.schedule_command(scenario_move.tick, command);
     }
+
+    world
+}
+
+/// Прогоняет сценарий от начала до конца на карте `map`.
+///
+/// Поле `scenario.map_path` здесь не читается: какую карту передали,
+/// на той прогон и идёт.
+pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
+    // Копия карты: мир забирает карту во владение, а вызывающему она ещё
+    // нужна (запись реплея и тест детерминизма прогоняют сценарий дважды).
+    let mut world = build_world(scenario, map.clone());
 
     for _ in 0..scenario.ticks {
         world.step();
@@ -107,6 +123,30 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn built_world_stands_at_tick_zero_with_units_and_queued_moves() {
+        let world = build_world(&reference_scenario(), flat_map());
+        assert_eq!(world.tick, Tick::ZERO);
+        // Юниты стоят там, где их назвал сценарий, в порядке строк `unit`.
+        let positions: Vec<Vec2Fixed> = world.units.iter().map(|unit| unit.position).collect();
+        assert_eq!(
+            positions,
+            vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)]
+        );
+        // Оба приказа ждут своего тика.
+        assert_eq!(world.commands.len(), 2);
+    }
+
+    #[test]
+    fn built_world_stepped_by_hand_gives_the_hash_of_the_run() {
+        let scenario = reference_scenario();
+        let mut world = build_world(&scenario, flat_map());
+        for _ in 0..scenario.ticks {
+            world.step();
+        }
+        assert_eq!(world.hash(), run_scenario(&scenario, &flat_map()).hash);
     }
 
     #[test]

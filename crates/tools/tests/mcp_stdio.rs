@@ -72,3 +72,57 @@ fn server_answers_requests_line_by_line_and_exits_when_input_ends() {
         format!("sim v{}, no world loaded", sim::SIM_VERSION)
     );
 }
+
+#[test]
+fn scenario_loaded_and_advanced_through_the_program_gives_the_reference_hash() {
+    // Критерий вехи на собранной программе: тот же хеш, что печатает
+    // `tools run scenarios/two_units.txt`.
+    let mut server = Command::new(env!("CARGO_BIN_EXE_tools"))
+        .arg("mcp")
+        // Пути в запросах считаются от текущей папки сервера. Ставим её
+        // в корень репозитория: `cargo test` запускает тест из папки крейта.
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("программа tools запускается");
+
+    let load = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "load_scenario",
+            "arguments": { "path": "scenarios/two_units.txt" },
+        },
+    });
+    let advance = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "advance", "arguments": { "ticks": 10 } },
+    });
+    let input = format!("{load}\n{advance}\n");
+    {
+        let mut stdin = server.stdin.take().expect("stdin открыт");
+        stdin.write_all(input.as_bytes()).expect("запись в stdin");
+    }
+
+    let output = server.wait_with_output().expect("сервер завершился");
+    assert!(output.status.success(), "код выхода: {:?}", output.status);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+
+    let stdout = String::from_utf8(output.stdout).expect("ответы это UTF-8");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "вывод сервера: {stdout}");
+
+    let loaded: Value = serde_json::from_str(lines[0]).expect("первая строка это JSON");
+    assert_eq!(loaded["result"]["isError"], false, "ответ: {loaded}");
+
+    let advanced: Value = serde_json::from_str(lines[1]).expect("вторая строка это JSON");
+    assert_eq!(
+        advanced["result"]["content"][0]["text"],
+        "tick 10, units 2\nhash d1bcf6928656df95"
+    );
+}
