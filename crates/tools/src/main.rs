@@ -1,12 +1,13 @@
-//! Инструменты без окна: запуск сценариев и реплеев, позже MCP-сервер.
+//! Инструменты без окна: запуск сценариев и реплеев, MCP-сервер для агента.
 //!
-//! Команд четыре:
+//! Команд пять:
 //!
 //! ```text
 //! cargo run -p tools -- run scenarios/two_units.txt
 //! cargo run -p tools -- record scenarios/two_units.txt two_units.replay
 //! cargo run -p tools -- replay two_units.replay
 //! cargo run -p tools -- map maps/example.txt
+//! cargo run -p tools -- mcp
 //! ```
 //!
 //! `run` читает сценарий (формат описан в `scenario.rs`), прогоняет
@@ -14,6 +15,8 @@
 //! `record` делает то же и записывает реплей (`replay.rs`). `replay`
 //! прогоняет реплей заново и сверяет хеш с записанным. `map` читает файл
 //! карты (формат описан в `sim::map_text`) и печатает её символами.
+//! `mcp` запускает MCP-сервер (`mcp.rs`): программа не завершается,
+//! а отвечает на запросы из stdin, пока ввод не закроют.
 //!
 //! Сценарий и реплей называют свою карту строкой `map <файл>`. Этот путь,
 //! как и пути в аргументах, считается от текущей папки: команды
@@ -28,11 +31,13 @@
 // Только тесты, поэтому модуль собирается лишь при `cargo test`.
 #[cfg(test)]
 mod determinism;
+mod mcp;
 mod replay;
 mod run;
 mod scenario;
 
-// `Write` даёт файлу метод `write_all`.
+// `Write` даёт файлу метод `write_all`, а stdout методы `flush` и запись
+// через `writeln!`.
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -41,6 +46,12 @@ fn main() -> ExitCode {
     // Первый аргумент это имя самой программы, дальше то, что набрал
     // пользователь.
     let arguments: Vec<String> = std::env::args().collect();
+
+    // Сервер не проходит через `execute`: та возвращает один текст
+    // в конце работы, а серверу надо печатать ответы по ходу.
+    if arguments.len() == 2 && arguments[1] == "mcp" {
+        return mcp_command();
+    }
 
     match execute(&arguments) {
         Ok(output) => {
@@ -57,7 +68,8 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage: tools run <scenario file>\n       \
                      tools record <scenario file> <replay file>\n       \
                      tools replay <replay file>\n       \
-                     tools map <map file>";
+                     tools map <map file>\n       \
+                     tools mcp";
 
 /// Выполняет команду из аргументов. Возвращает текст для печати
 /// или сообщение об ошибке.
@@ -152,6 +164,51 @@ fn map_command(map_path: &str) -> Result<String, String> {
         map.size_y(),
         picture.trim_end()
     ))
+}
+
+/// `tools mcp`: MCP-сервер. Читает запросы из stdin по строке и отвечает
+/// в stdout, пока ввод не закроют. Вся логика в `mcp::handle_line`.
+///
+/// В stdout здесь идёт только протокол: любая другая печать туда
+/// сломала бы клиента. Сообщения для человека идут в поток ошибок.
+fn mcp_command() -> ExitCode {
+    // Состояние живёт всю работу сервера: в нём мир между вызовами.
+    let mut state = mcp::ServerState::new();
+    // `lock` забирает stdout на всё время работы, чтобы не захватывать
+    // его заново на каждой строке.
+    let mut output = std::io::stdout().lock();
+
+    // `lines` отдаёт ввод по строке и ждёт, пока клиент пришлёт
+    // следующую. Цикл кончается, когда клиент закрыл ввод: так он
+    // просит сервер завершиться.
+    for line in std::io::stdin().lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                eprintln!("error: cannot read stdin: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match mcp::handle_line(&mut state, &line) {
+            Some(response) => response,
+            // Уведомление: отвечать не на что.
+            None => continue,
+        };
+        // `flush` выталкивает ответ из буфера сразу: иначе он остался бы
+        // в памяти программы, а клиент ждал бы его вечно.
+        let written = writeln!(output, "{response}").and_then(|()| output.flush());
+        match written {
+            Ok(()) => {}
+            Err(error) => {
+                eprintln!("error: cannot write stdout: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Читает файл целиком.

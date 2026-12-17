@@ -1,0 +1,472 @@
+//! MCP-сервер: агент работает с симуляцией вызовами инструментов.
+//!
+//! MCP (Model Context Protocol) это способ дать агенту инструменты.
+//! Клиент (Claude Code) запускает `tools mcp` как дочернюю программу
+//! и пишет ей в stdin запросы JSON-RPC 2.0, по одному в строке. Сервер
+//! отвечает в stdout, тоже по одному сообщению в строке.
+//!
+//! Здесь вся логика сервера и никакого ввода-вывода: `handle_line`
+//! получает строку запроса и возвращает строку ответа. Читает stdin
+//! и печатает `main.rs`. Поэтому сервер проверяется обычными тестами.
+//!
+//! Состояние между вызовами лежит в `ServerState`: мир живёт в памяти,
+//! пока работает программа, и агент может продвинуть его на несколько
+//! тиков, посмотреть и продвинуть ещё. Загрузка сценария и шаги появятся
+//! в шаге 5.2, чтение мира в 5.3; пока инструмент один, `status`.
+//!
+//! Протокол написан вручную поверх `serde_json`, по ревизии MCP
+//! 2025-11-25 (с рукопожатием `initialize`). Нам нужны четыре метода,
+//! а готовый SDK принёс бы асинхронность и макросы. Запросы обслуживаются
+//! строго по одному, сам сервер запросов клиенту не шлёт.
+//!
+//! Два вида ошибок, как требует MCP. Плохой запрос (не JSON, неизвестный
+//! метод, неизвестный инструмент) это ошибка JSON-RPC. Неудача самого
+//! инструмента это обычный ответ с `isError: true`.
+
+use serde_json::{Value, json};
+use sim::world::World;
+
+/// Ревизия MCP, по которой написан сервер. Клиенту с другой ревизией
+/// сервер по правилам отвечает своей, а клиент решает, годится ли она.
+const PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Имя сервера в ответе на `initialize`.
+const SERVER_NAME: &str = "wargame-tools";
+
+// Коды ошибок из спецификации JSON-RPC 2.0.
+/// Строка не является JSON.
+const PARSE_ERROR: i64 = -32700;
+/// JSON правильный, но это не запрос JSON-RPC.
+const INVALID_REQUEST: i64 = -32600;
+/// Метод серверу незнаком.
+const METHOD_NOT_FOUND: i64 = -32601;
+/// Параметры метода не годятся; этим же кодом MCP велит отвечать
+/// на вызов неизвестного инструмента.
+const INVALID_PARAMS: i64 = -32602;
+
+/// Всё, что сервер помнит между вызовами.
+pub struct ServerState {
+    /// Мир, с которым работает агент. `None`, пока сценарий не загружен:
+    /// мира без карты не бывает, а карту называет сценарий.
+    pub world: Option<World>,
+}
+
+impl ServerState {
+    /// Состояние только что запущенного сервера: мира ещё нет.
+    pub fn new() -> ServerState {
+        ServerState { world: None }
+    }
+}
+
+/// Обрабатывает одну строку от клиента.
+///
+/// Возвращает строку ответа без перевода строки в конце или `None`,
+/// если отвечать не на что: уведомление (сообщение без `id`) ответа
+/// не получает никогда.
+///
+/// Состояние передаётся изменяемым: инструменты следующих шагов
+/// (загрузка, продвижение) будут менять мир.
+pub fn handle_line(state: &mut ServerState, line: &str) -> Option<String> {
+    let message: Value = match serde_json::from_str(line) {
+        Ok(message) => message,
+        Err(error) => {
+            // Раз строка не разобрана, `id` запроса неизвестен:
+            // по правилам JSON-RPC в ответе стоит `null`.
+            let response =
+                error_response(&Value::Null, PARSE_ERROR, &format!("Parse error: {error}"));
+            return Some(response.to_string());
+        }
+    };
+
+    // `to_string` у `Value` пишет JSON в одну строку: переводы строк
+    // внутри текстов он заменяет на `\n`, поэтому сообщение не разорвётся.
+    handle_message(state, &message).map(|response| response.to_string())
+}
+
+/// Обрабатывает разобранное сообщение. `None` означает «не отвечать».
+fn handle_message(state: &mut ServerState, message: &Value) -> Option<Value> {
+    // `get` у `Value` возвращает поле объекта; у числа, строки или
+    // списка полей нет, и он возвращает `None`.
+    let id = message.get("id");
+
+    // В ответе на негодный запрос `id` повторяется, только если он
+    // похож на настоящий (число или строка), иначе `null`.
+    let null = Value::Null;
+    let reply_id = match id {
+        Some(id) if id.is_number() || id.is_string() => id,
+        Some(_) | None => &null,
+    };
+
+    let version = message.get("jsonrpc").and_then(Value::as_str);
+    if version != Some("2.0") {
+        return Some(error_response(
+            reply_id,
+            INVALID_REQUEST,
+            "Invalid request: 'jsonrpc' must be \"2.0\"",
+        ));
+    }
+    let method = match message.get("method").and_then(Value::as_str) {
+        Some(method) => method,
+        None => {
+            return Some(error_response(
+                reply_id,
+                INVALID_REQUEST,
+                "Invalid request: 'method' is missing",
+            ));
+        }
+    };
+
+    // Сообщение без `id` это уведомление. Клиент шлёт
+    // `notifications/initialized` после рукопожатия; делать по нему
+    // нечего. Незнакомые уведомления тоже пропускаются молча: ответить
+    // на них нельзя даже ошибкой.
+    let id = id?;
+
+    let result = match method {
+        "initialize" => Ok(initialize_result()),
+        // Проверка связи: пустой ответ.
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(tools_list_result()),
+        "tools/call" => call_tool(state, message.get("params")),
+        _ => Err(RpcError {
+            code: METHOD_NOT_FOUND,
+            message: format!("Method not found: {method}"),
+        }),
+    };
+
+    match result {
+        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Err(error) => Some(error_response(id, error.code, &error.message)),
+    }
+}
+
+/// Ошибка уровня протокола: уходит клиенту в поле `error`.
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+/// Сообщение JSON-RPC с ошибкой.
+fn error_response(id: &Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message },
+    })
+}
+
+/// Ответ на `initialize`: кто мы и что умеем.
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        // Пустой объект `tools` значит «инструменты есть, а уведомлений
+        // об изменении их списка не будет».
+        "capabilities": { "tools": {} },
+        "serverInfo": {
+            "name": SERVER_NAME,
+            // Версия крейта `tools`, её подставляет cargo при сборке.
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+/// Ответ на `tools/list`: описания всех инструментов.
+fn tools_list_result() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "status",
+                "description": "One-line summary of the server: simulation \
+                                version and, if a world is loaded, its tick \
+                                and unit count.",
+                // Схема аргументов: объект без полей.
+                "inputSchema": { "type": "object", "additionalProperties": false },
+            },
+        ],
+    })
+}
+
+/// `tools/call`: находит инструмент по имени и выполняет его.
+fn call_tool(state: &mut ServerState, params: Option<&Value>) -> Result<Value, RpcError> {
+    let name = match params
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)
+    {
+        Some(name) => name,
+        None => {
+            return Err(RpcError {
+                code: INVALID_PARAMS,
+                message: "Invalid params: tool name is missing".to_string(),
+            });
+        }
+    };
+
+    match name {
+        "status" => Ok(tool_text_result(&status_text(state))),
+        _ => Err(RpcError {
+            code: INVALID_PARAMS,
+            message: format!("Unknown tool: {name}"),
+        }),
+    }
+}
+
+/// Успешный ответ инструмента: один кусок текста.
+fn tool_text_result(text: &str) -> Value {
+    json!({
+        "content": [ { "type": "text", "text": text } ],
+        "isError": false,
+    })
+}
+
+/// Текст инструмента `status`.
+fn status_text(state: &ServerState) -> String {
+    match &state.world {
+        Some(world) => format!(
+            "sim v{}, tick {}, units {}",
+            sim::SIM_VERSION,
+            world.tick.raw(),
+            world.units.len()
+        ),
+        None => format!("sim v{}, no world loaded", sim::SIM_VERSION),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::map::Map;
+    use sim::tick::Tick;
+    use sim::vec2::Vec2Fixed;
+
+    /// Отправляет запрос и разбирает ответ. Заодно проверяет то, что
+    /// обязано быть верным для любого ответа: одна строка, версия 2.0.
+    fn request(state: &mut ServerState, message: Value) -> Value {
+        let line = match handle_line(state, &message.to_string()) {
+            Some(line) => line,
+            None => panic!("на запрос {message} нет ответа"),
+        };
+        parse_response(&line)
+    }
+
+    fn parse_response(line: &str) -> Value {
+        assert!(!line.contains('\n'), "перевод строки в ответе: {line}");
+        let response: Value = serde_json::from_str(line).expect("ответ это JSON");
+        assert_eq!(response["jsonrpc"], "2.0");
+        response
+    }
+
+    /// Запрос `tools/call` для инструмента без аргументов.
+    fn call(id: i64, tool: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": {} },
+        })
+    }
+
+    /// Состояние с миром: два юнита, десять шагов.
+    fn state_with_world() -> ServerState {
+        let mut world = World::new(7, Map::new(8, 8));
+        world.units.spawn(Vec2Fixed::from_ints(1, 1));
+        world.units.spawn(Vec2Fixed::from_ints(3, 5));
+        for _ in 0..10 {
+            world.step();
+        }
+        ServerState { world: Some(world) }
+    }
+
+    #[test]
+    fn initialize_names_the_protocol_and_the_server() {
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test", "version": "1.0.0" },
+                },
+            }),
+        );
+        assert_eq!(response["id"], 1);
+        assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(response["result"]["capabilities"]["tools"], json!({}));
+        assert_eq!(response["result"]["serverInfo"]["name"], "wargame-tools");
+        assert!(response["result"]["serverInfo"]["version"].is_string());
+        assert!(response.get("error").is_none());
+    }
+
+    #[test]
+    fn initialize_answers_another_version_with_its_own() {
+        // Клиент просит ревизию, которой сервер не знает: по правилам
+        // сервер называет свою, а не возвращает ошибку.
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05", "capabilities": {} },
+            }),
+        );
+        assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
+    }
+
+    #[test]
+    fn notifications_get_no_response() {
+        let mut state = ServerState::new();
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(handle_line(&mut state, &initialized.to_string()), None);
+        // Незнакомое уведомление тоже остаётся без ответа.
+        let unknown = json!({ "jsonrpc": "2.0", "method": "notifications/no_such" });
+        assert_eq!(handle_line(&mut state, &unknown.to_string()), None);
+    }
+
+    #[test]
+    fn ping_gets_an_empty_result() {
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": "123", "method": "ping" }),
+        );
+        assert_eq!(response["id"], "123");
+        assert_eq!(response["result"], json!({}));
+    }
+
+    #[test]
+    fn tools_list_has_only_status() {
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        );
+        let tools = response["result"]["tools"]
+            .as_array()
+            .expect("список инструментов");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "status");
+        assert!(tools[0]["description"].is_string());
+        assert_eq!(tools[0]["inputSchema"]["type"], "object");
+    }
+
+    #[test]
+    fn status_without_a_world_says_so() {
+        let mut state = ServerState::new();
+        let response = request(&mut state, call(3, "status"));
+        assert_eq!(response["id"], 3);
+        assert_eq!(response["result"]["isError"], false);
+        let content = &response["result"]["content"];
+        assert_eq!(content.as_array().expect("список кусков").len(), 1);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(
+            content[0]["text"],
+            format!("sim v{}, no world loaded", sim::SIM_VERSION)
+        );
+    }
+
+    #[test]
+    fn status_reports_the_world_and_the_world_stays_between_calls() {
+        let mut state = state_with_world();
+        let expected = format!("sim v{}, tick 10, units 2", sim::SIM_VERSION);
+
+        let first = request(&mut state, call(1, "status"));
+        assert_eq!(first["result"]["content"][0]["text"], expected);
+        assert_eq!(first["result"]["isError"], false);
+
+        // Между вызовами идут другие запросы; мир никуда не девается.
+        request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        );
+        let second = request(&mut state, call(3, "status"));
+        assert_eq!(second["result"]["content"][0]["text"], expected);
+
+        let world = state.world.as_ref().expect("мир на месте");
+        assert_eq!(world.tick, Tick::from_raw(10));
+        assert_eq!(world.units.len(), 2);
+    }
+
+    #[test]
+    fn unknown_method_is_a_protocol_error() {
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "server/discover" }),
+        );
+        assert_eq!(response["id"], 4);
+        assert_eq!(response["error"]["code"], -32601);
+        assert_eq!(
+            response["error"]["message"],
+            "Method not found: server/discover"
+        );
+        assert!(response.get("result").is_none());
+    }
+
+    #[test]
+    fn unknown_tool_is_a_protocol_error() {
+        let mut state = ServerState::new();
+        let response = request(&mut state, call(5, "no_such_tool"));
+        assert_eq!(response["id"], 5);
+        assert_eq!(response["error"]["code"], -32602);
+        assert_eq!(response["error"]["message"], "Unknown tool: no_such_tool");
+    }
+
+    #[test]
+    fn tool_call_without_a_name_is_a_protocol_error() {
+        let mut state = ServerState::new();
+        let response = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call" }),
+        );
+        assert_eq!(response["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_a_parse_error() {
+        let mut state = ServerState::new();
+        let line = handle_line(&mut state, "{ this is not json").expect("ответ с ошибкой");
+        let response = parse_response(&line);
+        assert_eq!(response["error"]["code"], -32700);
+        assert_eq!(response["id"], Value::Null);
+    }
+
+    #[test]
+    fn json_that_is_not_a_request_is_an_invalid_request() {
+        let mut state = ServerState::new();
+
+        // Нет `method`.
+        let response = request(&mut state, json!({ "jsonrpc": "2.0", "id": 7 }));
+        assert_eq!(response["error"]["code"], -32600);
+        assert_eq!(response["id"], 7);
+
+        // Нет `jsonrpc`.
+        let response = request(&mut state, json!({ "id": 8, "method": "ping" }));
+        assert_eq!(response["error"]["code"], -32600);
+        assert_eq!(response["id"], 8);
+
+        // Вовсе не объект: `id` взять неоткуда.
+        let response = request(&mut state, json!([1, 2, 3]));
+        assert_eq!(response["error"]["code"], -32600);
+        assert_eq!(response["id"], Value::Null);
+    }
+
+    #[test]
+    fn id_comes_back_as_it_was_sent() {
+        let mut state = ServerState::new();
+        let with_number = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": 42, "method": "ping" }),
+        );
+        assert_eq!(with_number["id"], json!(42));
+        let with_text = request(
+            &mut state,
+            json!({ "jsonrpc": "2.0", "id": "forty-two", "method": "ping" }),
+        );
+        assert_eq!(with_text["id"], json!("forty-two"));
+    }
+}

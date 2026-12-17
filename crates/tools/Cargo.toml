@@ -10,3 +10,6 @@ workspace = true
 
 [dependencies]
 sim = { path = "../sim" }
+# Разбор и запись JSON для MCP-сервера (`mcp.rs`). Только в `tools`:
+# в `sim` этой зависимости нет.
+serde_json = "1"
