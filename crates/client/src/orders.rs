@@ -252,24 +252,40 @@ mod tests {
     }
 
     #[test]
-    fn ordered_units_arrive_exactly_at_the_clicked_point() {
+    fn ordered_units_arrive_next_to_the_clicked_point() {
         let ids = unit_ids();
-        let mut app = test_app(Some(CLICK), vec![ids[0], ids[4]]);
+        // Юниты 0 и 2: их дорога к точке клика не задевает остальных.
+        // Юнит 4 по пути столкнул бы с места юнит 1.
+        let mut app = test_app(Some(CLICK), vec![ids[0], ids[2]]);
         let before = units(&app);
         frame_with_button(&mut app, MouseButton::Right);
 
-        // Самый дальний из двух едет около 37 м; при скорости 1/4 за тик
+        // Самый дальний из двух едет около 34 м; при скорости 1/4 за тик
         // это меньше 150 шагов. С запасом.
         for _ in 0..200 {
             step(&mut app);
         }
         let after = units(&app);
-        for index in [0, 4] {
-            assert_eq!(after[index].position, click_target());
+        // Двое в одной точке стоять не могут: столкновения их
+        // расталкивают. Каждый приехал (путь пуст) и стоит рядом
+        // с точкой клика, не дальше двух своих радиусов.
+        let two = SimFixed::from_int(2);
+        for index in [0, 2] {
+            let from_target = (after[index].position - click_target()).length();
+            assert!(
+                from_target <= two,
+                "юнит {index} в {from_target:?} от точки"
+            );
             assert_eq!(after[index].destination(), None);
         }
+        // Друг на друга они не наложены (допуск на округление толчка).
+        let gap = (after[0].position - after[2].position).length();
+        assert!(
+            gap >= two - SimFixed::from_ratio(1, 100),
+            "расстояние {gap:?}"
+        );
         // Остальные не сдвинулись.
-        for index in [1, 2, 3] {
+        for index in [1, 3, 4] {
             assert_eq!(after[index], before[index]);
         }
     }

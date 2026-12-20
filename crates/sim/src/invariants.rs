@@ -153,6 +153,16 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "invariant violated: unit radius is not positive")]
+    fn unit_with_zero_radius_fails_the_check() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.radius = crate::fixed::Fixed::ZERO;
+        check_invariants(&world);
+    }
+
+    #[test]
     #[should_panic(expected = "invariant violated: command for a past tick is still queued")]
     fn check_passes_the_world_tick_to_the_queue() {
         let mut world = World::new(0, Map::new(8, 8));
@@ -175,12 +185,14 @@ mod tests {
     // в `step()` нет, и ждать от него паники нельзя.
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "invariant violated: unit id index differs from its slot index")]
+    #[should_panic(expected = "invariant violated: unit radius is not positive")]
     fn step_runs_the_check_in_debug_builds() {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let unit = world.units.get_mut(id).expect("юнит только что создан");
-        unit.id.index = 7;
+        // Портится радиус, а не идентификатор: с чужим номером ячейки
+        // шаг упал бы раньше, в столкновениях, и до проверки не дошёл бы.
+        unit.radius = crate::fixed::Fixed::ZERO;
         world.step();
     }
 

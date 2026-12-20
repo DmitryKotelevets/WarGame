@@ -213,7 +213,7 @@ mod tests {
 
     /// Хеш сценария `two_units.txt` после его десяти тиков, тот же, что
     /// печатает `tools run` (эталон из `sim`).
-    const TWO_UNITS_HASH: &str = "d1bcf6928656df95";
+    const TWO_UNITS_HASH: &str = "30764ccccf6f1f99";
 
     /// Сервер, который ищет файлы от корня репозитория.
     fn new_state() -> ServerState {
@@ -436,7 +436,7 @@ mod tests {
             state.replay_check,
             Some(ReplayCheck {
                 tick: Tick::from_raw(10),
-                hash: WorldHash::from_raw(0xd1bc_f692_8656_df95),
+                hash: WorldHash::from_raw(0x3076_4ccc_cf6f_1f99),
             })
         );
     }

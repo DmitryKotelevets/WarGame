@@ -15,8 +15,9 @@
 //!   а `remove_marked` в конце тика освобождает ячейки. Так все системы
 //!   одного тика видят один и тот же набор юнитов.
 
+use crate::fixed::Fixed;
 use crate::hash::StateHasher;
-use crate::unit::{Unit, UnitId};
+use crate::unit::{UNIT_RADIUS, Unit, UnitId};
 use crate::vec2::Vec2Fixed;
 
 /// Одна ячейка хранилища.
@@ -54,6 +55,7 @@ impl UnitStore {
     }
 
     /// Создаёт юнит в точке `position` и возвращает его идентификатор.
+    /// Радиус у нового юнита `UNIT_RADIUS`.
     pub fn spawn(&mut self, position: Vec2Fixed) -> UnitId {
         // Ищем свободную ячейку с наименьшим номером.
         let mut free_index = None;
@@ -86,9 +88,17 @@ impl UnitStore {
         self.slots[index].unit = Some(Unit {
             id,
             position,
+            radius: UNIT_RADIUS,
             path: Vec::new(),
         });
         id
+    }
+
+    /// Сколько в хранилище ячеек, занятых и свободных вместе. Номер
+    /// ячейки любого юнита (`UnitId::index`) меньше этого числа, поэтому
+    /// система может завести список «по значению на ячейку» такой длины.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
     }
 
     /// Юнит по идентификатору. `None`, если такого юнита нет: он уже
@@ -239,6 +249,16 @@ impl UnitStore {
                             "invariant violated: removal mark left after the step \
                              (slot {index}, unit id {:?})",
                             unit.id
+                        );
+                    }
+                    // Правило 5: радиус больше нуля. С нулевым радиусом
+                    // юнит ни с кем не сталкивается, с отрицательным
+                    // «притягивал» бы соседей.
+                    if unit.radius <= Fixed::ZERO {
+                        panic!(
+                            "invariant violated: unit radius is not positive \
+                             (slot {index}, unit id {:?}, radius {:?})",
+                            unit.id, unit.radius
                         );
                     }
                 }
