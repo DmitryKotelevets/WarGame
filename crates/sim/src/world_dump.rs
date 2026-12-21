@@ -80,6 +80,12 @@ pub fn world_dump(world: &World) -> String {
                     point_text(*target)
                 ));
             }
+            Command::SpawnUnit { kind, position } => text.push_str(&format!(
+                "  tick {}: spawn {} at {}\n",
+                scheduled.tick.raw(),
+                kind_text(*kind),
+                point_text(*position)
+            )),
         }
     }
 
@@ -184,6 +190,13 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
                         point_text(*target)
                     ));
                 }
+            }
+            Command::SpawnUnit {
+                kind: _,
+                position: _,
+            } => {
+                // Команда создания ничья: юнита, которому она
+                // принадлежала бы, ещё нет.
             }
         }
     }
@@ -629,6 +642,39 @@ mod tests {
             "{dump}"
         );
         let dump = unit_dump(&world, unit_of(&world, outsider));
+        assert!(dump.ends_with("commands 0\n"), "{dump}");
+    }
+
+    #[test]
+    fn spawn_command_is_a_line_in_the_world_and_in_no_unit() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let bystander = world.units.spawn(point(1, 1));
+        world.schedule_command(
+            Tick::from_raw(12),
+            Command::SpawnUnit {
+                kind: UnitKind::Vehicle,
+                position: point(10, 4),
+            },
+        );
+        world.schedule_command(
+            Tick::from_raw(12),
+            Command::SpawnUnit {
+                kind: UnitKind::Infantry,
+                position: point(3, 4),
+            },
+        );
+
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "commands 2\n\
+                 \x20 tick 12: spawn vehicle at (10.0000, 4.0000)\n\
+                 \x20 tick 12: spawn infantry at (3.0000, 4.0000)\n"
+            ),
+            "{dump}"
+        );
+
+        let dump = unit_dump(&world, unit_of(&world, bystander));
         assert!(dump.ends_with("commands 0\n"), "{dump}");
     }
 }

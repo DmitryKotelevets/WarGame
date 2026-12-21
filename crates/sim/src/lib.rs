@@ -30,6 +30,7 @@ pub mod path_smoothing;
 pub mod pathfinding;
 pub mod rng;
 pub mod spatial_grid;
+pub mod spawn;
 pub mod step;
 pub mod tick;
 pub mod turning;

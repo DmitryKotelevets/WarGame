@@ -2,7 +2,8 @@
 //!
 //! Команда это единственный способ изменить мир снаружи. Игрок, ИИ,
 //! реплей и, в будущем, сеть не трогают юниты напрямую: они ставят
-//! команду в очередь на номер тика. Поэтому прогон целиком описывается
+//! команду в очередь на номер тика. Командой юниты и создаются
+//! (`SpawnUnit`, правила в `spawn.rs`). Поэтому прогон целиком описывается
 //! сидом и списком команд с тиками, а это и есть реплей.
 //!
 //! Команда применяется в начале того `step()`, который считает её тик.
@@ -16,8 +17,9 @@
 use crate::formation::{assign_places, formation_points};
 use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
+use crate::spawn::spawn_unit;
 use crate::tick::Tick;
-use crate::unit::UnitId;
+use crate::unit::{UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -40,6 +42,13 @@ pub enum Command {
         units: Vec<UnitId>,
         target: Vec2Fixed,
     },
+    /// «Создать юнит» вида `kind` в точке `position`. Правила (плохая
+    /// точка, занятая точка) описаны в `spawn.rs`.
+    ///
+    /// Номера нового юнита в команде нет: его выдаёт хранилище в момент
+    /// применения. Он определён однозначно (первая свободная ячейка),
+    /// поэтому прогон с такой командой повторяется точно.
+    SpawnUnit { kind: UnitKind, position: Vec2Fixed },
 }
 
 /// Команда вместе с тиком, на котором её нужно применить.
@@ -172,6 +181,17 @@ impl CommandQueue {
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
                 }
+                Command::SpawnUnit { kind, position } => {
+                    hasher.write_u8(2);
+                    // Номера видов те же, что в `Unit::hash_into`.
+                    match kind {
+                        UnitKind::Infantry => hasher.write_u8(0),
+                        UnitKind::Vehicle => hasher.write_u8(1),
+                    }
+                    let Vec2Fixed { x, y } = *position;
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
+                }
             }
         }
     }
@@ -238,6 +258,7 @@ pub fn apply_commands(world: &mut World) {
                 }
             },
             Command::MoveGroup { units, target } => move_group(world, &units, target),
+            Command::SpawnUnit { kind, position } => spawn_unit(world, kind, position),
         }
     }
 }
