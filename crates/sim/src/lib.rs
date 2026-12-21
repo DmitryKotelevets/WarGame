@@ -19,6 +19,7 @@ pub mod command;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod formation;
+pub mod group_search;
 pub mod hash;
 pub mod invariants;
 pub mod map;

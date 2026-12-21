@@ -50,11 +50,11 @@ pub const DIAGONAL_COST: u32 = 14;
 /// Стоимость пути до клетки, до которой поиск ещё не дошёл. Больше
 /// любой настоящей стоимости: путь через все клетки самой большой карты
 /// стоит меньше 15 миллионов.
-const NOT_REACHED: u32 = u32::MAX;
+pub(crate) const NOT_REACHED: u32 = u32::MAX;
 
 /// Восемь направлений шага: сдвиг по x и по y. Сначала по сторонам,
 /// потом по диагоналям.
-const DIRECTIONS: [(i32, i32); 8] = [
+pub(crate) const DIRECTIONS: [(i32, i32); 8] = [
     (1, 0),
     (-1, 0),
     (0, 1),
@@ -72,14 +72,18 @@ const DIRECTIONS: [(i32, i32); 8] = [
 /// в каком они объявлены: сначала оценка, при равной оценке остаток пути,
 /// при равном остатке номер клетки. Порядок полей здесь это и есть
 /// правило выбора, менять его нельзя.
+///
+/// `pub(crate)`: видно во всём крейте `sim`, но не снаружи. Той же
+/// записью пользуется поиск на группу (`group_search.rs`); так же
+/// открыты ему правила шага ниже.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct QueueEntry {
+pub(crate) struct QueueEntry {
     /// Пройдено до клетки плюс оценка остатка пути.
-    estimate: u32,
+    pub(crate) estimate: u32,
     /// Оценка остатка пути от клетки до цели.
-    remaining: u32,
+    pub(crate) remaining: u32,
     /// Номер клетки: `y * size_x + x`.
-    cell_number: u32,
+    pub(crate) cell_number: u32,
 }
 
 /// Кратчайший путь от клетки `start` до клетки `goal`.
@@ -302,7 +306,7 @@ fn remaining_cost(from: CellCoord, goal: CellCoord) -> u32 {
 
 /// Срезает ли шаг по диагонали из `from` в `to` угол препятствия:
 /// непроходима хотя бы одна из двух клеток по сторонам от шага.
-fn cuts_a_corner(map: &Map, from: CellCoord, to: CellCoord) -> bool {
+pub(crate) fn cuts_a_corner(map: &Map, from: CellCoord, to: CellCoord) -> bool {
     // Обе клетки лежат внутри карты: их координаты взяты у `from` и `to`.
     let beside_x = CellCoord { x: to.x, y: from.y };
     let beside_y = CellCoord { x: from.x, y: to.y };
@@ -311,7 +315,7 @@ fn cuts_a_corner(map: &Map, from: CellCoord, to: CellCoord) -> bool {
 
 /// Соседняя клетка со сдвигом (`dx`, `dy`) или `None`, если она за краем
 /// карты.
-fn neighbour(map: &Map, cell: CellCoord, dx: i32, dy: i32) -> Option<CellCoord> {
+pub(crate) fn neighbour(map: &Map, cell: CellCoord, dx: i32, dy: i32) -> Option<CellCoord> {
     // `checked_add_signed` прибавляет число со знаком к числу без знака
     // и возвращает `None`, если результат ушёл бы ниже нуля.
     let x = cell.x.checked_add_signed(dx)?;
@@ -322,12 +326,12 @@ fn neighbour(map: &Map, cell: CellCoord, dx: i32, dy: i32) -> Option<CellCoord> 
 
 /// Номер клетки в списках поиска: ряд за рядом, как в самой карте.
 /// Помещается в `u32`: клеток не больше 1024 * 1024.
-fn cell_number(map: &Map, cell: CellCoord) -> u32 {
+pub(crate) fn cell_number(map: &Map, cell: CellCoord) -> u32 {
     cell.y * map.size_x() + cell.x
 }
 
 /// Клетка по её номеру. Обратная к `cell_number`.
-fn cell_from_number(map: &Map, number: u32) -> CellCoord {
+pub(crate) fn cell_from_number(map: &Map, number: u32) -> CellCoord {
     CellCoord {
         x: number % map.size_x(),
         y: number / map.size_x(),
