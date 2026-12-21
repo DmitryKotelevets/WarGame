@@ -17,7 +17,8 @@
 
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
-use crate::unit::{UNIT_RADIUS, Unit, UnitId};
+use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitKind};
+use crate::unit_stats::unit_stats;
 use crate::vec2::Vec2Fixed;
 
 /// Одна ячейка хранилища.
@@ -54,9 +55,17 @@ impl UnitStore {
         UnitStore { slots: Vec::new() }
     }
 
-    /// Создаёт юнит в точке `position` и возвращает его идентификатор.
-    /// Радиус у нового юнита `UNIT_RADIUS`.
+    /// Создаёт пехотинца в точке `position` и возвращает его
+    /// идентификатор. Короткая запись для `spawn_kind`: пехота это вид
+    /// по умолчанию, она ведёт себя как юнит до появления видов.
     pub fn spawn(&mut self, position: Vec2Fixed) -> UnitId {
+        self.spawn_kind(position, UnitKind::Infantry)
+    }
+
+    /// Создаёт юнит вида `kind` в точке `position` и возвращает его
+    /// идентификатор. Радиус у нового юнита `UNIT_RADIUS`, курс (1, 0),
+    /// скорость ноль.
+    pub fn spawn_kind(&mut self, position: Vec2Fixed, kind: UnitKind) -> UnitId {
         // Ищем свободную ячейку с наименьшим номером.
         let mut free_index = None;
         for (index, slot) in self.slots.iter().enumerate() {
@@ -87,7 +96,10 @@ impl UnitStore {
         };
         self.slots[index].unit = Some(Unit {
             id,
+            kind,
             position,
+            heading: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
+            speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
         });
@@ -259,6 +271,27 @@ impl UnitStore {
                             "invariant violated: unit radius is not positive \
                              (slot {index}, unit id {:?}, radius {:?})",
                             unit.id, unit.radius
+                        );
+                    }
+                    // Правило 6: курс это вектор длины 1. Поворот
+                    // нормализует его каждый тик; допуск 1/100 намного
+                    // шире ошибки округления. Курс другой длины менял бы
+                    // длину шага юнита.
+                    let heading_error = (unit.heading.length() - Fixed::ONE).abs();
+                    if heading_error > Fixed::from_ratio(1, 100) {
+                        panic!(
+                            "invariant violated: unit heading is not a unit vector \
+                             (slot {index}, unit id {:?}, heading {:?})",
+                            unit.id, unit.heading
+                        );
+                    }
+                    // Правило 7: скорость от нуля до наибольшей для вида.
+                    let max_speed = unit_stats(unit.kind).max_speed;
+                    if unit.speed < Fixed::ZERO || unit.speed > max_speed {
+                        panic!(
+                            "invariant violated: unit speed is out of range \
+                             (slot {index}, unit id {:?}, speed {:?}, max {max_speed:?})",
+                            unit.id, unit.speed
                         );
                     }
                 }

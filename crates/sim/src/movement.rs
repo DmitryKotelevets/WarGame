@@ -1,13 +1,20 @@
 //! Движение юнитов по пути.
 //!
 //! У юнита есть путь (`Unit::path`): точки, которые осталось пройти.
-//! Каждый тик юнит делает шаг к первой из них по прямой с постоянной
-//! скоростью; дойдя, убирает её из пути и идёт к следующей. Сам путь
+//! Каждый тик юнит делает шаг к первой из них; дойдя, убирает её
+//! из пути и идёт к следующей. Сам путь
 //! в обход препятствий считает очередь запросов пути (`path_queue.rs`).
 //! Соседа на пути юнит объезжает: куда отвернуть, решает `avoidance.rs`,
 //! здесь поворот только применяется. После движения пересекающихся
-//! юнитов расталкивает `collision.rs`. Скорости поворота и разгона пока
-//! нет: они появятся в шаге 6.5.
+//! юнитов расталкивает `collision.rs`.
+//!
+//! У юнита есть курс и текущая скорость. Каждый тик курс доворачивается
+//! к нужному направлению (`turning.rs`), скорость растёт на разгон вида
+//! (`unit_stats.rs`), и юнит делает шаг по курсу. Юнит, которому надо
+//! повернуть больше чем на 45°, сначала встаёт и разворачивается
+//! на месте: иначе точка внутри круга его разворота была бы недостижима,
+//! он кружил бы вокруг неё. Пехота поворачивает и разгоняется мгновенно,
+//! для неё всё это сводится к прежнему «шаг по прямой к точке».
 //!
 //! Два решения, которые важны для детерминизма и для реплеев:
 //! - Направление считается заново каждый тик от текущей позиции. Ошибка
@@ -21,6 +28,9 @@ use crate::avoidance::{slot_of, steered_directions};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
+use crate::turning::{is_on_course, turn_towards};
+use crate::unit::Unit;
+use crate::unit_stats::unit_stats;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -33,14 +43,19 @@ pub fn unit_speed_per_tick() -> Fixed {
     Fixed::from_ratio(1, 4)
 }
 
+/// Ближе этого расстояния до точки пути юнит считается приехавшим
+/// при любой скорости и любом курсе: 1/1024 единицы мира. Намного меньше
+/// шага любого юнита, намного больше точности `Fixed`.
+pub fn arrival_gap() -> Fixed {
+    Fixed::from_ratio(1, 1024)
+}
+
 /// Система: двигает по пути каждый юнит, у которого он есть.
 /// В `World::step()` идёт после команд и запросов пути.
 ///
 /// `grid` должна быть построена из нынешних позиций юнитов: в `step()`
 /// она строится строкой выше, между ними мир не меняется.
 pub fn move_units(world: &mut World, grid: &SpatialGrid) {
-    let speed = unit_speed_per_tick();
-
     // Проход 1: только чтение. Кому и куда отвернуть от соседа, решается
     // по позициям начала тика для всех юнитов разом. Если бы юнит решал
     // это прямо перед своим шагом, он видел бы часть соседей уже
@@ -51,60 +66,140 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
     // это разные поля, поэтому карту можно читать, пока юниты меняются.
     let map = &world.map;
     for unit in world.units.iter_mut() {
-        // Цель шага это первая точка пути. `first` даёт ссылку на неё
-        // или `None`, если список пуст.
-        let target = match unit.path.first() {
-            Some(target) => *target,
-            // Пути нет: юнит стоит.
-            None => continue,
-        };
+        let steered_direction = steered[slot_of(unit)];
+        move_unit(map, unit, steered_direction);
+    }
+}
 
-        let to_target = target - unit.position;
-        let distance = to_target.length();
-
-        // До точки не больше одного шага: встаём точно в неё и убираем
-        // её из пути. Со следующего тика юнит идёт к следующей точке,
-        // а если точек не осталось, стоит. Остаток шага на повороте
-        // не переносится на следующий отрезок: так проще, а теряется
-        // меньше одного шага на поворот.
-        // Сюда же попадает точка, равная текущей позиции (расстояние 0),
-        // поэтому ниже деления на ноль быть не может.
-        // Правило прибытия старше избегания: в шаге от точки юнит уже
-        // не отворачивает.
-        if distance <= speed {
-            unit.position = target;
-            // `remove(0)` убирает первый элемент и сдвигает остальные.
-            // Точек в пути единицы, сдвиг ничего не стоит.
-            unit.path.remove(0);
-            continue;
+/// Шаг одного юнита за тик: доворот курса, разгон, движение.
+/// `steered_direction` это решение избегания: куда отвернуть от соседа,
+/// или `None`, если объезжать некого.
+fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
+    // Цель шага это первая точка пути. `first` даёт ссылку на неё
+    // или `None`, если список пуст.
+    let target = match unit.path.first() {
+        Some(target) => *target,
+        None => {
+            // Пути нет: юнит стоит. Скорость сбрасывается и у того,
+            // чей путь отменил новый приказ посреди дороги.
+            unit.speed = Fixed::ZERO;
+            return;
         }
+    };
 
-        // Прямой шаг это вектор к цели, укороченный до длины `speed`:
-        // `to_target * speed / distance`. Сначала умножение, потом
-        // деление: так теряется меньше точности. Оба действия округляют
-        // к нулю, поэтому шаг не длиннее `speed` и перелететь цель нельзя.
-        let straight_step = Vec2Fixed::new(
+    let stats = unit_stats(unit.kind);
+    let to_target = target - unit.position;
+    let distance = to_target.length();
+
+    // Юнит уже стоит в точке пути или в волоске от неё: точка снимается
+    // сразу. У такого короткого вектора нет годного направления:
+    // `normalize` делит его на длину в несколько долей `Fixed`,
+    // и результат выходит грубым, заметно не единичной длины. Курс
+    // по нему считать нельзя.
+    if distance <= arrival_gap() {
+        arrive(unit, target);
+        return;
+    }
+
+    // Прямое направление к точке пути, длины 1.
+    let straight = match to_target.normalize() {
+        Some(straight) => straight,
+        None => panic!("move_units: a vector longer than the arrival gap has no direction"),
+    };
+
+    // 1. Куда юнит хочет ехать: в объезд соседа или прямо по пути.
+    let desired = match steered_direction {
+        Some(direction) => direction,
+        None => straight,
+    };
+
+    // 2. Курс доворачивается к желаемому направлению. У пехоты он
+    // становится равен ему сразу.
+    unit.heading = turn_towards(unit.heading, desired, stats.turning);
+
+    // 3. На курсе юнит разгоняется; вне курса (техника, которой надо
+    // повернуть больше чем на 45°) стоит и разворачивается на месте.
+    // Остановка мгновенная: торможения пока нет.
+    if !is_on_course(unit.heading, desired) {
+        unit.speed = Fixed::ZERO;
+        return;
+    }
+    unit.speed = unit.speed + stats.acceleration;
+    if unit.speed > stats.max_speed {
+        unit.speed = stats.max_speed;
+    }
+
+    // 4. До точки не больше одного шага: встаём точно в неё и убираем
+    // её из пути. Со следующего тика юнит идёт к следующей точке,
+    // а если точек не осталось, стоит. Остаток шага на повороте
+    // не переносится на следующий отрезок: так проще, а теряется
+    // меньше одного шага на поворот.
+    // Правило прибытия старше избегания: в шаге от точки юнит встаёт
+    // в неё, куда бы он ни отворачивал.
+    if distance <= unit.speed {
+        arrive(unit, target);
+        return;
+    }
+
+    // 5. Шаг по курсу.
+    let mut step = step_along(unit.heading, straight, to_target, distance, unit.speed);
+
+    // 6. Стена. Путь проложен в обход стен, а курс про стены не знает:
+    // он может смотреть в объезд соседа или ещё не довернуться. Если
+    // шаг по такому курсу ведёт в стену, юнит в этом тике доворачивает
+    // к прямому направлению; довернулся: едет прямо по пути, нет: стоит.
+    // Шаг ровно по пути не проверяется, как и раньше.
+    if unit.heading != straight && step_enters_wall(map, unit.position, unit.position + step) {
+        unit.heading = turn_towards(unit.heading, straight, stats.turning);
+        if unit.heading != straight {
+            unit.speed = Fixed::ZERO;
+            return;
+        }
+        step = step_along(unit.heading, straight, to_target, distance, unit.speed);
+    }
+
+    unit.position = unit.position + step;
+}
+
+/// Юнит встаёт ровно в точку пути `target` и снимает её с пути.
+/// Позиция после прибытия совпадает с точкой бит в бит.
+fn arrive(unit: &mut Unit, target: Vec2Fixed) {
+    unit.position = target;
+    // `remove(0)` убирает первый элемент и сдвигает остальные.
+    // Точек в пути единицы, сдвиг ничего не стоит.
+    unit.path.remove(0);
+    if unit.path.is_empty() {
+        // Это была конечная точка: юнит стоит.
+        unit.speed = Fixed::ZERO;
+    }
+}
+
+/// Шаг длины `speed` по курсу `heading`.
+///
+/// `straight` это направление к точке пути, `to_target` и `distance`
+/// вектор до неё и его длина.
+fn step_along(
+    heading: Vec2Fixed,
+    straight: Vec2Fixed,
+    to_target: Vec2Fixed,
+    distance: Fixed,
+    speed: Fixed,
+) -> Vec2Fixed {
+    if heading == straight {
+        // Курс смотрит ровно в точку пути. Шаг это вектор к ней,
+        // укороченный до длины `speed`: `to_target * speed / distance`.
+        // Сначала умножение, потом деление: так теряется меньше
+        // точности, чем в `heading * speed`. Оба действия округляют
+        // к нулю, поэтому шаг не длиннее `speed` и перелететь точку
+        // нельзя. Это формула шага со времён шага 2.8: пехота без помех
+        // едет по ней бит в бит как раньше.
+        Vec2Fixed::new(
             to_target.x * speed / distance,
             to_target.y * speed / distance,
-        );
-
-        let step = match steered[slot_of(unit)] {
-            // Объезжать некого: юнит едет как до появления избегания,
-            // бит в бит.
-            None => straight_step,
-            Some(direction) => {
-                let steered_step = direction.scale(speed);
-                // Путь проложен в обход стен, а поворот про стены
-                // не знает. Если он уводит в стену, юнит в этом тике
-                // едет прямо по пути.
-                if step_enters_wall(map, unit.position, unit.position + steered_step) {
-                    straight_step
-                } else {
-                    steered_step
-                }
-            }
-        };
-        unit.position = unit.position + step;
+        )
+    } else {
+        // Курс смотрит мимо точки: в объезд или в довороте.
+        heading.scale(speed)
     }
 }
 
@@ -633,5 +728,272 @@ mod tests {
             prop_assert_eq!(unit(&world, id).position, target);
             prop_assert_eq!(unit(&world, id).destination(), None);
         }
+    }
+
+    // Ниже тесты техники: она разгоняется и поворачивает постепенно.
+    // Пехоту проверяют тесты выше: для неё ничего не изменилось.
+
+    use crate::unit::UnitKind;
+    use crate::unit_stats::unit_stats;
+
+    /// Мир на ровной карте с одной единицей техники в точке (20, 20).
+    /// Курс нового юнита (1, 0): он смотрит на восток.
+    fn world_with_vehicle() -> (World, UnitId) {
+        let mut world = World::new(0, Map::new(64, 64));
+        let id = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(20, 20), UnitKind::Vehicle);
+        (world, id)
+    }
+
+    /// Шагает, пока юнит не приедет; отдаёт число шагов.
+    fn steps_until_arrival(world: &mut World, id: UnitId, limit: u32) -> u32 {
+        // Первый шаг делается всегда: приказ, отданный перед вызовом,
+        // применит только он, а до него путь у юнита ещё пуст.
+        let mut steps = 0;
+        loop {
+            world.step();
+            steps += 1;
+            assert!(steps <= limit, "юнит не доехал за {limit} шагов");
+            if unit(world, id).path.is_empty() && world.path_queue.is_empty() {
+                return steps;
+            }
+        }
+    }
+
+    #[test]
+    fn new_unit_is_infantry_facing_east_and_standing() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
+        let created = unit(&world, id);
+        assert_eq!(created.kind, UnitKind::Infantry);
+        assert_eq!(created.heading, Vec2Fixed::from_ints(1, 0));
+        assert_eq!(created.speed, Fixed::ZERO);
+
+        let vehicle = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(5, 4), UnitKind::Vehicle);
+        assert_eq!(unit(&world, vehicle).kind, UnitKind::Vehicle);
+    }
+
+    #[test]
+    fn infantry_moves_at_full_speed_faces_its_way_and_stops_with_zero_speed() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        order_move(&mut world, id, Vec2Fixed::from_ints(0, 10));
+
+        world.step();
+        let moving = unit(&world, id);
+        assert_eq!(moving.speed, unit_speed_per_tick());
+        // Курс сразу смотрит на цель, хотя юнит был создан лицом на восток.
+        assert_eq!(moving.heading, Vec2Fixed::from_ints(0, 1));
+
+        steps_until_arrival(&mut world, id, 100);
+        let arrived = unit(&world, id);
+        assert_eq!(arrived.speed, Fixed::ZERO);
+        assert_eq!(arrived.heading, Vec2Fixed::from_ints(0, 1));
+    }
+
+    #[test]
+    fn vehicle_accelerates_along_its_heading_up_to_full_speed() {
+        let (mut world, id) = world_with_vehicle();
+        let target = Vec2Fixed::from_ints(50, 20);
+        order_move(&mut world, id, target);
+        let stats = unit_stats(UnitKind::Vehicle);
+
+        // Каждый тик скорость растёт на разгон, шаг равен скорости.
+        let mut expected_speed = Fixed::ZERO;
+        let mut expected_x = Fixed::from_int(20);
+        for _ in 0..40 {
+            world.step();
+            expected_speed = expected_speed + stats.acceleration;
+            if expected_speed > stats.max_speed {
+                expected_speed = stats.max_speed;
+            }
+            expected_x = expected_x + expected_speed;
+
+            let moving = unit(&world, id);
+            assert_eq!(moving.speed, expected_speed);
+            assert_eq!(moving.heading, Vec2Fixed::from_ints(1, 0));
+            // Шаг округляется к нулю, поэтому позиция может отстать
+            // от суммы скоростей на считаные доли `Fixed`.
+            assert_eq!(moving.position.y, Fixed::from_int(20));
+            let lag = expected_x - moving.position.x;
+            assert!(lag >= Fixed::ZERO && lag < Fixed::from_ratio(1, 1_000_000));
+        }
+        // За 40 тиков разгон окончен.
+        assert_eq!(expected_speed, stats.max_speed);
+
+        steps_until_arrival(&mut world, id, 200);
+        let arrived = unit(&world, id);
+        assert_eq!(arrived.position, target);
+        assert_eq!(arrived.speed, Fixed::ZERO);
+    }
+
+    #[test]
+    fn vehicle_turns_on_the_spot_before_driving_to_a_target_on_its_side() {
+        let (mut world, id) = world_with_vehicle();
+        let start = Vec2Fixed::from_ints(20, 20);
+        // Цель ровно слева (на севере): 90° от курса.
+        let target = Vec2Fixed::from_ints(20, 40);
+        order_move(&mut world, id, target);
+
+        // До конуса езды (45°) 15 шагов по 3°. Первые 14 тиков юнит
+        // точно стоит и только поворачивается.
+        for _ in 0..14 {
+            world.step();
+            let turning = unit(&world, id);
+            assert_eq!(turning.position, start);
+            assert_eq!(turning.speed, Fixed::ZERO);
+        }
+        assert!(unit(&world, id).heading.y > Fixed::ZERO);
+
+        // К тику 17 он уже тронулся.
+        for _ in 14..17 {
+            world.step();
+        }
+        assert_ne!(unit(&world, id).position, start);
+
+        steps_until_arrival(&mut world, id, 300);
+        let arrived = unit(&world, id);
+        assert_eq!(arrived.position, target);
+        // Курс почти на север, но не ровно: доворачивая от 45° до 90°,
+        // юнит уже ехал и сместился вбок, к точке он подошёл под углом.
+        assert!(arrived.heading.y > Fixed::from_ratio(99, 100));
+    }
+
+    #[test]
+    fn vehicle_turns_around_to_reach_a_target_behind_it() {
+        let (mut world, id) = world_with_vehicle();
+        let target = Vec2Fixed::from_ints(5, 20);
+        order_move(&mut world, id, target);
+
+        steps_until_arrival(&mut world, id, 300);
+
+        let arrived = unit(&world, id);
+        assert_eq!(arrived.position, target);
+        // Почти на запад (см. тест выше про боковое смещение).
+        assert!(arrived.heading.x < -Fixed::from_ratio(99, 100));
+    }
+
+    #[test]
+    fn vehicle_stops_at_a_sharp_corner_of_its_path_and_turns() {
+        let (mut world, id) = world_with_vehicle();
+        // Путь записан напрямую: на восток и под прямым углом на север.
+        let corner = Vec2Fixed::from_ints(40, 20);
+        let end = Vec2Fixed::from_ints(40, 40);
+        world.units.get_mut(id).expect("юнит создан").path = vec![corner, end];
+
+        // До угла юнит доезжает на полной скорости.
+        while unit(&world, id).path.len() == 2 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).position, corner);
+
+        // Следующий тик: до нового направления 90°, юнит встал.
+        world.step();
+        let turning = unit(&world, id);
+        assert_eq!(turning.position, corner);
+        assert_eq!(turning.speed, Fixed::ZERO);
+
+        steps_until_arrival(&mut world, id, 300);
+        assert_eq!(unit(&world, id).position, end);
+    }
+
+    #[test]
+    fn vehicle_with_a_cancelled_path_loses_its_speed() {
+        let (mut world, id) = world_with_vehicle();
+        order_move(&mut world, id, Vec2Fixed::from_ints(50, 20));
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(
+            unit(&world, id).speed,
+            unit_stats(UnitKind::Vehicle).max_speed
+        );
+
+        // Путь пропал посреди дороги (так делает новый приказ, пока его
+        // путь не найден): юнит стоит, скорость сброшена.
+        world.units.get_mut(id).expect("юнит создан").path.clear();
+        world.step();
+        assert_eq!(unit(&world, id).speed, Fixed::ZERO);
+    }
+
+    #[test]
+    fn turning_vehicle_does_not_drive_into_a_wall() {
+        // Стена это нижний ряд клеток (y от 0 до 2). Техника стоит над
+        // ней и смотрит на юго-восток, в стену; цель на востоке. Угол
+        // до цели 30°: юнит на курсе и поехал бы по курсу в стену.
+        let mut map = Map::new(32, 8);
+        for x in 0..32 {
+            map.set_passable(CellCoord { x, y: 0 }, false);
+        }
+        let mut world = World::new(0, map);
+        let height = Fixed::from_ratio(17, 8);
+        let id = world.units.spawn_kind(
+            Vec2Fixed::new(Fixed::from_int(10), height),
+            UnitKind::Vehicle,
+        );
+        {
+            let vehicle = world.units.get_mut(id).expect("юнит создан");
+            vehicle.heading = Vec2Fixed::from_ints(26, -15)
+                .normalize()
+                .expect("вектор не нулевой");
+            vehicle.path = vec![Vec2Fixed::new(Fixed::from_int(40), height)];
+        }
+
+        for _ in 0..300 {
+            world.step();
+            let cell = world
+                .map
+                .cell_at(unit(&world, id).position)
+                .expect("юнит на карте");
+            assert!(world.map.is_passable(cell), "техника въехала в стену");
+        }
+        assert!(unit(&world, id).path.is_empty());
+    }
+
+    #[test]
+    fn worlds_that_differ_only_in_kind_heading_or_speed_have_different_hashes() {
+        let build = || {
+            let mut world = World::new(0, Map::new(8, 8));
+            let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
+            (world, id)
+        };
+        let (base, _) = build();
+
+        let (mut other_kind, id) = build();
+        other_kind.units.get_mut(id).expect("юнит создан").kind = UnitKind::Vehicle;
+        assert_ne!(other_kind.hash(), base.hash());
+
+        let (mut other_heading, id) = build();
+        other_heading
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .heading = Vec2Fixed::from_ints(0, 1);
+        assert_ne!(other_heading.hash(), base.hash());
+
+        let (mut other_speed, id) = build();
+        other_speed.units.get_mut(id).expect("юнит создан").speed = Fixed::from_ratio(1, 8);
+        assert_ne!(other_speed.hash(), base.hash());
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit heading is not a unit vector")]
+    fn zero_heading_fails_the_check() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
+        world.units.get_mut(id).expect("юнит создан").heading = Vec2Fixed::ZERO;
+        world.units.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit speed is out of range")]
+    fn speed_above_the_maximum_fails_the_check() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
+        world.units.get_mut(id).expect("юнит создан").speed = Fixed::ONE;
+        world.units.check_invariants();
     }
 }

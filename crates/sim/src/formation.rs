@@ -585,4 +585,33 @@ mod tests {
         }
         assert_eq!(hashes[0], hashes[1]);
     }
+
+    #[test]
+    fn twenty_vehicles_arrive_and_stand_without_overlaps() {
+        let mut world = World::new(0, Map::new(128, 128));
+        let mut ids = Vec::new();
+        for row in 0..4 {
+            for column in 0..5 {
+                let position = point(20 + column * 3, 20 + row * 3);
+                ids.push(
+                    world
+                        .units
+                        .spawn_kind(position, crate::unit::UnitKind::Vehicle),
+                );
+            }
+        }
+        world.schedule_command(
+            world.tick,
+            Command::MoveGroup {
+                units: ids,
+                target: point(80, 60),
+            },
+        );
+
+        for _ in 0..900 {
+            world.step();
+        }
+
+        assert_all_arrived_without_overlaps(&world);
+    }
 }

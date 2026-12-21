@@ -575,4 +575,32 @@ mod tests {
             assert!(world.map.is_passable(cell), "юнит въехал в стену");
         }
     }
+
+    #[test]
+    fn two_opposite_streams_of_vehicles_pass_through_each_other() {
+        // Техника доворачивает к объезду постепенно, поэтому объезжает
+        // хуже пехоты; проверяется, что потоки всё же расходятся.
+        let mut world = World::new(0, Map::new(64, 64));
+        let mut ids = Vec::new();
+        for row in 0..5 {
+            let y = 40 + row * 3;
+            let west = point(20, y);
+            let east = point(60, y);
+            let west_id = world.units.spawn_kind(west, crate::unit::UnitKind::Vehicle);
+            let east_id = world.units.spawn_kind(east, crate::unit::UnitKind::Vehicle);
+            order_move(&mut world, west_id, east);
+            order_move(&mut world, east_id, west);
+            ids.push((west_id, east));
+            ids.push((east_id, west));
+        }
+
+        for _ in 0..900 {
+            world.step();
+        }
+
+        for (id, target) in ids {
+            assert!(has_arrived(&world, id), "юнит {id:?} не доехал");
+            assert_eq!(position(&world, id), target);
+        }
+    }
 }
