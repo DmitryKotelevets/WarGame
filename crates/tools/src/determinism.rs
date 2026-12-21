@@ -24,7 +24,7 @@ use sim::map::Map;
 // Все числа пересчитаны в шаге 6.5: в хеш юнита вошли вид, курс
 // и скорость. Сами прогоны не изменились: без новых полей в хеше
 // сценарии давали прежние числа.
-const REFERENCE_HASHES: [(&str, u64); 6] = [
+const REFERENCE_HASHES: [(&str, u64); 7] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0xd2b1_a680_0a33_5a05),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -51,6 +51,10 @@ const REFERENCE_HASHES: [(&str, u64); 6] = [
     // Критерий вехи 6. Посчитан самой программой (macOS, ARM)
     // в шаге 6.4.1. Независимой сверки нет.
     ("hundred.txt", 0x2fd6_e7ee_0dc6_ce30),
+    // Техника и пехота: 12 единиц техники едут группой, пересекают путь
+    // пехоты и возвращаются с разворотом на месте. Посчитан самой
+    // программой (macOS, ARM) в шаге 6.5.1. Независимой сверки нет.
+    ("vehicles.txt", 0xf7ed_cf73_7fbf_424d),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -159,8 +163,8 @@ fn example_map_scenario_runs_on_a_map_with_walls_and_hills() {
     assert_eq!(scenario.map_path, "maps/example.txt");
     assert_ne!(map, Map::new(map.size_x(), map.size_y()));
     // Все юниты стоят внутри карты.
-    for position in &scenario.units {
-        assert!(map.cell_at(*position).is_some());
+    for unit in &scenario.units {
+        assert!(map.cell_at(unit.position).is_some());
     }
 }
 
@@ -180,6 +184,49 @@ fn hundred_scenario_is_one_group_order_and_everyone_arrives() {
     assert_eq!(world.units.len(), 100);
     for unit in world.units.iter() {
         assert!(unit.path.is_empty(), "{:?} ещё едет", unit.id);
+    }
+    assert!(world.path_queue.is_empty());
+}
+
+#[test]
+fn vehicles_scenario_has_both_kinds_and_everyone_arrives() {
+    let (scenario, map) = load("vehicles.txt");
+    assert_eq!(scenario.units.len(), 20);
+
+    // Прогон руками, а не `run_scenario`: нужен сам мир, а не сводка.
+    let mut world = crate::run::build_world(&scenario, map);
+
+    let mut vehicle_count = 0;
+    let mut infantry_count = 0;
+    for unit in world.units.iter() {
+        match unit.kind {
+            sim::unit::UnitKind::Vehicle => vehicle_count += 1,
+            sim::unit::UnitKind::Infantry => infantry_count += 1,
+        }
+    }
+    assert_eq!(vehicle_count, 12);
+    assert_eq!(infantry_count, 8);
+
+    // Перед приказом назад техника уже уехала от старта: разворот
+    // в сценарии настоящий, а не приказ стоящим на месте.
+    for _ in 0..450 {
+        world.step();
+    }
+    for unit in world.units.iter() {
+        assert!(
+            unit.position.x > sim::fixed::Fixed::from_int(60),
+            "{:?} не доехал до середины пути",
+            unit.id
+        );
+    }
+
+    for _ in 450..scenario.ticks {
+        world.step();
+    }
+    // Все доехали и стоят: путь пуст, скорость ноль, запросов пути нет.
+    for unit in world.units.iter() {
+        assert!(unit.path.is_empty(), "{:?} ещё едет", unit.id);
+        assert_eq!(unit.speed, sim::fixed::Fixed::ZERO);
     }
     assert!(world.path_queue.is_empty());
 }

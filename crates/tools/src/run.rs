@@ -47,8 +47,8 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
     // это индекс в этом списке.
     let mut unit_ids = Vec::new();
-    for position in &scenario.units {
-        unit_ids.push(world.units.spawn(*position));
+    for unit in &scenario.units {
+        unit_ids.push(world.units.spawn_kind(unit.position, unit.kind));
     }
 
     // Все приказы ставятся в очередь заранее, до первого шага. Что номер
@@ -107,8 +107,9 @@ pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::{ScenarioOrder, parse_scenario};
+    use crate::scenario::{ScenarioOrder, ScenarioUnit, parse_scenario};
     use sim::map::CellCoord;
+    use sim::unit::UnitKind;
     use sim::vec2::Vec2Fixed;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`: на ней посчитан
@@ -123,7 +124,16 @@ mod tests {
             seed: 2026,
             ticks: 10,
             map_path: "maps/flat_64.txt".to_string(),
-            units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
+            units: vec![
+                ScenarioUnit {
+                    position: Vec2Fixed::from_ints(3, 4),
+                    kind: UnitKind::Infantry,
+                },
+                ScenarioUnit {
+                    position: Vec2Fixed::from_ints(-5, 6),
+                    kind: UnitKind::Infantry,
+                },
+            ],
             orders: vec![
                 ScenarioOrder {
                     tick: Tick::from_raw(2),
@@ -155,6 +165,64 @@ mod tests {
         );
         // Оба приказа ждут своего тика.
         assert_eq!(world.commands.len(), 2);
+    }
+
+    /// Один юнит вида из слова `kind_word` (пустое слово: вид не назван)
+    /// едет вбок от своего курса, чтобы поворот техники сказался.
+    fn one_unit_scenario(kind_word: &str) -> Scenario {
+        parse_scenario(&format!(
+            "seed 7\nticks 60\nmap maps/flat_64.txt\nunit 10 10 {kind_word}\nat 0 move 0 10 30\n"
+        ))
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn built_world_gives_each_unit_the_kind_of_its_line() {
+        let scenario = parse_scenario(
+            "seed 7\nticks 1\nmap maps/flat_64.txt\nunit 10 10 vehicle\nunit 20 10\nunit 30 10 infantry\n",
+        )
+        .expect("сценарий правильный");
+        let world = build_world(&scenario, flat_map());
+
+        let kinds: Vec<UnitKind> = world.units.iter().map(|unit| unit.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![UnitKind::Vehicle, UnitKind::Infantry, UnitKind::Infantry]
+        );
+        // Новый юнит любого вида смотрит на восток и стоит.
+        for unit in world.units.iter() {
+            assert_eq!(unit.heading, Vec2Fixed::from_ints(1, 0));
+            assert_eq!(unit.speed, sim::fixed::Fixed::ZERO);
+        }
+    }
+
+    #[test]
+    fn vehicle_scenario_gives_the_hash_of_a_world_built_by_hand() {
+        let mut world = World::new(7, flat_map());
+        let vehicle = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(10, 10), UnitKind::Vehicle);
+        world.schedule_command(
+            Tick::ZERO,
+            Command::MoveTo {
+                unit: vehicle,
+                target: Vec2Fixed::from_ints(10, 30),
+            },
+        );
+        for _ in 0..60 {
+            world.step();
+        }
+
+        let vehicle_hash = run_scenario(&one_unit_scenario("vehicle"), &flat_map()).hash;
+        assert_eq!(vehicle_hash, world.hash());
+        // Проверка не пустая: тот же сценарий с пехотой даёт другой мир,
+        // назван вид словом или нет.
+        let infantry_hash = run_scenario(&one_unit_scenario("infantry"), &flat_map()).hash;
+        assert_ne!(vehicle_hash, infantry_hash);
+        assert_eq!(
+            run_scenario(&one_unit_scenario(""), &flat_map()).hash,
+            infantry_hash
+        );
     }
 
     #[test]

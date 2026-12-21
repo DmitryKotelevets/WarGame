@@ -1,0 +1,41 @@
+# Техника и пехота вместе (шаг 6.5.1). 12 единиц техники (блок 4 на 3)
+# и 8 пехотинцев (блок 4 на 2). Техника едет на северо-восток и по дороге
+# пересекает путь пехоты, идущей на восток. На тике 450 техника получает
+# приказ назад: разворот на месте почти на 180 градусов.
+# К концу прогона все стоят.
+# Ожидаемый хеш записан в crates/tools/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/vehicles.txt
+
+seed 651
+ticks 1300
+map maps/flat_64.txt
+
+# Техника.
+unit 20 20 vehicle    # 0
+unit 24 20 vehicle    # 1
+unit 28 20 vehicle    # 2
+unit 32 20 vehicle    # 3
+unit 20 24 vehicle    # 4
+unit 24 24 vehicle    # 5
+unit 28 24 vehicle    # 6
+unit 32 24 vehicle    # 7
+unit 20 28 vehicle    # 8
+unit 24 28 vehicle    # 9
+unit 28 28 vehicle    # 10
+unit 32 28 vehicle    # 11
+
+# Пехота: вид не назван, значит, пехотинец.
+unit 20 40            # 12
+unit 23 40            # 13
+unit 26 40            # 14
+unit 29 40            # 15
+unit 20 43            # 16
+unit 23 43            # 17
+unit 26 43            # 18
+unit 29 43            # 19
+
+at 0 group 90 80 0-11
+at 0 group 90 40 12-19
+# Техника возвращается.
+at 450 group 30 30 0-11

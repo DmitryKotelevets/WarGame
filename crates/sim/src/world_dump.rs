@@ -18,7 +18,7 @@
 //! значение `raw`.
 
 use crate::command::Command;
-use crate::unit::{Unit, UnitId};
+use crate::unit::{Unit, UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -45,8 +45,9 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("units {}\n", world.units.len()));
     for unit in world.units.iter() {
         text.push_str(&format!(
-            "  {}: at {}, {}, {}\n",
+            "  {}: {} at {}, {}, {}\n",
             unit_name(unit.id),
+            kind_text(unit.kind),
             point_text(unit.position),
             place_text(world, unit.position),
             activity_text(world, unit)
@@ -96,7 +97,7 @@ pub fn world_dump(world: &World) -> String {
     text
 }
 
-/// Один юнит подробно: точная позиция, клетка, весь путь, его запрос
+/// Один юнит подробно: вид, точная позиция, курс, скорость, клетка, весь путь, его запрос
 /// пути и его команды в очереди. Каждая строка кончается `\n`.
 ///
 /// Юнит передаётся ссылкой, а не идентификатором: кто вызывает, тот
@@ -105,11 +106,25 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     let mut text = String::new();
 
     text.push_str(&format!("{}\n", unit_name(unit.id)));
+    text.push_str(&format!("kind {}\n", kind_text(unit.kind)));
     text.push_str(&format!(
         "position {}, raw ({}, {})\n",
         point_text(unit.position),
         unit.position.x.raw(),
         unit.position.y.raw()
+    ));
+    // Курс и скорость с точными `raw`: по ним видно, довернула ли
+    // техника и разогналась ли, а округлённая запись этого не покажет.
+    text.push_str(&format!(
+        "heading {}, raw ({}, {})\n",
+        point_text(unit.heading),
+        unit.heading.x.raw(),
+        unit.heading.y.raw()
+    ));
+    text.push_str(&format!(
+        "speed {:?}, raw {}\n",
+        unit.speed,
+        unit.speed.raw()
     ));
 
     match world.map.cell_at(unit.position) {
@@ -183,6 +198,15 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
 /// Имя юнита в тексте: номер ячейки и поколение.
 fn unit_name(id: UnitId) -> String {
     format!("unit {} gen {}", id.index, id.generation)
+}
+
+/// Слово вида юнита. Те же слова читает и пишет сценарий (`tools`),
+/// поэтому функция открыта: второго списка слов нет.
+pub fn kind_text(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Infantry => "infantry",
+        UnitKind::Vehicle => "vehicle",
+    }
 }
 
 /// Точка в скобках, координаты как их печатает `Fixed`.
@@ -319,9 +343,9 @@ mod tests {
         let expected = header(&world)
             + "map 8 x 8 cells\n\
                units 2\n\
-               \x20 unit 0 gen 0: at (2.0000, 1.0000), cell (1, 0), \
+               \x20 unit 0 gen 0: infantry at (2.0000, 1.0000), cell (1, 0), \
                moving to (11.0000, 1.0000), 1 path point\n\
-               \x20 unit 1 gen 0: at (-5.0000, 6.0000), outside the map, standing\n\
+               \x20 unit 1 gen 0: infantry at (-5.0000, 6.0000), outside the map, standing\n\
                commands 1\n\
                \x20 tick 100: move unit 1 gen 0 to (3.0000, 3.0000)\n\
                path requests 0\n";
@@ -355,8 +379,8 @@ mod tests {
         assert!(
             dump.contains(
                 "units 2\n\
-                 \x20 unit 0 gen 0: at (1.0000, 1.0000), cell (0, 0), waiting for a path\n\
-                 \x20 unit 1 gen 0: at (1.0000, 5.0000), cell (0, 2), waiting for a path\n\
+                 \x20 unit 0 gen 0: infantry at (1.0000, 1.0000), cell (0, 0), waiting for a path\n\
+                 \x20 unit 1 gen 0: infantry at (1.0000, 5.0000), cell (0, 2), waiting for a path\n\
                  commands 0\n\
                  path requests 2\n\
                  \x20 unit 0 gen 0 to (11.0000, 1.0000)\n\
@@ -388,7 +412,9 @@ mod tests {
         ));
         let dump = world_dump(&world);
         assert!(
-            dump.contains("  unit 0 gen 0: at (-0.2500, 2.5000), outside the map, standing\n"),
+            dump.contains(
+                "  unit 0 gen 0: infantry at (-0.2500, 2.5000), outside the map, standing\n"
+            ),
             "{dump}"
         );
     }
@@ -402,7 +428,7 @@ mod tests {
         world.units.spawn(point(3, 3));
         let dump = world_dump(&world);
         assert!(
-            dump.contains("  unit 0 gen 1: at (3.0000, 3.0000)"),
+            dump.contains("  unit 0 gen 1: infantry at (3.0000, 3.0000)"),
             "{dump}"
         );
     }
@@ -429,12 +455,61 @@ mod tests {
         assert_eq!(
             unit_dump(&world, unit_of(&world, id)),
             "unit 0 gen 0\n\
+             kind infantry\n\
              position (3.0000, 5.0000), raw (12884901888, 21474836480)\n\
+             heading (1.0000, 0.0000), raw (4294967296, 0)\n\
+             speed 0.0000, raw 0\n\
              cell (1, 2), passable\n\
              path 0 points\n\
              path request none\n\
              commands 0\n"
         );
+    }
+
+    #[test]
+    fn world_names_the_kind_of_every_unit() {
+        let mut world = World::new(1, Map::new(8, 8));
+        world.units.spawn_kind(point(3, 3), UnitKind::Vehicle);
+        world.units.spawn_kind(point(7, 3), UnitKind::Infantry);
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "units 2\n\
+                 \x20 unit 0 gen 0: vehicle at (3.0000, 3.0000), cell (1, 1), standing\n\
+                 \x20 unit 1 gen 0: infantry at (7.0000, 3.0000), cell (3, 1), standing\n"
+            ),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn unit_in_detail_shows_kind_heading_and_speed() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn_kind(point(3, 5), UnitKind::Vehicle);
+        // Курс на север и четверть единицы за тик: числа записаны руками,
+        // чтобы точные значения `raw` были известны заранее.
+        let unit = world.units.get_mut(id).expect("юнит есть");
+        unit.heading = point(0, 1);
+        unit.speed = Fixed::from_ratio(1, 4);
+
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(
+            dump.starts_with(
+                "unit 0 gen 0\n\
+                 kind vehicle\n\
+                 position (3.0000, 5.0000), raw (12884901888, 21474836480)\n\
+                 heading (0.0000, 1.0000), raw (0, 4294967296)\n\
+                 speed 0.2500, raw 1073741824\n\
+                 cell (1, 2), passable\n"
+            ),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn kind_words_are_the_ones_the_scenario_reads() {
+        assert_eq!(kind_text(UnitKind::Infantry), "infantry");
+        assert_eq!(kind_text(UnitKind::Vehicle), "vehicle");
     }
 
     #[test]

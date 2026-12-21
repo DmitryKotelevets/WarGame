@@ -6,7 +6,8 @@
 //! seed 2026             # сид мира, ровно один раз
 //! ticks 10              # сколько шагов сделать, ровно один раз
 //! map maps/example.txt  # файл карты, ровно один раз
-//! unit 3 4              # юнит в точке (3, 4)
+//! unit 3 4              # юнит в точке (3, 4), пехотинец
+//! unit 8 4 vehicle      # техника в точке (8, 4)
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
 //! at 5 group 40 30 0 2-4 # на тике 5 юниты 0, 2, 3, 4 получают один
 //!                        # групповой приказ «идите в (40, 30)»
@@ -16,6 +17,10 @@
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
 //! подряд можно записать диапазоном `A-B`, оба конца входят. Хотя бы один
 //! юнит нужен. Повторы не запрещены: их пропускает сама симуляция.
+//!
+//! В строке `unit` после координат может стоять вид: `infantry` или
+//! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
+//! до появления видов.
 //!
 //! Всё после `#` это комментарий. Порядок строк не важен, кроме строк
 //! `unit`: юниты получают номера 0, 1, 2... по порядку этих строк,
@@ -35,7 +40,15 @@
 //! `run.rs`.
 
 use sim::tick::Tick;
+use sim::unit::UnitKind;
 use sim::vec2::Vec2Fixed;
+
+/// Юнит из строки `unit`: где стоит в начале и какого он вида.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScenarioUnit {
+    pub position: Vec2Fixed,
+    pub kind: UnitKind,
+}
 
 /// Приказ из строки `at`: когда и что.
 ///
@@ -72,8 +85,8 @@ pub struct Scenario {
     pub ticks: u32,
     /// Путь к файлу карты, как он записан в строке `map`.
     pub map_path: String,
-    /// Начальные позиции юнитов. Юниты создаются до первого шага.
-    pub units: Vec<Vec2Fixed>,
+    /// Юниты в порядке строк `unit`. Создаются до первого шага.
+    pub units: Vec<ScenarioUnit>,
     /// Приказы в порядке строк файла. Список один на все виды приказов:
     /// приказы одного тика применяются в порядке постановки, и этот
     /// порядок часть прогона.
@@ -137,12 +150,26 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                 map_path = Some(words[1].to_string());
             }
             "unit" => {
-                if words.len() != 3 {
-                    return Err(format!("line {line_number}: expected 'unit <x> <y>'"));
+                if words.len() != 3 && words.len() != 4 {
+                    return Err(format!(
+                        "line {line_number}: expected 'unit <x> <y> [infantry|vehicle]'"
+                    ));
                 }
                 let x = parse_coordinate(words[1], line_number)?;
                 let y = parse_coordinate(words[2], line_number)?;
-                units.push(Vec2Fixed::from_ints(x, y));
+                // Вид это необязательное третье слово. Без него юнит
+                // пехотинец: это правило формата, оно записано в начале
+                // файла, и по нему читаются сценарии, написанные
+                // до появления видов.
+                let kind = if words.len() == 4 {
+                    parse_unit_kind(words[3], line_number)?
+                } else {
+                    UnitKind::Infantry
+                };
+                units.push(ScenarioUnit {
+                    position: Vec2Fixed::from_ints(x, y),
+                    kind,
+                });
             }
             "at" => {
                 // Групповой приказ разбирается отдельно: у него слов
@@ -267,6 +294,19 @@ fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder
     })
 }
 
+/// Вид юнита из одного слова. Слова те же, что печатает дамп мира
+/// (`sim::world_dump::kind_text`) и пишет реплей.
+fn parse_unit_kind(word: &str, line_number: usize) -> Result<UnitKind, String> {
+    match word {
+        "infantry" => Ok(UnitKind::Infantry),
+        "vehicle" => Ok(UnitKind::Vehicle),
+        unknown => Err(format!(
+            "line {line_number}: unknown unit kind '{unknown}', \
+             expected 'infantry' or 'vehicle'"
+        )),
+    }
+}
+
 /// Номер юнита из одного слова.
 fn parse_unit_number(word: &str, line_number: usize) -> Result<usize, String> {
     let number = parse_unsigned(word, line_number)?;
@@ -327,6 +367,14 @@ mod tests {
     use super::*;
 
     /// Ошибка разбора текста. Если разбор удался, тест падает.
+    /// Пехотинец в точке с целыми координатами.
+    fn infantry(x: i32, y: i32) -> ScenarioUnit {
+        ScenarioUnit {
+            position: Vec2Fixed::from_ints(x, y),
+            kind: UnitKind::Infantry,
+        }
+    }
+
     fn error_of(text: &str) -> String {
         match parse_scenario(text) {
             Ok(scenario) => panic!("сценарий должен быть отвергнут, а получен {scenario:?}"),
@@ -344,7 +392,7 @@ mod tests {
                 seed: 2026,
                 ticks: 10,
                 map_path: "maps/flat_64.txt".to_string(),
-                units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
+                units: vec![infantry(3, 4), infantry(-5, 6)],
                 orders: vec![
                     ScenarioOrder {
                         tick: Tick::from_raw(2),
@@ -362,6 +410,49 @@ mod tests {
                     },
                 ],
             }
+        );
+    }
+
+    #[test]
+    fn unit_kind_is_an_optional_third_word() {
+        let scenario = parse_scenario(
+            "seed 1\nticks 2\nmap a.txt\nunit 3 4\nunit 5 6 vehicle\nunit -7 8 infantry\n",
+        )
+        .expect("сценарий правильный");
+        // Без слова это пехота; номера по-прежнему по порядку строк.
+        assert_eq!(
+            scenario.units,
+            vec![
+                infantry(3, 4),
+                ScenarioUnit {
+                    position: Vec2Fixed::from_ints(5, 6),
+                    kind: UnitKind::Vehicle,
+                },
+                infantry(-7, 8),
+            ]
+        );
+    }
+
+    #[test]
+    fn unit_kind_errors_name_the_line() {
+        let head = "seed 1\nticks 1\n";
+        assert_eq!(
+            error_of(&format!("{head}unit 3 4 tank")),
+            "line 3: unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
+        );
+        // Слова вида пишутся строчными буквами, как и всё в сценарии.
+        assert_eq!(
+            error_of(&format!("{head}unit 3 4 Vehicle")),
+            "line 3: unknown unit kind 'Vehicle', expected 'infantry' or 'vehicle'"
+        );
+        assert_eq!(
+            error_of(&format!("{head}unit 3 4 vehicle 5")),
+            "line 3: expected 'unit <x> <y> [infantry|vehicle]'"
+        );
+        // Вид стоит после координат, а не перед ними.
+        assert_eq!(
+            error_of(&format!("{head}unit vehicle 3 4")),
+            "line 3: 'vehicle' is not a whole coordinate"
         );
     }
 
@@ -401,10 +492,7 @@ mod tests {
         assert_eq!(scenario.seed, 3);
         assert_eq!(scenario.ticks, 9);
         // Номера юнитов идут по порядку строк `unit`.
-        assert_eq!(
-            scenario.units,
-            vec![Vec2Fixed::from_ints(1, 1), Vec2Fixed::from_ints(2, 2)]
-        );
+        assert_eq!(scenario.units, vec![infantry(1, 1), infantry(2, 2)]);
         assert_eq!(
             scenario.orders,
             vec![ScenarioOrder {
@@ -474,7 +562,7 @@ mod tests {
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 3"),
-            "line 3: expected 'unit <x> <y>'"
+            "line 3: expected 'unit <x> <y> [infantry|vehicle]'"
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 0 0\nat 2 move 0 10"),

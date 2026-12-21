@@ -123,7 +123,10 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains("\nunits 2\n  unit 0 gen 0: at "), "{text}");
+        assert!(
+            text.contains("\nunits 2\n  unit 0 gen 0: infantry at "),
+            "{text}"
+        );
     }
 
     #[test]
@@ -147,13 +150,13 @@ mod tests {
             sim::world_dump::unit_dump(world, units[0]).trim_end()
         );
         assert!(
-            first.starts_with("unit 0 gen 0\nposition (3.0000, 4.0000), "),
+            first.starts_with("unit 0 gen 0\nkind infantry\nposition (3.0000, 4.0000), "),
             "{first}"
         );
 
         let second = unit_state(&state, &json!({ "index": 1 })).expect("юнит 1 есть");
         assert!(
-            second.starts_with("unit 1 gen 0\nposition (-5.0000, 6.0000), "),
+            second.starts_with("unit 1 gen 0\nkind infantry\nposition (-5.0000, 6.0000), "),
             "{second}"
         );
     }

@@ -13,13 +13,14 @@
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
-//! unit 3 4
+//! unit 3 4 infantry
 //! at 2 move 0 10 -20
 //! at 5 group 40 30 0 2 3 4
 //! ```
 //!
-//! Групповой приказ пишется одной строкой, номера юнитов по одному:
-//! диапазоны `A-B` сценария это удобство для человека, а реплей пишет
+//! Вид юнита в строке `unit` пишется всегда, хотя сценарий разрешает
+//! его опускать. Групповой приказ пишется одной строкой, номера юнитов
+//! по одному: диапазоны `A-B` сценария это удобство для человека, а реплей пишет
 //! ровно то, что было приказано.
 //!
 //! От карты в реплее только имя файла, а не содержимое: если файл
@@ -75,10 +76,13 @@ pub fn write_replay(replay: &Replay) -> String {
     text.push_str(&format!("ticks {}\n", replay.scenario.ticks));
     text.push_str(&format!("map {}\n", replay.scenario.map_path));
 
-    for position in &replay.scenario.units {
-        let x = whole_coordinate(position.x);
-        let y = whole_coordinate(position.y);
-        text.push_str(&format!("unit {x} {y}\n"));
+    for unit in &replay.scenario.units {
+        let x = whole_coordinate(unit.position.x);
+        let y = whole_coordinate(unit.position.y);
+        // Вид пишется всегда, и для пехоты тоже: реплей не полагается
+        // на правило сценария «без слова это пехота».
+        let kind = sim::world_dump::kind_text(unit.kind);
+        text.push_str(&format!("unit {x} {y} {kind}\n"));
     }
 
     // Приказы идут в том же порядке, что в сценарии: приказы одного тика
@@ -299,11 +303,50 @@ mod tests {
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
-             unit 3 4\n\
-             unit -5 6\n\
+             unit 3 4 infantry\n\
+             unit -5 6 infantry\n\
              at 2 move 0 10 -20\n\
              at 100 move 1 -30 40\n"
         );
+    }
+
+    /// Техника и пехотинец; техника едет вбок от своего курса.
+    fn mixed_kinds() -> Scenario {
+        parse_scenario(
+            "seed 7\nticks 60\nmap maps/flat_64.txt\nunit 10 10 vehicle\nunit 20 10\nat 0 move 0 10 30\n",
+        )
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn written_replay_names_the_kind_of_every_unit() {
+        let text = write_replay(&record(mixed_kinds(), &flat_map()));
+        assert!(
+            text.contains("\nunit 10 10 vehicle\nunit 20 10 infantry\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn replay_with_a_vehicle_is_read_back_and_passes_the_check() {
+        let replay = record(mixed_kinds(), &flat_map());
+        let parsed = parse_replay(&write_replay(&replay)).expect("реплей правильный");
+        assert_eq!(parsed, replay);
+        assert_eq!(parsed.scenario.units[0].kind, sim::unit::UnitKind::Vehicle);
+        let summary = check_replay(&parsed, &flat_map()).expect("хеш сходится");
+        assert_eq!(summary.hash, replay.hash);
+    }
+
+    #[test]
+    fn replay_without_kind_words_is_read_as_infantry() {
+        // Так писались реплеи до шага 6.5.1.
+        let replay = record(two_units(), &flat_map());
+        let old_text = format!(
+            "version {}\nhash {}\nseed 2026\nticks 10\nmap maps/flat_64.txt\n\
+             unit 3 4\nunit -5 6\nat 2 move 0 10 -20\nat 100 move 1 -30 40\n",
+            replay.sim_version, replay.hash
+        );
+        assert_eq!(parse_replay(&old_text), Ok(replay));
     }
 
     #[test]
@@ -485,7 +528,7 @@ mod tests {
         // Формат хранит только целые координаты. Дробную нельзя тихо
         // округлить: реплей описывал бы другой мир.
         let mut replay = record(two_units(), &flat_map());
-        replay.scenario.units[0].x = Fixed::from_ratio(1, 2);
+        replay.scenario.units[0].position.x = Fixed::from_ratio(1, 2);
         write_replay(&replay);
     }
 
@@ -505,7 +548,7 @@ mod tests {
         let text = write_replay(&record(with_group(), &flat_map()));
         assert!(
             text.ends_with(
-                "unit 16 10\n\
+                "unit 16 10 infantry\n\
                  at 1 move 0 5 5\n\
                  at 1 group 40 -30 2 0 1\n"
             ),
