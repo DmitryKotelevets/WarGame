@@ -15,8 +15,8 @@
 //!
 //! В модуле только тесты, в программу он не попадает.
 
+use crate::parse::{Scenario, parse_scenario};
 use crate::run::run_scenario;
-use crate::scenario::{Scenario, parse_scenario};
 use sim::hash::WorldHash;
 use sim::map::Map;
 
@@ -58,7 +58,7 @@ const REFERENCE_HASHES: [(&str, u64); 7] = [
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
-/// папка крейта `tools`, от неё два уровня вверх.
+/// папка крейта `scenario`, от неё два уровня вверх.
 fn scenarios_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios")
 }

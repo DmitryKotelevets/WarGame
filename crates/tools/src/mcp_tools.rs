@@ -6,18 +6,18 @@
 //! становится сообщением протокола, знает `mcp.rs`.
 //!
 //! Своей логики симуляции здесь нет. Мир строится той же функцией
-//! `run::build_world`, что и при `tools run`, файлы читает `files.rs`,
+//! `run::build_world`, что и при `tools run`, файлы читает `scenario::files`,
 //! шаги делает `World::step`. Поэтому сценарий, пройденный через сервер,
 //! обязан дать тот же хеш, что и прогон из терминала.
 //!
 //! Аргументы проверяются до того, как тронут мир: неудачный вызов
 //! оставляет состояние сервера прежним.
 
-use crate::files;
 use crate::mcp::{ReplayCheck, ServerState};
-use crate::replay::parse_replay;
-use crate::run::build_world;
-use crate::scenario::Scenario;
+use scenario::files;
+use scenario::parse::Scenario;
+use scenario::replay::parse_replay;
+use scenario::run::build_world;
 use serde_json::Value;
 use sim::invariants::check_invariants;
 use sim::tick::Tick;
@@ -204,8 +204,8 @@ fn ticks_argument(arguments: &Value) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replay::{record, write_replay};
-    use crate::scenario::parse_scenario;
+    use scenario::parse::parse_scenario;
+    use scenario::replay::{record, write_replay};
     use serde_json::json;
     use sim::hash::WorldHash;
     use sim::map::Map;

@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+scenario = { path = "../scenario" }
 sim = { path = "../sim" }
 # Разбор и запись JSON для MCP-сервера (`mcp.rs`). Только в `tools`:
 # в `sim` этой зависимости нет.

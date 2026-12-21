@@ -5,7 +5,7 @@
 //! зависит прогон (сид, имя карты, юниты, приказы с тиками), и то, с чем его
 //! сверить (версия правил и хеш мира после последнего тика).
 //!
-//! Формат тот же, что у сценария (`scenario.rs`), плюс две строки:
+//! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
 //! version 8                 # sim::SIM_VERSION на момент записи
@@ -32,12 +32,12 @@
 //! `unit` остаются в реплее, потому что команды «создать юнит»
 //! в симуляции пока нет.
 //!
-//! Записывать пока можно только прогон сценария: приказы игрока появятся
-//! вместе с клиентом, и тогда этот модуль придётся вынести из программы
-//! `tools` туда, откуда его увидит клиент.
+//! Записывать пока можно только прогон сценария: приказы игрока из клиента
+//! в реплей ещё не попадают. Крейт `scenario` клиенту виден, так что
+//! переносить этот модуль для этого уже не придётся.
 
+use crate::parse::{Scenario, ScenarioAction, parse_scenario};
 use crate::run::{RunSummary, run_scenario};
-use crate::scenario::{Scenario, ScenarioAction, parse_scenario};
 use sim::fixed::Fixed;
 use sim::hash::WorldHash;
 use sim::map::Map;
@@ -252,7 +252,7 @@ pub fn check_replay(replay: &Replay, map: &Map) -> Result<RunSummary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::ScenarioOrder;
+    use crate::parse::ScenarioOrder;
     use sim::tick::Tick;
     use sim::vec2::Vec2Fixed;
 

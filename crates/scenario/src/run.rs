@@ -7,13 +7,13 @@
 //! и проверка реплеев.
 //!
 //! Карту прогон получает готовой: файл из строки `map` сценария читает
-//! `main.rs`, а тесты передают карту, собранную в памяти.
+//! `files.rs`, а тесты передают карту, собранную в памяти.
 //!
 //! Мир меняется только так, как это разрешено любому внешнему коду:
 //! юниты создаются до первого шага, приказы идут через
 //! `World::schedule_command`.
 
-use crate::scenario::{Scenario, ScenarioAction};
+use crate::parse::{Scenario, ScenarioAction};
 use sim::command::Command;
 use sim::hash::WorldHash;
 use sim::invariants::check_invariants;
@@ -107,7 +107,7 @@ pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::{ScenarioOrder, ScenarioUnit, parse_scenario};
+    use crate::parse::{ScenarioOrder, ScenarioUnit, parse_scenario};
     use sim::map::CellCoord;
     use sim::unit::UnitKind;
     use sim::vec2::Vec2Fixed;
