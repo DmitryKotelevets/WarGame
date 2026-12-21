@@ -32,3 +32,9 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 [[bench]]
 name = "tick"
 harness = false
+
+# Файл замера `benches/big_map.rs`: ожидание пути на больших картах
+# (шаг 6.8). Запуск: `cargo bench -p sim --bench big_map`.
+[[bench]]
+name = "big_map"
+harness = false
