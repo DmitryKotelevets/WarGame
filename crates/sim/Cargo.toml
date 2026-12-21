@@ -8,9 +8,27 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# `cargo bench` по умолчанию запускает в режиме замера и обычные тесты
+# библиотеки. Замеров среди них нет, а параметры criterion их запуск
+# не понимает, поэтому для библиотеки этот режим выключен.
+[lib]
+bench = false
+
 [dependencies]
 
 [dev-dependencies]
 # Тесты на свойствах: проверяют правило на сотнях случайных чисел.
 # Подключается только при `cargo test`, в игру не попадает.
 proptest = "1.12.0"
+# Замер скорости: много раз запускает функцию и считает статистику
+# (решение № 63 в docs/decisions.md). Подключается только при
+# `cargo bench`, в игру не попадает. Возможности по умолчанию выключены:
+# графики (`plotters`) и потоки (`rayon`) замеру тика не нужны и тянут
+# лишние крейты. `cargo_bench_support` это запуск через `cargo bench`.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+# Файл замера `benches/tick.rs`. `harness = false`: функцию `main`
+# даёт criterion, а не встроенный в Rust запуск тестов.
+[[bench]]
+name = "tick"
+harness = false
