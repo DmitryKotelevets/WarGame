@@ -31,6 +31,7 @@ mod selection;
 mod selection_drag;
 mod simulation;
 mod terrain;
+mod unit_pose;
 mod unit_view;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый

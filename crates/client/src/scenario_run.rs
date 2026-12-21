@@ -180,6 +180,18 @@ mod tests {
     }
 
     #[test]
+    fn hills_scenario_loads_and_runs_to_the_end() {
+        // Сценарий для показа наклона техники (шаг 6.5.4): клиент его
+        // читает и доводит до последнего тика. Хеш сверяет `scenario`.
+        let (scenario, map) =
+            load(&repository_root(), "scenarios/hills.txt").expect("сценарий из репозитория");
+        assert_eq!(scenario.units.len(), 8);
+        assert_eq!(scenario.map_path, "maps/field.txt");
+        let summary = scenario::run::run_scenario(&scenario, &map);
+        assert_eq!(summary.tick.raw(), 600);
+    }
+
+    #[test]
     fn load_names_the_file_in_its_errors() {
         let root = repository_root();
         let message = load(&root, "scenarios/no_such.txt").expect_err("файла нет");

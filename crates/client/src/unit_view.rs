@@ -1,10 +1,17 @@
-//! Отрисовка юнитов: куб на каждый юнит и плавное движение между тиками.
+//! Отрисовка юнитов: форма на каждый юнит и плавное движение между тиками.
+//!
+//! Пехота это цилиндр, техника это длинный низкий корпус; у обоих сверху
+//! спереди тёмный брусок, «нос», по которому виден курс. Размеры форм
+//! и расчёт позы (центр и поворот) лежат в `unit_pose`. В именах
+//! и комментариях ниже форма по-прежнему называется кубом: так она
+//! появилась, и выделение до сих пор ищет юнит по коробке `CUBE_SIZE`.
 //!
 //! Симуляция считает 30 раз в секунду, экран рисует 60 или 120. Если
 //! ставить куб в позицию юнита как есть, он двигался бы рывками 30 раз
 //! в секунду. Поэтому куб помнит две позиции, на прошлом тике
 //! и на последнем, и каждый кадр встаёт между ними: на ту долю пути,
-//! какая часть тика уже прошла (интерполяция).
+//! какая часть тика уже прошла (интерполяция). С поворотом то же самое:
+//! два поворота и положение между ними.
 //!
 //! Цена: куб показывает мир с опозданием до одного тика (33 мс).
 //! Угадывать будущее (экстраполяция) хуже: куб проскакивал бы точку
@@ -19,8 +26,8 @@
 //! нужен: без него картина сверху была бы зеркальной.
 //!
 //! Куб стоит на рельефе: высоту земли под ним даёт `ground_height`.
-//! Между тиками он идёт по прямой между двумя точками и по склону
-//! не наклоняется.
+//! Между тиками он идёт по прямой между двумя точками. Корпус техники
+//! на склоне наклоняется, пехота стоит прямо (`unit_pose`).
 //!
 //! Кубы создаются один раз при запуске: юниты пока не появляются
 //! и не гибнут во время игры.
@@ -30,18 +37,26 @@ use bevy::prelude::*;
 // `Time<Fixed>`), поэтому число симуляции получает здесь другое имя.
 use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
 use sim::map::Map;
-use sim::unit::UnitId;
+use sim::unit::{UnitId, UnitKind};
 use sim::vec2::Vec2Fixed;
 
 use crate::ground_height::ground_height;
 use crate::simulation::SimWorld;
+use crate::unit_pose::{
+    INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
+    VEHICLE_LENGTH, VEHICLE_WIDTH, nose_offset, unit_pose, vehicle_mesh_offset,
+};
 
-/// Сторона куба в метрах. Заметен с высоты камеры, но не закрывает сцену.
-/// По этому же размеру выделение ищет куб под курсором (`selection`).
+/// Сторона коробки юнита в метрах: в неё вписан цилиндр пехоты, по ней
+/// выделение ищет юнит под курсором (`selection`). Центр формы любого
+/// вида стоит на половину этой стороны выше земли.
 pub const CUBE_SIZE: f32 = 2.0;
 
 /// Цвет куба: тёплый светлый, хорошо виден на зелёной земле.
 const CUBE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
+
+/// Цвет «носа»: тёмный, заметен на светлой форме.
+const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
 
 /// Куб юнита. Позиции уже в координатах Bevy: перевод из `Fixed`
 /// делается раз в тик, а не на каждом кадре.
@@ -53,6 +68,15 @@ pub struct UnitView {
     pub previous: Vec3,
     /// Где он на последнем тике.
     pub current: Vec3,
+}
+
+/// Поворот формы юнита: на прошлом тике и на последнем. Отдельный
+/// компонент, а не поля `UnitView`: поворот появился позже (шаг 6.5.4),
+/// и тесты выделения создают `UnitView` без него.
+#[derive(Component)]
+pub struct UnitFacing {
+    pub previous: Quat,
+    pub current: Quat,
 }
 
 /// Число симуляции как `f32` для рендера.
@@ -85,61 +109,96 @@ pub fn standing_position(map: &Map, position: Vec2Fixed) -> Vec3 {
     centre
 }
 
-/// Создаёт по кубу на каждый юнит мира. Выполняется один раз при запуске.
+/// Создаёт по форме на каждый юнит мира. Выполняется один раз при запуске.
 pub fn setup(
     mut commands: Commands,
     sim_world: Res<SimWorld>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // Форма и материал одни на все кубы. `add` возвращает указатель
-    // на них (`Handle`), и у каждого куба своя копия указателя, а не формы.
-    let mesh = meshes.add(Cuboid::new(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE));
+    // Формы и материалы одни на все юниты. `add` возвращает указатель
+    // на них (`Handle`), и у каждого юнита своя копия указателя, а не формы.
+    // Ось цилиндра вертикальна. У корпуса длина идёт вдоль оси X: это
+    // перёд формы (`unit_pose`).
+    let infantry_mesh = meshes.add(Cylinder::new(INFANTRY_RADIUS, INFANTRY_HEIGHT));
+    // Корпус ниже цилиндра, поэтому его вершины сдвинуты вниз: дно
+    // обеих форм на одной высоте под центром сущности.
+    let hull = Cuboid::new(VEHICLE_LENGTH, VEHICLE_HEIGHT, VEHICLE_WIDTH);
+    let vehicle_mesh = meshes.add(Mesh::from(hull).translated_by(vehicle_mesh_offset()));
+    let nose_mesh = meshes.add(Cuboid::new(NOSE_LENGTH, NOSE_HEIGHT, NOSE_WIDTH));
     let material = materials.add(CUBE_COLOR);
+    let nose_material = materials.add(NOSE_COLOR);
 
     for unit in sim_world.world.units.iter() {
-        let position = standing_position(&sim_world.world.map, unit.position);
+        let pose = unit_pose(&sim_world.world.map, unit);
+        // `clone` указателя дёшев: копируется ссылка, счётчик
+        // владельцев растёт на один. Сама форма не копируется.
+        let mesh = match unit.kind {
+            UnitKind::Infantry => infantry_mesh.clone(),
+            UnitKind::Vehicle => vehicle_mesh.clone(),
+        };
         commands.spawn((
             UnitView {
                 id: unit.id,
                 // До первого тика юнит никуда не двигался.
-                previous: position,
-                current: position,
+                previous: pose.centre,
+                current: pose.centre,
             },
-            // `clone` указателя дёшев: копируется ссылка, счётчик
-            // владельцев растёт на один. Сама форма не копируется.
-            Mesh3d(mesh.clone()),
+            UnitFacing {
+                previous: pose.rotation,
+                current: pose.rotation,
+            },
+            Mesh3d(mesh),
             MeshMaterial3d(material.clone()),
-            Transform::from_translation(position),
+            Transform::from_translation(pose.centre).with_rotation(pose.rotation),
+            // «Нос» это дочерняя сущность: её место задано относительно
+            // формы, и Bevy сам двигает и поворачивает её вместе с формой.
+            children![(
+                Mesh3d(nose_mesh.clone()),
+                MeshMaterial3d(nose_material.clone()),
+                Transform::from_translation(nose_offset(unit.kind)),
+            )],
         ));
     }
 }
 
-/// Запоминает позиции юнитов после шага симуляции. Работает
+/// Запоминает позы юнитов после шага симуляции. Работает
 /// в `FixedUpdate` строго после `simulation::advance`.
-pub fn record_positions(sim_world: Res<SimWorld>, mut views: Query<&mut UnitView>) {
-    for mut view in &mut views {
+pub fn record_positions(
+    sim_world: Res<SimWorld>,
+    mut views: Query<(&mut UnitView, &mut UnitFacing)>,
+) {
+    for (mut view, mut facing) in &mut views {
         let unit = match sim_world.world.units.get(view.id) {
             Some(unit) => unit,
             // Гибели юнитов ещё нет. Когда появится, куб нужно будет
             // убирать; до тех пор оставшийся куб это ошибка, а не норма.
             None => panic!("record_positions: unit {:?} is gone", view.id),
         };
+        let pose = unit_pose(&sim_world.world.map, unit);
         view.previous = view.current;
-        view.current = standing_position(&sim_world.world.map, unit.position);
+        view.current = pose.centre;
+        facing.previous = facing.current;
+        facing.current = pose.rotation;
     }
 }
 
-/// Каждый кадр ставит куб между позициями прошлого и последнего тика.
-pub fn interpolate(fixed_time: Res<Time<Fixed>>, mut views: Query<(&UnitView, &mut Transform)>) {
+/// Каждый кадр ставит куб между позами прошлого и последнего тика.
+pub fn interpolate(
+    fixed_time: Res<Time<Fixed>>,
+    mut views: Query<(&UnitView, &UnitFacing, &mut Transform)>,
+) {
     // Какая часть тика прошла с последнего шага: от 0 до 1.
     // Больше 1 бывает на один кадр, когда на паузе нажата точка: тик уже
     // лежит в копилке времени, но шаг ещё не сделан. Тогда куб ждёт
     // в последней известной позиции, а не едет дальше неё.
     let fraction = fixed_time.overstep_fraction().min(1.0);
 
-    for (view, mut transform) in &mut views {
+    for (view, facing, mut transform) in &mut views {
         transform.translation = view.previous.lerp(view.current, fraction);
+        // `slerp` ведёт поворот по кратчайшей дуге с постоянной угловой
+        // скоростью; обычная прямая (`lerp`) для поворотов не годится.
+        transform.rotation = facing.previous.slerp(facing.current, fraction);
     }
 }
 
@@ -312,5 +371,99 @@ mod tests {
         assert_eq!(drawn, world_position(far_point()));
         assert_eq!(previous, drawn);
         assert_eq!(current, drawn);
+    }
+
+    /// Как `test_app`, но в мире одна единица техники с приказом
+    /// на север: курс у неё на восток, и первые тики она разворачивается
+    /// на месте.
+    fn turning_vehicle_app(frame: Duration) -> App {
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
+        let unit = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(4, 4), UnitKind::Vehicle);
+        world.schedule_command(
+            Tick::ZERO,
+            Command::MoveTo {
+                unit,
+                target: Vec2Fixed::from_ints(4, 12),
+            },
+        );
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Time::<Fixed>::from_duration(TICK))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(frame))
+            .insert_resource(SimWorld { world })
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Startup, setup)
+            .add_systems(FixedUpdate, (advance, record_positions).chain())
+            .add_systems(Update, interpolate);
+        app.update();
+        app
+    }
+
+    /// Поворот единственной формы: нарисованный, прошлого тика, последнего.
+    fn facing(app: &mut App) -> (Quat, Quat, Quat) {
+        let mut query = app
+            .world_mut()
+            .query::<(&UnitView, &UnitFacing, &Transform)>();
+        let (_, facing, transform) = query.single(app.world()).expect("форма одна");
+        (transform.rotation, facing.previous, facing.current)
+    }
+
+    #[test]
+    fn every_unit_gets_one_shape_with_a_nose() {
+        let mut app = turning_vehicle_app(TICK);
+        let mut shapes = app.world_mut().query::<(&UnitView, &Children)>();
+        let (_, children) = shapes.single(app.world()).expect("форма одна");
+        assert_eq!(children.len(), 1);
+    }
+
+    #[test]
+    fn shape_starts_facing_along_the_heading() {
+        let mut app = turning_vehicle_app(TICK);
+        let (drawn, previous, current) = facing(&mut app);
+        // Курс нового юнита (1, 0): поворота нет.
+        assert!((drawn * Vec3::X).distance(Vec3::X) < 1e-5);
+        assert_eq!(previous, drawn);
+        assert_eq!(current, drawn);
+    }
+
+    #[test]
+    fn turning_vehicle_is_drawn_between_two_headings() {
+        // Кадр равен половине тика: после нечётного числа кадров форма
+        // нарисована на середине тика.
+        let mut app = turning_vehicle_app(TICK / 2);
+        let (start, _, _) = cube(&mut app);
+        for _ in 0..11 {
+            app.update();
+        }
+
+        let (drawn, previous, current) = facing(&mut app);
+        // Техника доворачивает 3 градуса за тик.
+        let step = previous.angle_between(current);
+        assert!((step.to_degrees() - 3.0).abs() < 0.05, "шаг {step}");
+        // Допуск в тысячную радиана: угол между близкими поворотами
+        // в `f32` считается грубо.
+        assert!((drawn.angle_between(previous) - step / 2.0).abs() < 1e-3);
+        assert!((drawn.angle_between(current) - step / 2.0).abs() < 1e-3);
+
+        // Последний поворот это курс юнита в симуляции.
+        let sim_world = app.world().resource::<SimWorld>();
+        let unit = sim_world
+            .world
+            .units
+            .iter()
+            .next()
+            .expect("юнит существует");
+        let by_heading =
+            crate::unit_pose::upright_rotation(crate::unit_pose::heading_yaw(unit.heading));
+        // Сравниваются направления носа, а не углы: так точнее.
+        assert!((current * Vec3::X).distance(by_heading * Vec3::X) < 1e-4);
+
+        // Разворот идёт на месте.
+        let (position, _, _) = cube(&mut app);
+        assert!(position.distance(start) < 1e-5);
     }
 }
