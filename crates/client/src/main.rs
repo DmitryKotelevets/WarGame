@@ -11,6 +11,7 @@
 //! в соседних модулях, чтобы весь состав клиента читался в одном месте.
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use std::process::ExitCode;
@@ -18,6 +19,9 @@ use std::process::ExitCode;
 mod camera;
 mod camera_orbit;
 mod camera_pan;
+mod console;
+mod console_command;
+mod console_history;
 mod cursor;
 mod debug_draw;
 mod ground_height;
@@ -143,6 +147,8 @@ fn main() -> ExitCode {
         .init_resource::<order_marker::OrderMarker>()
         .init_resource::<inspector::PointerOverUi>()
         .init_resource::<debug_draw::DebugDraw>()
+        .init_resource::<console::Console>()
+        .init_resource::<console_history::ConsoleHistory>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
         // систем камеры задаёт порядок: фокус переводится на центр карты
         // после того, как камера создана.
@@ -224,8 +230,13 @@ fn main() -> ExitCode {
             )
                 .chain(),
         )
+        // PreUpdate: до систем кадра. `InputSystems` это системы Bevy,
+        // которые заполняют состояние клавиш; сразу после них консоль
+        // читает свою клавишу и, пока открыта, прячет клавиши от всех
+        // систем `Update` (`console.rs`).
+        .add_systems(PreUpdate, console::toggle_and_take_keys.after(InputSystems))
         // Проход egui по главному окну: здесь рисуются отладочные окна.
-        .add_systems(EguiPrimaryContextPass, inspector::show)
+        .add_systems(EguiPrimaryContextPass, (inspector::show, console::show))
         .run();
 
     ExitCode::SUCCESS

@@ -52,8 +52,8 @@ fn metres(value: f32) -> String {
     text
 }
 
-/// Точка симуляции как `x, y` в метрах.
-fn point_text(point: Vec2Fixed) -> String {
+/// Точка симуляции как `x, y` в метрах. Так же точку печатает консоль.
+pub fn point_text(point: Vec2Fixed) -> String {
     let x = metres(fixed_to_f32(point.x));
     let y = metres(fixed_to_f32(point.y));
     format!("{x}, {y}")
