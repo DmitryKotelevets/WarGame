@@ -137,7 +137,6 @@ pub fn order_move(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::new_sim_world;
     use crate::unit_view::{fixed_to_f32, world_position};
     use sim::unit::{Unit, UnitId};
 
@@ -213,6 +212,18 @@ mod tests {
         sim::map::Map::new(32, 32)
     }
 
+    /// Мир этих тестов: ровная карта и пять стоящих пехотинцев. Свой,
+    /// а не стартовый мир клиента (`simulation::new_sim_world`): тесты
+    /// рассчитаны на эти места и расстояния, а стартовый мир меняется
+    /// (шаг 6.5.5: карта больше, добавлена техника).
+    fn test_world() -> SimWorld {
+        let mut world = sim::world::World::new(2026, test_map());
+        for (x, y) in [(22, 27), (27, 27), (32, 27), (27, 32), (32, 32)] {
+            world.units.spawn(Vec2Fixed::from_ints(x, y));
+        }
+        SimWorld { world }
+    }
+
     /// Приложение Bevy без окна: мир из пяти юнитов и система `order_move`.
     /// Точку под курсором и выделение тест задаёт сам.
     fn test_app(point: Option<Vec3>, selected: Vec<UnitId>) -> App {
@@ -221,7 +232,7 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .insert_resource(CursorGround { ray: None, point })
             .insert_resource(Selection { units: selected })
-            .insert_resource(new_sim_world(test_map()))
+            .insert_resource(test_world())
             .insert_resource(crate::terrain::ground_rect(&test_map()))
             .init_resource::<OrderMarker>()
             .init_resource::<PointerOverUi>()
@@ -231,7 +242,7 @@ mod tests {
 
     /// Идентификаторы всех пяти юнитов мира по порядку.
     fn unit_ids() -> Vec<UnitId> {
-        let sim_world = new_sim_world(test_map());
+        let sim_world = test_world();
         sim_world.world.units.iter().map(|unit| unit.id).collect()
     }
 

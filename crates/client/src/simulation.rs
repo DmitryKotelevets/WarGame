@@ -16,7 +16,8 @@
 //!
 //! Карту мир получает из файла: его читает `load_map`, а рисует модуль
 //! `terrain`. Создания юнитов из игры пока нет (шаг 6.6), поэтому мир
-//! начинается с пяти стоящих юнитов. Если клиент запущен с файлом
+//! начинается с пяти пехотинцев и шести единиц техники; все стоят. Если
+//! клиент запущен с файлом
 //! сценария, мир вместо этого строится по сценарию (`scenario_run.rs`).
 //! Приказы юнитам отдаёт игрок мышью (модуль `orders`).
 //!
@@ -27,6 +28,7 @@
 use crate::scenario_run::ScenarioRun;
 use bevy::prelude::*;
 use sim::map::Map;
+use sim::unit::UnitKind;
 use sim::vec2::Vec2Fixed;
 
 /// Сид мира. Пока постоянный: выбор сида появится вместе с настройкой
@@ -36,7 +38,7 @@ const SEED: u64 = 2026;
 /// Файл карты. Путь считается от текущей папки, как в `tools` (решение
 /// № 36): клиент запускается из корня репозитория. Пока постоянный:
 /// выбор карты появится вместе с настройкой матча (веха 18).
-pub const MAP_PATH: &str = "maps/field.txt";
+pub const MAP_PATH: &str = "maps/field_big.txt";
 
 /// Обычная скорость: виртуальное время идёт как реальное.
 const MIN_SPEED: f32 = 1.0;
@@ -68,21 +70,40 @@ pub fn load_map(path: &str) -> Result<Map, String> {
     }
 }
 
-/// Места пяти юнитов в начале игры. Подобраны под карту `MAP_PATH`:
-/// чуть ближе к камере, чем центр карты (32, 32), на ровном месте.
+/// Места пяти пехотинцев в начале игры. Подобраны под карту `MAP_PATH`:
+/// чуть ближе к камере, чем центр карты (64, 64), на ровной площадке.
 /// Функция, а не константа: `Vec2Fixed::from_ints` нельзя вызвать
 /// при объявлении `const`.
 pub fn start_positions() -> [Vec2Fixed; 5] {
     [
-        Vec2Fixed::from_ints(22, 27),
-        Vec2Fixed::from_ints(27, 27),
-        Vec2Fixed::from_ints(32, 27),
-        Vec2Fixed::from_ints(27, 32),
-        Vec2Fixed::from_ints(32, 32),
+        Vec2Fixed::from_ints(54, 59),
+        Vec2Fixed::from_ints(59, 59),
+        Vec2Fixed::from_ints(64, 59),
+        Vec2Fixed::from_ints(59, 64),
+        Vec2Fixed::from_ints(64, 64),
     ]
 }
 
-/// Мир в начале игры: карта и пять стоящих юнитов без приказов.
+/// Места шести единиц техники в начале игры: два ряда по три восточнее
+/// пехоты, на той же ровной площадке. Шаг 4 м: корпус длиной 2,6 м
+/// разворачивается на месте, не задевая соседа.
+pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
+    [
+        Vec2Fixed::from_ints(70, 60),
+        Vec2Fixed::from_ints(74, 60),
+        Vec2Fixed::from_ints(78, 60),
+        Vec2Fixed::from_ints(70, 64),
+        Vec2Fixed::from_ints(74, 64),
+        Vec2Fixed::from_ints(78, 64),
+    ]
+}
+
+/// Мир в начале игры: карта, пять пехотинцев и шесть единиц техники,
+/// все стоят без приказов.
+///
+/// Пехота создаётся первой и получает номера с 0 по 4, техника идёт
+/// за ней: тесты приказов (`orders.rs`) берут юниты по этим номерам
+/// и рассчитаны на пехоту.
 ///
 /// Места юнитов не зависят от карты. На чужой карте юнит может оказаться
 /// в стене или за краем: правила «юнит внутри карты» в симуляции пока нет.
@@ -90,6 +111,9 @@ pub fn new_sim_world(map: Map) -> SimWorld {
     let mut world = sim::world::World::new(SEED, map);
     for position in start_positions() {
         world.units.spawn(position);
+    }
+    for position in vehicle_start_positions() {
+        world.units.spawn_kind(position, UnitKind::Vehicle);
     }
     SimWorld { world }
 }
@@ -210,17 +234,29 @@ mod tests {
     }
 
     #[test]
-    fn new_world_has_five_standing_units_in_different_places() {
+    fn new_world_has_eleven_standing_units_in_different_places() {
         let mut sim_world = new_sim_world(flat_map());
         assert_eq!(sim_world.world.tick, Tick::ZERO);
         assert_eq!(sim_world.world.commands.len(), 0);
 
         let units: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
-        assert_eq!(units.len(), 5);
+        assert_eq!(units.len(), 11);
         for (index, unit) in units.iter().enumerate() {
             assert_eq!(unit.destination(), None);
+            // Пехота первой: номера с 0 по 4. Дальше техника.
+            let expected_kind = if index < 5 {
+                UnitKind::Infantry
+            } else {
+                UnitKind::Vehicle
+            };
+            assert_eq!(unit.kind, expected_kind, "юнит {index}");
+            assert_eq!(unit.id.index as usize, index);
             for other in &units[index + 1..] {
                 assert_ne!(unit.position, other.position);
+                // Никто не начинает игру внутри соседа: между центрами
+                // не меньше двух радиусов.
+                let gap = (unit.position - other.position).length();
+                assert!(gap >= unit.radius + other.radius, "юниты {index}");
             }
         }
 
@@ -241,18 +277,37 @@ mod tests {
     #[test]
     fn start_positions_are_passable_cells_of_the_client_map() {
         // Текст вставлен при сборке: тест не зависит от текущей папки.
-        let text = include_str!("../../../maps/field.txt");
+        let text = include_str!("../../../maps/field_big.txt");
         let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
-        for position in start_positions() {
+        let mut positions = start_positions().to_vec();
+        positions.extend(vehicle_start_positions());
+        assert_eq!(positions.len(), 11);
+        for position in positions {
             let cell = map.cell_at(position).expect("юнит стоит внутри карты");
             assert!(map.is_passable(cell), "{cell:?}");
         }
     }
 
     #[test]
+    fn vehicles_start_on_level_ground() {
+        // Корпус в начале игры не наклонён: земля ровная под ним
+        // и на длину корпуса вокруг.
+        let text = include_str!("../../../maps/field_big.txt");
+        let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
+        for position in vehicle_start_positions() {
+            let centre = crate::unit_view::world_position(position);
+            for (dx, dz) in [(0.0, 0.0), (2.6, 0.0), (-2.6, 0.0), (0.0, 2.6), (0.0, -2.6)] {
+                let height =
+                    crate::ground_height::ground_height(&map, centre.x + dx, centre.z + dz);
+                assert_eq!(height, 0.0, "место {position:?}");
+            }
+        }
+    }
+
+    #[test]
     fn map_path_points_into_the_maps_folder() {
         // Тот же файл, что вставлен в тесты через `include_str!`.
-        assert_eq!(MAP_PATH, "maps/field.txt");
+        assert_eq!(MAP_PATH, "maps/field_big.txt");
     }
 
     #[test]
@@ -261,8 +316,8 @@ mod tests {
         // строится от неё.
         let path = format!("{}/../../{MAP_PATH}", env!("CARGO_MANIFEST_DIR"));
         let map = load_map(&path).expect("файл карты из репозитория правильный");
-        assert_eq!(map.size_x(), 32);
-        assert_eq!(map.size_y(), 32);
+        assert_eq!(map.size_x(), 64);
+        assert_eq!(map.size_y(), 64);
     }
 
     #[test]

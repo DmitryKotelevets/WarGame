@@ -45,7 +45,7 @@ struct Start {
     run: Option<scenario_run::ScenarioRun>,
 }
 
-/// Обычная игра: карта клиента и пять стоящих юнитов.
+/// Обычная игра: карта клиента, пять пехотинцев и шесть единиц техники.
 fn start_game() -> Result<Start, String> {
     let map = simulation::load_map(simulation::MAP_PATH)?;
     Ok(Start {

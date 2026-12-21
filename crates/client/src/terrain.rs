@@ -368,17 +368,20 @@ mod tests {
 
     #[test]
     fn client_map_file_is_a_valid_map_with_walls_and_hills() {
-        let text = include_str!("../../../maps/field.txt");
+        let text = include_str!("../../../maps/field_big.txt");
         let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
         assert_eq!(
             ground_rect(&map),
             GroundRect {
-                width: 64.0,
-                depth: 64.0
+                width: 128.0,
+                depth: 128.0
             }
         );
         assert!(!obstacle_cells(&map).is_empty());
-        // Вершина холма: клетка (25, 12) поднята на шесть полуметров.
-        assert_eq!(fixed_to_f32(map.elevation(CellCoord { x: 25, y: 12 })), 3.0);
+        // Вершина ближнего холма: клетка (47, 30) поднята на шесть
+        // полуметров.
+        assert_eq!(fixed_to_f32(map.elevation(CellCoord { x: 47, y: 30 })), 3.0);
+        // Вершина дальнего холма: клетка (16, 46), девять полуметров.
+        assert_eq!(fixed_to_f32(map.elevation(CellCoord { x: 16, y: 46 })), 4.5);
     }
 }
