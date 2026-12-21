@@ -13,6 +13,7 @@
 // между процессорами, а это ломает реплеи и будущую сетевую игру.
 #![deny(clippy::float_arithmetic)]
 
+pub mod avoidance;
 pub mod collision;
 pub mod command;
 pub mod fixed;
@@ -39,7 +40,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 5;
+pub const SIM_VERSION: u32 = 6;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

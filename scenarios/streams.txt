@@ -1,0 +1,57 @@
+# Локальное избегание (шаг 6.3): два встречных потока. Два отряда
+# по 10 юнитов (2 колонки на 5 рядов) стоят друг против друга, каждый
+# юнит едет на место своего визави. Потоки проходят друг сквозь друга,
+# к концу прогона все стоят в своих точках.
+# Ожидаемый хеш записан в crates/tools/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/streams.txt
+
+seed 63
+ticks 600
+map maps/flat_64.txt
+
+# Западный отряд.
+unit 20 40    # 0
+unit 20 43    # 1
+unit 20 46    # 2
+unit 20 49    # 3
+unit 20 52    # 4
+unit 23 40    # 5
+unit 23 43    # 6
+unit 23 46    # 7
+unit 23 49    # 8
+unit 23 52    # 9
+
+# Восточный отряд.
+unit 60 40    # 10
+unit 60 43    # 11
+unit 60 46    # 12
+unit 60 49    # 13
+unit 60 52    # 14
+unit 63 40    # 15
+unit 63 43    # 16
+unit 63 46    # 17
+unit 63 49    # 18
+unit 63 52    # 19
+
+at 0 move 0 60 40
+at 0 move 1 60 43
+at 0 move 2 60 46
+at 0 move 3 60 49
+at 0 move 4 60 52
+at 0 move 5 63 40
+at 0 move 6 63 43
+at 0 move 7 63 46
+at 0 move 8 63 49
+at 0 move 9 63 52
+
+at 0 move 10 20 40
+at 0 move 11 20 43
+at 0 move 12 20 46
+at 0 move 13 20 49
+at 0 move 14 20 52
+at 0 move 15 23 40
+at 0 move 16 23 43
+at 0 move 17 23 46
+at 0 move 18 23 49
+at 0 move 19 23 52
