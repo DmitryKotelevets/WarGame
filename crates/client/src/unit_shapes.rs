@@ -1,0 +1,321 @@
+//! Формы юнитов: из чего они сделаны и как появляются на экране.
+//!
+//! Форма создаётся на каждый юнит мира. Для юнитов, стоящих с начала
+//! игры, это делает `unit_view::setup` при запуске. Юнит, созданный
+//! командой во время игры (`sim::spawn`), получает форму от системы
+//! `add_new_units`: она работает сразу после шага мира и сверяет формы
+//! с юнитами.
+//!
+//! Сверка, а не сообщение от симуляции: событий «юнит создан» в `sim`
+//! ещё нет (веха 7). Пока юниты не гибнут, сверка сводится к сравнению
+//! двух чисел на каждом тике.
+//!
+//! Сами формы (цилиндр пехоты, корпус техники, «нос») и материалы
+//! создаются один раз и лежат в ресурсе `UnitShapes`: каждая сущность
+//! держит указатель на общую форму, а не свою копию. Размеры форм
+//! и расчёт позы описаны в `unit_pose`.
+
+use bevy::prelude::*;
+use sim::map::Map;
+use sim::unit::{Unit, UnitId, UnitKind};
+
+use crate::simulation::SimWorld;
+use crate::unit_pose::{
+    INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
+    VEHICLE_LENGTH, VEHICLE_WIDTH, nose_offset, unit_pose, vehicle_mesh_offset,
+};
+use crate::unit_view::{UnitFacing, UnitView};
+
+/// Цвет формы: тёплый светлый, хорошо виден на зелёной земле.
+const SHAPE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
+
+/// Цвет «носа»: тёмный, заметен на светлой форме.
+const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
+
+/// Общие формы и материалы юнитов. `Handle` это указатель на форму
+/// или материал в хранилище Bevy.
+#[derive(Resource)]
+pub struct UnitShapes {
+    pub infantry_mesh: Handle<Mesh>,
+    pub vehicle_mesh: Handle<Mesh>,
+    pub nose_mesh: Handle<Mesh>,
+    pub material: Handle<StandardMaterial>,
+    pub nose_material: Handle<StandardMaterial>,
+}
+
+/// Создаёт формы и материалы. Вызывается один раз при запуске.
+pub fn new_unit_shapes(
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> UnitShapes {
+    // Ось цилиндра вертикальна. У корпуса длина идёт вдоль оси X: это
+    // перёд формы (`unit_pose`).
+    let infantry_mesh = meshes.add(Cylinder::new(INFANTRY_RADIUS, INFANTRY_HEIGHT));
+    // Корпус ниже цилиндра, поэтому его вершины сдвинуты вниз: дно
+    // обеих форм на одной высоте под центром сущности.
+    let hull = Cuboid::new(VEHICLE_LENGTH, VEHICLE_HEIGHT, VEHICLE_WIDTH);
+    let vehicle_mesh = meshes.add(Mesh::from(hull).translated_by(vehicle_mesh_offset()));
+    let nose_mesh = meshes.add(Cuboid::new(NOSE_LENGTH, NOSE_HEIGHT, NOSE_WIDTH));
+
+    UnitShapes {
+        infantry_mesh,
+        vehicle_mesh,
+        nose_mesh,
+        material: materials.add(SHAPE_COLOR),
+        nose_material: materials.add(NOSE_COLOR),
+    }
+}
+
+/// Создаёт форму юнита `unit` в его нынешней позе.
+pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit: &Unit) {
+    let pose = unit_pose(map, unit);
+    // `clone` указателя дёшев: копируется ссылка, счётчик владельцев
+    // растёт на один. Сама форма не копируется.
+    let mesh = match unit.kind {
+        UnitKind::Infantry => shapes.infantry_mesh.clone(),
+        UnitKind::Vehicle => shapes.vehicle_mesh.clone(),
+    };
+    commands.spawn((
+        UnitView {
+            id: unit.id,
+            // Юнит ниоткуда не приехал: прошлая поза равна нынешней.
+            previous: pose.centre,
+            current: pose.centre,
+        },
+        UnitFacing {
+            previous: pose.rotation,
+            current: pose.rotation,
+        },
+        Mesh3d(mesh),
+        MeshMaterial3d(shapes.material.clone()),
+        Transform::from_translation(pose.centre).with_rotation(pose.rotation),
+        // «Нос» это дочерняя сущность: её место задано относительно
+        // формы, и Bevy сам двигает и поворачивает её вместе с формой.
+        children![(
+            Mesh3d(shapes.nose_mesh.clone()),
+            MeshMaterial3d(shapes.nose_material.clone()),
+            Transform::from_translation(nose_offset(unit.kind)),
+        )],
+    ));
+}
+
+/// Создаёт формы юнитам, появившимся в мире после запуска. Работает
+/// в `FixedUpdate` после `simulation::advance` и перед
+/// `unit_view::record_positions`.
+pub fn add_new_units(
+    mut commands: Commands,
+    sim_world: Res<SimWorld>,
+    shapes: Res<UnitShapes>,
+    views: Query<&UnitView>,
+) {
+    let world = &sim_world.world;
+    // Юниты пока не гибнут, а форма создаётся каждому. Поэтому равные
+    // числа значат, что форма есть у всех: так на любом тике, кроме
+    // тика, где кто-то появился. С гибелью юнитов (шаг 7.7) эту
+    // проверку придётся заменить.
+    if views.iter().count() == world.units.len() {
+        return;
+    }
+
+    // У кого форма уже есть.
+    let mut shown: Vec<UnitId> = Vec::new();
+    for view in &views {
+        shown.push(view.id);
+    }
+    for unit in world.units.iter() {
+        if !shown.contains(&unit.id) {
+            spawn_shape(&mut commands, &shapes, &world.map, unit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::advance;
+    use crate::unit_view::{record_positions, setup};
+    use bevy::time::TimeUpdateStrategy;
+    use sim::command::Command;
+    use sim::map::CellCoord;
+    use sim::tick::Tick;
+    use sim::vec2::Vec2Fixed;
+    use std::time::Duration;
+
+    const TICK: Duration = Duration::from_millis(40);
+
+    /// Ставит команду создания на тик `tick`.
+    fn order_spawn(world: &mut sim::world::World, tick: u32, kind: UnitKind, x: i32, y: i32) {
+        world.schedule_command(
+            Tick::from_raw(tick),
+            Command::SpawnUnit {
+                kind,
+                position: Vec2Fixed::from_ints(x, y),
+            },
+        );
+    }
+
+    /// Мир на ровной карте с одним пехотинцем, стоящим с начала.
+    fn world_with_one_unit() -> sim::world::World {
+        let mut world = sim::world::World::new(1, Map::new(16, 16));
+        world.units.spawn(Vec2Fixed::from_ints(4, 4));
+        world
+    }
+
+    /// Приложение Bevy без окна: мир и те же системы `FixedUpdate`,
+    /// что в `main.rs`. Каждый `app.update()` после первого это один тик.
+    fn test_app(world: sim::world::World) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Time::<Fixed>::from_duration(TICK))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(TICK))
+            .insert_resource(SimWorld { world })
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Startup, setup)
+            .add_systems(
+                FixedUpdate,
+                (advance, add_new_units, record_positions).chain(),
+            );
+        // Первый кадр: создаются формы стоящих с начала, Bevy запоминает
+        // начало отсчёта.
+        app.update();
+        app
+    }
+
+    fn tick_of(app: &App) -> u32 {
+        app.world().resource::<SimWorld>().world.tick.raw()
+    }
+
+    /// Номера юнитов, у которых есть форма, по возрастанию.
+    fn shown_units(app: &mut App) -> Vec<u32> {
+        let mut query = app.world_mut().query::<&UnitView>();
+        let mut indices: Vec<u32> = query.iter(app.world()).map(|view| view.id.index).collect();
+        indices.sort();
+        indices
+    }
+
+    #[test]
+    fn unit_spawned_by_a_command_gets_a_shape_on_the_same_tick() {
+        let mut world = world_with_one_unit();
+        order_spawn(&mut world, 2, UnitKind::Vehicle, 20, 12);
+        let mut app = test_app(world);
+        assert_eq!(shown_units(&mut app), vec![0]);
+
+        // Шаги тиков 0 и 1: команде ещё рано.
+        app.update();
+        app.update();
+        assert_eq!(tick_of(&app), 2);
+        assert_eq!(shown_units(&mut app), vec![0]);
+
+        // Шаг тика 2 создаёт юнит, и форма появляется в том же кадре.
+        app.update();
+        assert_eq!(shown_units(&mut app), vec![0, 1]);
+
+        let sim_world = app.world().resource::<SimWorld>();
+        let unit = sim_world
+            .world
+            .units
+            .iter()
+            .nth(1)
+            .expect("юнит создан")
+            .clone();
+        let pose = unit_pose(&sim_world.world.map, &unit);
+        let vehicle_mesh = app.world().resource::<UnitShapes>().vehicle_mesh.clone();
+
+        let mut query = app
+            .world_mut()
+            .query::<(&UnitView, &UnitFacing, &Mesh3d, &Transform, &Children)>();
+        let mut found = false;
+        for (view, facing, mesh, transform, children) in query.iter(app.world()) {
+            if view.id != unit.id {
+                continue;
+            }
+            found = true;
+            assert_eq!(mesh.0, vehicle_mesh);
+            assert_eq!(view.current, pose.centre);
+            assert_eq!(view.previous, pose.centre);
+            assert_eq!(facing.current, pose.rotation);
+            assert_eq!(facing.previous, pose.rotation);
+            assert_eq!(transform.translation, pose.centre);
+            // Один дочерний «нос».
+            assert_eq!(children.len(), 1);
+        }
+        assert!(found, "у нового юнита есть форма");
+    }
+
+    #[test]
+    fn several_units_of_one_tick_get_one_shape_each_and_no_duplicates_later() {
+        let mut world = world_with_one_unit();
+        order_spawn(&mut world, 0, UnitKind::Infantry, 10, 20);
+        order_spawn(&mut world, 0, UnitKind::Vehicle, 16, 20);
+        order_spawn(&mut world, 0, UnitKind::Infantry, 22, 20);
+        let mut app = test_app(world);
+
+        app.update();
+        assert_eq!(shown_units(&mut app), vec![0, 1, 2, 3]);
+        for _ in 0..50 {
+            app.update();
+        }
+        assert_eq!(shown_units(&mut app), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn skipped_spawn_command_gives_no_shape() {
+        let mut world = world_with_one_unit();
+        // Клетка (5, 5) это точки от 10 до 12 по обеим осям.
+        world.map.set_passable(CellCoord { x: 5, y: 5 }, false);
+        order_spawn(&mut world, 0, UnitKind::Vehicle, 11, 11);
+        let mut app = test_app(world);
+
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(shown_units(&mut app), vec![0]);
+    }
+
+    #[test]
+    fn shapes_of_spawned_units_follow_them() {
+        // Двое в одной точке: симуляция разводит их вдоль оси x.
+        let mut world = sim::world::World::new(1, Map::new(16, 16));
+        order_spawn(&mut world, 0, UnitKind::Infantry, 16, 16);
+        order_spawn(&mut world, 0, UnitKind::Infantry, 16, 16);
+        let mut app = test_app(world);
+        for _ in 0..5 {
+            app.update();
+        }
+
+        let mut positions = Vec::new();
+        let sim_world = app.world().resource::<SimWorld>();
+        for unit in sim_world.world.units.iter() {
+            positions.push((unit.id, crate::unit_view::world_position(unit.position)));
+        }
+        assert_eq!(positions.len(), 2);
+        assert_ne!(positions[0].1, positions[1].1, "юниты разошлись");
+
+        let mut query = app.world_mut().query::<&UnitView>();
+        for view in query.iter(app.world()) {
+            for (id, position) in &positions {
+                if *id == view.id {
+                    assert_eq!(view.current, *position);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spawn_scenario_ends_up_with_a_shape_for_every_unit() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (scenario, map) = crate::scenario_run::load(&root, "scenarios/spawn.txt")
+            .expect("сценарий из репозитория");
+        let world = scenario::run::build_world(&scenario, map);
+        let mut app = test_app(world);
+        assert_eq!(shown_units(&mut app).len(), 3);
+
+        // Последняя команда создания стоит на тике 120.
+        for _ in 0..130 {
+            app.update();
+        }
+        assert_eq!(shown_units(&mut app).len(), 12);
+        assert_eq!(app.world().resource::<SimWorld>().world.units.len(), 12);
+    }
+}

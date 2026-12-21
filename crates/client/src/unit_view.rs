@@ -29,34 +29,27 @@
 //! Между тиками он идёт по прямой между двумя точками. Корпус техники
 //! на склоне наклоняется, пехота стоит прямо (`unit_pose`).
 //!
-//! Кубы создаются один раз при запуске: юниты пока не появляются
-//! и не гибнут во время игры.
+//! Сами формы создаёт модуль `unit_shapes`: при запуске для юнитов,
+//! стоящих с начала, и по ходу игры для созданных командой. Гибели
+//! юнитов ещё нет, поэтому формы не убираются.
 
 use bevy::prelude::*;
 // У Bevy есть свой `Fixed` (метка времени с постоянным шагом,
 // `Time<Fixed>`), поэтому число симуляции получает здесь другое имя.
 use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
 use sim::map::Map;
-use sim::unit::{UnitId, UnitKind};
+use sim::unit::UnitId;
 use sim::vec2::Vec2Fixed;
 
 use crate::ground_height::ground_height;
 use crate::simulation::SimWorld;
-use crate::unit_pose::{
-    INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
-    VEHICLE_LENGTH, VEHICLE_WIDTH, nose_offset, unit_pose, vehicle_mesh_offset,
-};
+use crate::unit_pose::unit_pose;
+use crate::unit_shapes::{new_unit_shapes, spawn_shape};
 
 /// Сторона коробки юнита в метрах: в неё вписан цилиндр пехоты, по ней
 /// выделение ищет юнит под курсором (`selection`). Центр формы любого
 /// вида стоит на половину этой стороны выше земли.
 pub const CUBE_SIZE: f32 = 2.0;
-
-/// Цвет куба: тёплый светлый, хорошо виден на зелёной земле.
-const CUBE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
-
-/// Цвет «носа»: тёмный, заметен на светлой форме.
-const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
 
 /// Куб юнита. Позиции уже в координатах Bevy: перевод из `Fixed`
 /// делается раз в тик, а не на каждом кадре.
@@ -109,57 +102,21 @@ pub fn standing_position(map: &Map, position: Vec2Fixed) -> Vec3 {
     centre
 }
 
-/// Создаёт по форме на каждый юнит мира. Выполняется один раз при запуске.
+/// Создаёт общие формы юнитов и по форме на каждый юнит, стоящий
+/// в мире с начала. Выполняется один раз при запуске. Юнитам, которые
+/// появятся позже, формы создаёт `unit_shapes::add_new_units`.
 pub fn setup(
     mut commands: Commands,
     sim_world: Res<SimWorld>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // Формы и материалы одни на все юниты. `add` возвращает указатель
-    // на них (`Handle`), и у каждого юнита своя копия указателя, а не формы.
-    // Ось цилиндра вертикальна. У корпуса длина идёт вдоль оси X: это
-    // перёд формы (`unit_pose`).
-    let infantry_mesh = meshes.add(Cylinder::new(INFANTRY_RADIUS, INFANTRY_HEIGHT));
-    // Корпус ниже цилиндра, поэтому его вершины сдвинуты вниз: дно
-    // обеих форм на одной высоте под центром сущности.
-    let hull = Cuboid::new(VEHICLE_LENGTH, VEHICLE_HEIGHT, VEHICLE_WIDTH);
-    let vehicle_mesh = meshes.add(Mesh::from(hull).translated_by(vehicle_mesh_offset()));
-    let nose_mesh = meshes.add(Cuboid::new(NOSE_LENGTH, NOSE_HEIGHT, NOSE_WIDTH));
-    let material = materials.add(CUBE_COLOR);
-    let nose_material = materials.add(NOSE_COLOR);
-
+    let shapes = new_unit_shapes(&mut meshes, &mut materials);
     for unit in sim_world.world.units.iter() {
-        let pose = unit_pose(&sim_world.world.map, unit);
-        // `clone` указателя дёшев: копируется ссылка, счётчик
-        // владельцев растёт на один. Сама форма не копируется.
-        let mesh = match unit.kind {
-            UnitKind::Infantry => infantry_mesh.clone(),
-            UnitKind::Vehicle => vehicle_mesh.clone(),
-        };
-        commands.spawn((
-            UnitView {
-                id: unit.id,
-                // До первого тика юнит никуда не двигался.
-                previous: pose.centre,
-                current: pose.centre,
-            },
-            UnitFacing {
-                previous: pose.rotation,
-                current: pose.rotation,
-            },
-            Mesh3d(mesh),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(pose.centre).with_rotation(pose.rotation),
-            // «Нос» это дочерняя сущность: её место задано относительно
-            // формы, и Bevy сам двигает и поворачивает её вместе с формой.
-            children![(
-                Mesh3d(nose_mesh.clone()),
-                MeshMaterial3d(nose_material.clone()),
-                Transform::from_translation(nose_offset(unit.kind)),
-            )],
-        ));
+        spawn_shape(&mut commands, &shapes, &sim_world.world.map, unit);
     }
+    // Формы остаются в ресурсе: они понадобятся юнитам, созданным позже.
+    commands.insert_resource(shapes);
 }
 
 /// Запоминает позы юнитов после шага симуляции. Работает
@@ -210,6 +167,7 @@ mod tests {
     use sim::command::Command;
     use sim::map::Map;
     use sim::tick::Tick;
+    use sim::unit::UnitKind;
     use std::time::Duration;
 
     // Сравнение `f32` через `==` в этих тестах законно: числа с дробной

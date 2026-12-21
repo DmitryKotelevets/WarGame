@@ -32,6 +32,7 @@ mod selection_drag;
 mod simulation;
 mod terrain;
 mod unit_pose;
+mod unit_shapes;
 mod unit_view;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый
@@ -157,11 +158,17 @@ fn main() -> ExitCode {
             ),
         )
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
-        // `chain` задаёт порядок: позиции для отрисовки запоминаются
-        // строго после шага.
+        // `chain` задаёт порядок: после шага мира юниты, появившиеся
+        // на этом тике, получают формы, и только потом позы всех форм
+        // запоминаются для отрисовки.
         .add_systems(
             FixedUpdate,
-            (simulation::advance, unit_view::record_positions).chain(),
+            (
+                simulation::advance,
+                unit_shapes::add_new_units,
+                unit_view::record_positions,
+            )
+                .chain(),
         )
         // Update: один раз на каждый кадр.
         // Остановка сценария снимается после клавиш времени: в том же
