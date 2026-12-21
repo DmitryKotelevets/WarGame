@@ -3,6 +3,9 @@
 //! Клиент только читает состояние симуляции и превращает события в эффекты.
 //! Любое изменение мира идёт через команды.
 //!
+//! Запуск: `cargo run -p client` это обычная игра, `cargo run -p client --
+//! scenarios/vehicles.txt` это прогон сценария в окне (`scenario_run.rs`).
+//!
 //! Этот файл только собирает приложение Bevy: какие плагины подключены
 //! и какие системы в каком расписании работают. Сама логика лежит
 //! в соседних модулях, чтобы весь состав клиента читался в одном месте.
@@ -22,6 +25,7 @@ mod inspector;
 mod order_marker;
 mod orders;
 mod overlay;
+mod scenario_run;
 mod scene;
 mod selection;
 mod selection_drag;
@@ -34,22 +38,65 @@ mod unit_view;
 /// как все тексты для игрока (решение № 22).
 const GAME_TITLE: &str = "RTS (working title)";
 
+/// С чего начинается игра: мир и, если запущен сценарий, его прогон.
+struct Start {
+    sim_world: simulation::SimWorld,
+    run: Option<scenario_run::ScenarioRun>,
+}
+
+/// Обычная игра: карта клиента и пять стоящих юнитов.
+fn start_game() -> Result<Start, String> {
+    let map = simulation::load_map(simulation::MAP_PATH)?;
+    Ok(Start {
+        sim_world: simulation::new_sim_world(map),
+        run: None,
+    })
+}
+
+/// Прогон сценария: его карта, его юниты и его приказы в очереди.
+/// Мир строит та же функция, что у `tools run` и MCP-сервера.
+fn start_scenario(path: &str) -> Result<Start, String> {
+    // Пустой путь это текущая папка: пути в сценарии считаются от корня
+    // репозитория, как в `tools`.
+    let (scenario, map) = scenario_run::load(std::path::Path::new(""), path)?;
+    let run = scenario_run::new_scenario_run(path, &scenario);
+    let world = scenario::run::build_world(&scenario, map);
+    Ok(Start {
+        sim_world: simulation::SimWorld { world },
+        run: Some(run),
+    })
+}
+
 fn main() -> ExitCode {
-    // Карта читается до создания окна: без неё мира нет, и показывать
-    // нечего. Ошибка печатается в поток ошибок, программа завершается
-    // с кодом 1, как `tools`.
-    let map = match simulation::load_map(simulation::MAP_PATH) {
-        Ok(map) => map,
+    // Первый аргумент это имя самой программы, дальше то, что набрал
+    // пользователь: ничего или файл сценария.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let scenario_path = match scenario_run::scenario_path_from_args(&args) {
+        Ok(scenario_path) => scenario_path,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(1);
+        }
+    };
+
+    // Мир строится до создания окна: без него показывать нечего. Ошибка
+    // печатается в поток ошибок, программа завершается с кодом 1, как
+    // `tools`.
+    let start = match scenario_path {
+        Some(path) => start_scenario(&path),
+        None => start_game(),
+    };
+    let start = match start {
+        Ok(start) => start,
         Err(message) => {
             eprintln!("error: {message}");
             eprintln!("the game must be started from the repository root");
             return ExitCode::from(1);
         }
     };
-    // Размеры карты для камеры и приказов. Считаются до того, как карта
-    // уйдёт во владение мира.
-    let ground_rect = terrain::ground_rect(&map);
-    let ground_top = ground_height::ground_top(&map);
+    // Размеры карты для камеры и приказов.
+    let ground_rect = terrain::ground_rect(&start.sim_world.world.map);
+    let ground_top = ground_height::ground_top(&start.sim_world.world.map);
 
     // Версия правил симуляции видна в заголовке: по ней сразу понятно,
     // с какими реплеями совместима запущенная сборка.
@@ -71,15 +118,21 @@ fn main() -> ExitCode {
     // целое в дробное без потери точности.
     let tick_time = Time::<Fixed>::from_hz(f64::from(sim::TICKS_PER_SECOND));
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(window_plugin))
+    let mut app = App::new();
+    // Ресурс прогона есть только при запуске со сценарием: системы берут
+    // его как `Option` и без него работают как в обычной игре.
+    if let Some(run) = start.run {
+        app.insert_resource(run);
+    }
+
+    app.add_plugins(DefaultPlugins.set(window_plugin))
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         // Отладочные окна egui. Сам ничего не показывает: окна рисуют
         // системы в расписании `EguiPrimaryContextPass`.
         .add_plugins(EguiPlugin::default())
         .insert_resource(tick_time)
-        .insert_resource(simulation::new_sim_world(map))
+        .insert_resource(start.sim_world)
         .insert_resource(ground_rect)
         .insert_resource(ground_top)
         .init_resource::<cursor::CursorGround>()
@@ -110,7 +163,17 @@ fn main() -> ExitCode {
             (simulation::advance, unit_view::record_positions).chain(),
         )
         // Update: один раз на каждый кадр.
-        .add_systems(Update, (simulation::controls, overlay::update_text))
+        // Остановка сценария снимается после клавиш времени: в том же
+        // кадре, где игрок снял паузу.
+        .add_systems(
+            Update,
+            (
+                simulation::controls,
+                scenario_run::release_hold,
+                overlay::update_text,
+            )
+                .chain(),
+        )
         // Кольца выделения рисуются под кубами, поэтому после того,
         // как кубы встали на место этого кадра.
         .add_systems(

@@ -31,6 +31,7 @@ use sim::vec2::Vec2Fixed;
 use crate::cursor::CursorGround;
 use crate::inspector::PointerOverUi;
 use crate::order_marker::OrderMarker;
+use crate::scenario_run::ScenarioRun;
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
 use crate::terrain::GroundRect;
@@ -62,6 +63,11 @@ pub fn sim_point(point: Vec3) -> Vec2Fixed {
 
 /// Правый клик: приказ выделенным юнитам ехать в точку под курсором.
 /// Работает каждый кадр после `cursor::track` и выделения мышью.
+// У системы восемь параметров, а clippy считает подозрительными функции
+// длиннее семи. Параметры системы Bevy это список того, что она читает
+// и пишет, поэтому проверка здесь выключена, как
+// у `selection_drag::select_with_mouse`.
+#[allow(clippy::too_many_arguments)]
 pub fn order_move(
     buttons: Res<ButtonInput<MouseButton>>,
     cursor_ground: Res<CursorGround>,
@@ -70,6 +76,7 @@ pub fn order_move(
     selection: Res<Selection>,
     mut sim_world: ResMut<SimWorld>,
     mut order_marker: ResMut<OrderMarker>,
+    run: Option<ResMut<ScenarioRun>>,
 ) {
     if !buttons.just_pressed(MouseButton::Right) {
         return;
@@ -114,6 +121,12 @@ pub fn order_move(
         }
     };
     sim_world.world.schedule_command(tick, command);
+
+    // Прогон сценария с этого момента расходится с прогоном без окна:
+    // хеш с эталоном больше не сойдётся (`scenario_run.rs`).
+    if let Some(mut run) = run {
+        run.modified = true;
+    }
 
     // Отклик игроку сразу, в этом же кадре: маркер в точке клика.
     // Симуляция применит команды только на ближайшем тике.
@@ -264,6 +277,39 @@ mod tests {
             commands.push(scheduled.command.clone());
         }
         commands
+    }
+
+    /// Прогон сценария, в который игрок ещё не вмешивался.
+    fn untouched_run() -> ScenarioRun {
+        ScenarioRun {
+            path: "scenarios/some.txt".to_string(),
+            ticks: 100,
+            hold: false,
+            modified: false,
+        }
+    }
+
+    #[test]
+    fn order_marks_the_scenario_run_as_modified() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1]]);
+        app.insert_resource(untouched_run());
+
+        // Кадр без клика прогон не трогает.
+        app.update();
+        assert!(!app.world().resource::<ScenarioRun>().modified);
+
+        frame_with_button(&mut app, MouseButton::Right);
+        assert!(app.world().resource::<ScenarioRun>().modified);
+    }
+
+    #[test]
+    fn click_that_gives_no_order_leaves_the_scenario_run_untouched() {
+        // Никто не выделен: приказа нет, мир прежний.
+        let mut app = test_app(Some(CLICK), Vec::new());
+        app.insert_resource(untouched_run());
+        frame_with_button(&mut app, MouseButton::Right);
+        assert!(!app.world().resource::<ScenarioRun>().modified);
     }
 
     #[test]

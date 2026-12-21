@@ -7,6 +7,9 @@
 //! пауза и скорость из времени Bevy (см. `simulation.rs`). Точка под
 //! курсором показана в осях симуляции: по ней видно, куда уйдёт приказ.
 //!
+//! При прогоне сценария ниже идут его строки: файл, тик из общего числа,
+//! а на паузе хеш мира (`scenario_run.rs`).
+//!
 //! Тексты на английском (решение № 22 в docs/decisions.md).
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
@@ -14,6 +17,7 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 
 use crate::cursor::{CursorGround, sim_xy};
+use crate::scenario_run::{ScenarioRun, scenario_lines};
 use crate::simulation::SimWorld;
 
 /// Отступ текста от левого и верхнего края окна в логических пикселях.
@@ -98,6 +102,7 @@ pub fn update_text(
     sim_world: Res<SimWorld>,
     virtual_time: Res<Time<Virtual>>,
     cursor_ground: Res<CursorGround>,
+    run: Option<Res<ScenarioRun>>,
     mut text: Single<&mut Text, With<OverlayText>>,
 ) {
     // Сглаженное значение: среднее за последние кадры с большим весом
@@ -111,13 +116,27 @@ pub fn update_text(
     // оставляет как есть.
     let cursor = cursor_ground.point.map(sim_xy);
 
-    let new_text = overlay_text(
+    let mut new_text = overlay_text(
         fps,
         sim_world.world.tick.raw(),
         virtual_time.is_paused(),
         virtual_time.relative_speed(),
         cursor,
     );
+
+    // Прогон сценария: его строки идут ниже обычных.
+    if let Some(run) = run {
+        // Хеш только на паузе: он проходит по всей карте и всем
+        // юнитам, считать его каждый кадр на ходу незачем, а прочитать
+        // число всё равно можно, только когда мир стоит.
+        let hash = if virtual_time.is_paused() {
+            Some(sim_world.world.hash())
+        } else {
+            None
+        };
+        new_text.push('\n');
+        new_text.push_str(&scenario_lines(&run, sim_world.world.tick.raw(), hash));
+    }
 
     // Пишем только при изменении: любая запись в `Text` заставляет Bevy
     // заново раскладывать буквы, а тик меняется реже, чем кадр.
