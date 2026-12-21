@@ -120,7 +120,8 @@ mod tests {
             unit: id,
             target: Vec2Fixed::from_ints(5, 5),
         };
-        world.schedule_command(world.tick, command);
+        // `clone`: команда уходит в очередь целиком, а нужна дважды.
+        world.schedule_command(world.tick, command.clone());
         world.schedule_command(Tick::from_raw(50), command);
         check_invariants(&world);
     }

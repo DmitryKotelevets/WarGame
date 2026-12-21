@@ -58,13 +58,27 @@ pub fn world_dump(world: &World) -> String {
     for scheduled in commands {
         // Все варианты перечислены: новая команда без строки в дампе
         // не скомпилируется.
-        match scheduled.command {
+        match &scheduled.command {
             Command::MoveTo { unit, target } => text.push_str(&format!(
                 "  tick {}: move {} to {}\n",
                 scheduled.tick.raw(),
-                unit_name(unit),
-                point_text(target)
+                unit_name(*unit),
+                point_text(*target)
             )),
+            Command::MoveGroup { units, target } => {
+                // Юниты через запятую в порядке списка приказа.
+                let mut names = Vec::new();
+                for unit in units {
+                    names.push(unit_name(*unit));
+                }
+                text.push_str(&format!(
+                    "  tick {}: move group of {} ({}) to {}\n",
+                    scheduled.tick.raw(),
+                    units.len(),
+                    names.join(", "),
+                    point_text(*target)
+                ));
+            }
         }
     }
 
@@ -131,16 +145,28 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     // Сначала считаем свои команды: их число стоит в строке перед ними.
     let mut command_lines = Vec::new();
     for scheduled in world.commands.scheduled() {
-        match scheduled.command {
+        match &scheduled.command {
             Command::MoveTo {
                 unit: ordered,
                 target,
             } => {
-                if ordered == unit.id {
+                if *ordered == unit.id {
                     command_lines.push(format!(
                         "  tick {}: move to {}\n",
                         scheduled.tick.raw(),
-                        point_text(target)
+                        point_text(*target)
+                    ));
+                }
+            }
+            Command::MoveGroup { units, target } => {
+                // Своё место юнит узнает, только когда приказ
+                // применится: здесь известна лишь общая точка группы.
+                if units.contains(&unit.id) {
+                    command_lines.push(format!(
+                        "  tick {}: move with a group of {} to {}\n",
+                        scheduled.tick.raw(),
+                        units.len(),
+                        point_text(*target)
                     ));
                 }
             }
@@ -496,5 +522,38 @@ mod tests {
             dump.ends_with("commands 1\n  tick 100: move to (3.0000, 3.0000)\n"),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn group_command_is_one_line_in_the_world_and_in_each_member() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let first = world.units.spawn(point(1, 1));
+        let second = world.units.spawn(point(1, 5));
+        let outsider = world.units.spawn(point(5, 1));
+        world.schedule_command(
+            Tick::from_raw(40),
+            Command::MoveGroup {
+                units: vec![second, first],
+                target: point(6, 6),
+            },
+        );
+
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "commands 1\n\
+                 \x20 tick 40: move group of 2 (unit 1 gen 0, unit 0 gen 0) \
+                 to (6.0000, 6.0000)\n"
+            ),
+            "{dump}"
+        );
+
+        let dump = unit_dump(&world, unit_of(&world, first));
+        assert!(
+            dump.ends_with("commands 1\n  tick 40: move with a group of 2 to (6.0000, 6.0000)\n"),
+            "{dump}"
+        );
+        let dump = unit_dump(&world, unit_of(&world, outsider));
+        assert!(dump.ends_with("commands 0\n"), "{dump}");
     }
 }

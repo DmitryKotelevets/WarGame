@@ -13,6 +13,7 @@
 //! тика стоят в том порядке, в котором их поставили: порядок применения
 //! это часть правил игры, и он не должен зависеть от случая.
 
+use crate::formation::{assign_places, formation_points};
 use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::tick::Tick;
@@ -21,14 +22,28 @@ use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
 /// Приказ, меняющий мир.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// `Copy` у команды нет: в групповом приказе лежит список, а список
+/// копируется только явно, через `clone()`.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Command {
     /// «Иди в точку»: юнит `unit` получает путь до точки `target`.
     MoveTo { unit: UnitId, target: Vec2Fixed },
+    /// «Идите в точку» для группы: каждый юнит из `units` получает своё
+    /// место вокруг точки `target` и путь до него. Места считает сама
+    /// симуляция (`formation.rs`) в момент применения приказа: в очереди
+    /// и в реплее лежит один приказ, а не его следствия.
+    ///
+    /// Порядок списка на результат не влияет, но в хеш входит. Юнит,
+    /// которого уже нет, и повтор в списке пропускаются.
+    MoveGroup {
+        units: Vec<UnitId>,
+        target: Vec2Fixed,
+    },
 }
 
 /// Команда вместе с тиком, на котором её нужно применить.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ScheduledCommand {
     pub tick: Tick,
     pub command: Command,
@@ -123,17 +138,37 @@ impl CommandQueue {
         hasher.write_u64(command_count);
 
         for scheduled_command in scheduled {
-            let ScheduledCommand { tick, command } = *scheduled_command;
+            // Разбор по ссылке: команду со списком внутри нельзя просто
+            // скопировать из очереди, да и незачем.
+            let ScheduledCommand { tick, command } = scheduled_command;
             hasher.write_u32(tick.raw());
             match command {
                 Command::MoveTo { unit, target } => {
                     // Номер варианта. Он часть формата хеша: у нового
                     // варианта будет свой номер, старые не меняются.
                     hasher.write_u8(0);
-                    let UnitId { index, generation } = unit;
-                    let Vec2Fixed { x, y } = target;
+                    let UnitId { index, generation } = *unit;
+                    let Vec2Fixed { x, y } = *target;
                     hasher.write_u32(index);
                     hasher.write_u32(generation);
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
+                }
+                Command::MoveGroup { units, target } => {
+                    hasher.write_u8(1);
+                    // Сначала число юнитов, потом сами юниты: иначе
+                    // конец списка нельзя было бы отличить от точки.
+                    let unit_count = match u64::try_from(units.len()) {
+                        Ok(count) => count,
+                        Err(_) => panic!("CommandQueue: group size does not fit in u64"),
+                    };
+                    hasher.write_u64(unit_count);
+                    for unit in units {
+                        let UnitId { index, generation } = *unit;
+                        hasher.write_u32(index);
+                        hasher.write_u32(generation);
+                    }
+                    let Vec2Fixed { x, y } = *target;
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
                 }
@@ -202,7 +237,48 @@ pub fn apply_commands(world: &mut World) {
                     // Это обычный случай, а не ошибка, команда пропускается.
                 }
             },
+            Command::MoveGroup { units, target } => move_group(world, &units, target),
         }
+    }
+}
+
+/// Применяет групповой приказ: каждому живому юниту из списка своё
+/// место вокруг `target` и запрос пути до него.
+fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
+    // Кто едет и откуда. Погибшие между приказом и его тиком
+    // пропускаются, как у `MoveTo`; повтор в списке тоже: второго места
+    // юниту не нужно.
+    let mut members: Vec<(UnitId, Vec2Fixed)> = Vec::new();
+    for &id in units {
+        let unit = match world.units.get(id) {
+            Some(unit) => unit,
+            None => continue,
+        };
+        let is_repeat = members.iter().any(|(member, _)| *member == id);
+        if is_repeat {
+            continue;
+        }
+        members.push((id, unit.position));
+    }
+    // По порядку номеров: результат приказа не зависит от того,
+    // в каком порядке юниты перечислены в списке.
+    members.sort_by_key(|(id, _)| id.index);
+
+    let places = formation_points(&world.map, target, members.len());
+    let assigned = assign_places(&members, &places);
+
+    for (number, (id, _)) in members.iter().enumerate() {
+        let unit = match world.units.get_mut(*id) {
+            Some(unit) => unit,
+            None => panic!("move_group: {id:?} was in the world a moment ago"),
+        };
+        // Дальше как у `MoveTo`: прежний путь отменяется, новый
+        // считает очередь запросов.
+        unit.path.clear();
+        world.path_queue.add(PathRequest {
+            unit: *id,
+            target: assigned[number],
+        });
     }
 }
 
@@ -480,5 +556,62 @@ mod tests {
         world.step();
         world.step();
         world.schedule_command(Tick::from_raw(1), move_to(some_id(), 1, 1));
+    }
+
+    /// Хеш мира с одной командой в очереди на тик 10. Мир везде один
+    /// и тот же, поэтому хеши различаются только командой.
+    fn hash_with(command: Command) -> crate::hash::WorldHash {
+        let mut world = World::new(0, Map::new(8, 8));
+        world.schedule_command(Tick::from_raw(10), command);
+        world.hash()
+    }
+
+    fn id(index: u32) -> UnitId {
+        UnitId {
+            index,
+            generation: 0,
+        }
+    }
+
+    fn group(units: Vec<UnitId>, x: i32, y: i32) -> Command {
+        Command::MoveGroup {
+            units,
+            target: Vec2Fixed::from_ints(x, y),
+        }
+    }
+
+    #[test]
+    fn group_command_hash_depends_on_target_members_and_their_order() {
+        let base = hash_with(group(vec![id(0), id(1)], 5, 5));
+
+        assert_eq!(base, hash_with(group(vec![id(0), id(1)], 5, 5)));
+        assert_ne!(base, hash_with(group(vec![id(0), id(1)], 5, 6)));
+        assert_ne!(base, hash_with(group(vec![id(0), id(2)], 5, 5)));
+        assert_ne!(base, hash_with(group(vec![id(0)], 5, 5)));
+        // Порядок списка на результат приказа не влияет, но это разные
+        // записи в очереди и в реплее.
+        assert_ne!(base, hash_with(group(vec![id(1), id(0)], 5, 5)));
+    }
+
+    #[test]
+    fn group_of_one_and_plain_move_have_different_hashes() {
+        assert_ne!(
+            hash_with(group(vec![id(0)], 5, 5)),
+            hash_with(move_to(id(0), 5, 5))
+        );
+    }
+
+    #[test]
+    fn empty_group_command_is_applied_without_effect() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let unit = world.units.spawn(Vec2Fixed::from_ints(3, 3));
+        world.schedule_command(world.tick, group(Vec::new(), 5, 5));
+
+        world.step();
+
+        assert!(world.commands.is_empty());
+        assert!(world.path_queue.is_empty());
+        let unit = world.units.get(unit).expect("юнит никто не удалял");
+        assert_eq!(unit.position, Vec2Fixed::from_ints(3, 3));
     }
 }

@@ -18,6 +18,7 @@ pub mod collision;
 pub mod command;
 pub mod fixed;
 pub mod fixed_sqrt;
+pub mod formation;
 pub mod hash;
 pub mod invariants;
 pub mod map;
@@ -40,7 +41,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 6;
+pub const SIM_VERSION: u32 = 7;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

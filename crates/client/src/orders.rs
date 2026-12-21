@@ -1,17 +1,20 @@
 //! Приказы игрока: правый клик по земле отправляет выделенные юниты
 //! в эту точку.
 //!
-//! Клиент сам мир не меняет. Он ставит каждому выделенному юниту команду
-//! `Command::MoveTo` через `World::schedule_command`, тем же путём, каким
-//! команды придут от ИИ и из реплея. Применит их ближайший `step()`.
+//! Клиент сам мир не меняет. Он ставит команду через
+//! `World::schedule_command`, тем же путём, каким команды придут от ИИ
+//! и из реплея. Применит её ближайший `step()`. Один выделенный юнит
+//! получает `Command::MoveTo`, несколько получают одну
+//! `Command::MoveGroup` на всех.
 //!
 //! Здесь единственное место, где `f32` клиента становится `Fixed`
 //! симуляции (решение № 32 в docs/decisions.md). Точка клика посчитана
 //! лучом в `f32`, а цель команды это `Fixed`. Детерминизм от этого
 //! не страдает: в очередь команд и в реплей попадает уже готовый `Fixed`.
 //!
-//! Все юниты получают одну и ту же точку и встанут друг в друга:
-//! расстановка группы это шаг 6.4.
+//! Места юнитам группы вокруг точки клика клиент не считает: это
+//! делает симуляция, когда применяет приказ (`sim::formation`). Поэтому
+//! в очереди команд и в реплее лежит один приказ, а не его следствия.
 //!
 //! Клик мимо карты приказа не даёт. Луч у горизонта пересекает плоскость
 //! высоты 0 за километры от сцены, и приказ туда увёл бы юниты навсегда.
@@ -94,13 +97,23 @@ pub fn order_move(
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе
     // команда ждёт в очереди, пока время не пойдёт.
     let tick = sim_world.world.tick;
-    // Команды идут в порядке списка выделения. Порядок попадает в очередь
-    // команд и в хеш мира, поэтому список выделения упорядочен
-    // (`selection_drag::units_in_rect`).
-    for &unit in &selection.units {
-        let command = Command::MoveTo { unit, target };
-        sim_world.world.schedule_command(tick, command);
-    }
+    let command = if selection.units.len() == 1 {
+        // Один юнит едет ровно в точку клика.
+        Command::MoveTo {
+            unit: selection.units[0],
+            target,
+        }
+    } else {
+        // Группа: один приказ на всех. Список попадает в очередь команд
+        // и в хеш мира как есть, поэтому список выделения упорядочен
+        // (`selection_drag::units_in_rect`). `clone`: приказ забирает
+        // список себе, а выделение остаётся у игрока.
+        Command::MoveGroup {
+            units: selection.units.clone(),
+            target,
+        }
+    };
+    sim_world.world.schedule_command(tick, command);
 
     // Отклик игроку сразу, в этом же кадре: маркер в точке клика.
     // Симуляция применит команды только на ближайшем тике.
@@ -235,6 +248,24 @@ mod tests {
         app.world().resource::<SimWorld>().world.hash()
     }
 
+    /// Места, которые симуляция даст группе из двух юнитов вокруг точки
+    /// клика: сама точка и соседнее место решётки.
+    fn places_for_two() -> Vec<Vec2Fixed> {
+        sim::formation::formation_points(&test_map(), click_target(), 2)
+    }
+
+    /// Команды, ждущие в очереди мира, по порядку.
+    fn queued_commands(app: &App) -> Vec<Command> {
+        let sim_world = app.world().resource::<SimWorld>();
+        let mut commands = Vec::new();
+        for scheduled in sim_world.world.commands.scheduled() {
+            // `clone`: тест сравнивает копию команды, очередь остаётся
+            // у мира.
+            commands.push(scheduled.command.clone());
+        }
+        commands
+    }
+
     #[test]
     fn right_click_orders_the_selected_units_and_only_them() {
         let ids = unit_ids();
@@ -244,15 +275,51 @@ mod tests {
         step(&mut app);
 
         let units = units(&app);
-        assert_eq!(units[1].destination(), Some(click_target()));
-        assert_eq!(units[3].destination(), Some(click_target()));
+        // Двое получили два разных места вокруг точки клика.
+        let places = places_for_two();
+        let first = units[1].destination().expect("юнит 1 получил путь");
+        let second = units[3].destination().expect("юнит 3 получил путь");
+        assert_ne!(first, second);
+        assert!(places.contains(&first));
+        assert!(places.contains(&second));
         for index in [0, 2, 4] {
             assert_eq!(units[index].destination(), None);
         }
     }
 
     #[test]
-    fn ordered_units_arrive_next_to_the_clicked_point() {
+    fn one_selected_unit_gets_a_plain_move_order() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[2]]);
+        frame_with_button(&mut app, MouseButton::Right);
+
+        assert_eq!(
+            queued_commands(&app),
+            vec![Command::MoveTo {
+                unit: ids[2],
+                target: click_target(),
+            }]
+        );
+    }
+
+    #[test]
+    fn several_selected_units_get_one_group_order() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1], ids[3], ids[4]]);
+        frame_with_button(&mut app, MouseButton::Right);
+
+        // Один приказ на всех, список в порядке выделения.
+        assert_eq!(
+            queued_commands(&app),
+            vec![Command::MoveGroup {
+                units: vec![ids[1], ids[3], ids[4]],
+                target: click_target(),
+            }]
+        );
+    }
+
+    #[test]
+    fn ordered_units_arrive_at_their_places_around_the_clicked_point() {
         let ids = unit_ids();
         // Юниты 0 и 2: их дорога к точке клика не задевает остальных.
         // Юнит 4 по пути столкнул бы с места юнит 1.
@@ -266,24 +333,18 @@ mod tests {
             step(&mut app);
         }
         let after = units(&app);
-        // Двое в одной точке стоять не могут: столкновения их
-        // расталкивают. Каждый приехал (путь пуст) и стоит рядом
-        // с точкой клика, не дальше двух своих радиусов.
-        let two = SimFixed::from_int(2);
+        // Каждый приехал (путь пуст) и стоит ровно на одном из двух мест
+        // группы, каждый на своём.
+        let places = places_for_two();
         for index in [0, 2] {
-            let from_target = (after[index].position - click_target()).length();
             assert!(
-                from_target <= two,
-                "юнит {index} в {from_target:?} от точки"
+                places.contains(&after[index].position),
+                "юнит {index} стоит в {:?}",
+                after[index].position
             );
             assert_eq!(after[index].destination(), None);
         }
-        // Друг на друга они не наложены (допуск на округление толчка).
-        let gap = (after[0].position - after[2].position).length();
-        assert!(
-            gap >= two - SimFixed::from_ratio(1, 100),
-            "расстояние {gap:?}"
-        );
+        assert_ne!(after[0].position, after[2].position);
         // Остальные не сдвинулись.
         for index in [1, 3, 4] {
             assert_eq!(after[index], before[index]);
