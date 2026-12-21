@@ -8,7 +8,14 @@
 //! map maps/example.txt  # файл карты, ровно один раз
 //! unit 3 4              # юнит в точке (3, 4)
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
+//! at 5 group 40 30 0 2-4 # на тике 5 юниты 0, 2, 3, 4 получают один
+//!                        # групповой приказ «идите в (40, 30)»
 //! ```
+//!
+//! В строке `group` точка стоит перед списком юнитов, потому что список
+//! переменной длины. Юниты перечисляются номерами через пробел; несколько
+//! подряд можно записать диапазоном `A-B`, оба конца входят. Хотя бы один
+//! юнит нужен. Повторы не запрещены: их пропускает сама симуляция.
 //!
 //! Всё после `#` это комментарий. Порядок строк не важен, кроме строк
 //! `unit`: юниты получают номера 0, 1, 2... по порядку этих строк,
@@ -20,7 +27,7 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: пять видов строк не стоят
+//! Формат свой и разбирается вручную: шесть видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
@@ -30,15 +37,31 @@
 use sim::tick::Tick;
 use sim::vec2::Vec2Fixed;
 
-/// Приказ «иди в точку» из строки `at`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ScenarioMove {
+/// Приказ из строки `at`: когда и что.
+///
+/// `Copy` у приказа нет: в групповом приказе лежит список.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ScenarioOrder {
     /// На каком тике приказ применяется.
     pub tick: Tick,
-    /// Номер юнита по порядку строк `unit`. Это не `UnitId`: настоящие
-    /// идентификаторы появятся, только когда `run.rs` создаст юнитов.
-    pub unit: usize,
-    pub target: Vec2Fixed,
+    pub action: ScenarioAction,
+}
+
+/// Что приказано. Юниты названы номерами по порядку строк `unit`. Это
+/// не `UnitId`: настоящие идентификаторы появятся, только когда `run.rs`
+/// создаст юнитов.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ScenarioAction {
+    /// Строка `at <tick> move <unit> <x> <y>`: «иди в точку»,
+    /// станет `Command::MoveTo`.
+    Move { unit: usize, target: Vec2Fixed },
+    /// Строка `at <tick> group <x> <y> <units...>`: «идите в точку» для
+    /// группы, станет `Command::MoveGroup`. Юниты в порядке строки,
+    /// диапазоны уже раскрыты.
+    MoveGroup {
+        units: Vec<usize>,
+        target: Vec2Fixed,
+    },
 }
 
 /// Разобранный сценарий.
@@ -51,8 +74,10 @@ pub struct Scenario {
     pub map_path: String,
     /// Начальные позиции юнитов. Юниты создаются до первого шага.
     pub units: Vec<Vec2Fixed>,
-    /// Приказы в порядке строк файла.
-    pub moves: Vec<ScenarioMove>,
+    /// Приказы в порядке строк файла. Список один на все виды приказов:
+    /// приказы одного тика применяются в порядке постановки, и этот
+    /// порядок часть прогона.
+    pub orders: Vec<ScenarioOrder>,
 }
 
 /// Разбирает текст сценария. Ошибка это готовое сообщение для человека
@@ -64,10 +89,10 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
     let mut ticks: Option<u32> = None;
     let mut map_path: Option<String> = None;
     let mut units = Vec::new();
-    let mut moves = Vec::new();
-    // Номера строк приказов, по одному на элемент `moves`. Нужны для
+    let mut orders = Vec::new();
+    // Номера строк приказов, по одному на элемент `orders`. Нужны для
     // сообщения об ошибке в проверке после цикла.
-    let mut move_lines = Vec::new();
+    let mut order_lines = Vec::new();
 
     for (index, line) in text.lines().enumerate() {
         // Люди считают строки с единицы.
@@ -120,6 +145,13 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                 units.push(Vec2Fixed::from_ints(x, y));
             }
             "at" => {
+                // Групповой приказ разбирается отдельно: у него слов
+                // не шесть, а сколько угодно.
+                if words.len() >= 3 && words[2] == "group" {
+                    orders.push(parse_group_order(&words, line_number)?);
+                    order_lines.push(line_number);
+                    continue;
+                }
                 if words.len() != 6 || words[2] != "move" {
                     return Err(format!(
                         "line {line_number}: expected 'at <tick> move <unit> <x> <y>'"
@@ -135,12 +167,14 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                 };
                 let x = parse_coordinate(words[4], line_number)?;
                 let y = parse_coordinate(words[5], line_number)?;
-                moves.push(ScenarioMove {
+                orders.push(ScenarioOrder {
                     tick: Tick::from_raw(tick),
-                    unit,
-                    target: Vec2Fixed::from_ints(x, y),
+                    action: ScenarioAction::Move {
+                        unit,
+                        target: Vec2Fixed::from_ints(x, y),
+                    },
                 });
-                move_lines.push(line_number);
+                order_lines.push(line_number);
             }
             unknown => {
                 return Err(format!("line {line_number}: unknown record '{unknown}'"));
@@ -163,13 +197,19 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
 
     // Проверка идёт после цикла: приказ может стоять в файле раньше
     // строки `unit`, на которую он ссылается.
-    for (scenario_move, line_number) in moves.iter().zip(&move_lines) {
-        if scenario_move.unit >= units.len() {
-            return Err(format!(
-                "line {line_number}: move refers to unit {}, but the scenario has {} units",
-                scenario_move.unit,
-                units.len()
-            ));
+    for (order, line_number) in orders.iter().zip(&order_lines) {
+        match &order.action {
+            ScenarioAction::Move { unit, target: _ } => {
+                check_unit_exists("move", *unit, units.len(), *line_number)?;
+            }
+            ScenarioAction::MoveGroup {
+                units: group,
+                target: _,
+            } => {
+                for unit in group {
+                    check_unit_exists("group", *unit, units.len(), *line_number)?;
+                }
+            }
         }
     }
 
@@ -178,8 +218,79 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         ticks,
         map_path,
         units,
-        moves,
+        orders,
     })
+}
+
+/// Строка `at <tick> group <x> <y> <units...>`, уже разбитая на слова.
+/// Что номера юнитов существуют, проверяется позже, когда известны все
+/// строки `unit`.
+fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    // Пять слов до списка и хотя бы один юнит.
+    if words.len() < 6 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> group <x> <y> <units...>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let x = parse_coordinate(words[3], line_number)?;
+    let y = parse_coordinate(words[4], line_number)?;
+
+    let mut units = Vec::new();
+    for word in &words[5..] {
+        // `split_once` делит слово по первому дефису на две части;
+        // `None`: дефиса нет, это один номер.
+        match word.split_once('-') {
+            None => units.push(parse_unit_number(word, line_number)?),
+            Some((first_word, last_word)) => {
+                let first = parse_unit_number(first_word, line_number)?;
+                let last = parse_unit_number(last_word, line_number)?;
+                if first > last {
+                    return Err(format!(
+                        "line {line_number}: unit range '{word}' goes backwards"
+                    ));
+                }
+                // Диапазон с обоими концами: `1-3` это 1, 2, 3.
+                for unit in first..=last {
+                    units.push(unit);
+                }
+            }
+        }
+    }
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::MoveGroup {
+            units,
+            target: Vec2Fixed::from_ints(x, y),
+        },
+    })
+}
+
+/// Номер юнита из одного слова.
+fn parse_unit_number(word: &str, line_number: usize) -> Result<usize, String> {
+    let number = parse_unsigned(word, line_number)?;
+    match usize::try_from(number) {
+        Ok(number) => Ok(number),
+        Err(_) => Err(format!("line {line_number}: {number} is too large")),
+    }
+}
+
+/// Ошибка, если приказ вида `kind` (`move` или `group`) называет юнит
+/// с номером, которого в сценарии нет.
+fn check_unit_exists(
+    kind: &str,
+    unit: usize,
+    unit_count: usize,
+    line_number: usize,
+) -> Result<(), String> {
+    if unit >= unit_count {
+        return Err(format!(
+            "line {line_number}: {kind} refers to unit {unit}, \
+             but the scenario has {unit_count} units"
+        ));
+    }
+    Ok(())
 }
 
 /// Целое число от нуля из одного слова.
@@ -234,16 +345,20 @@ mod tests {
                 ticks: 10,
                 map_path: "maps/flat_64.txt".to_string(),
                 units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
-                moves: vec![
-                    ScenarioMove {
+                orders: vec![
+                    ScenarioOrder {
                         tick: Tick::from_raw(2),
-                        unit: 0,
-                        target: Vec2Fixed::from_ints(10, -20),
+                        action: ScenarioAction::Move {
+                            unit: 0,
+                            target: Vec2Fixed::from_ints(10, -20),
+                        },
                     },
-                    ScenarioMove {
+                    ScenarioOrder {
                         tick: Tick::from_raw(100),
-                        unit: 1,
-                        target: Vec2Fixed::from_ints(-30, 40),
+                        action: ScenarioAction::Move {
+                            unit: 1,
+                            target: Vec2Fixed::from_ints(-30, 40),
+                        },
                     },
                 ],
             }
@@ -267,7 +382,7 @@ mod tests {
         assert_eq!(scenario.seed, 0);
         assert_eq!(scenario.ticks, 0);
         assert!(scenario.units.is_empty());
-        assert!(scenario.moves.is_empty());
+        assert!(scenario.orders.is_empty());
     }
 
     #[test]
@@ -290,8 +405,16 @@ mod tests {
             scenario.units,
             vec![Vec2Fixed::from_ints(1, 1), Vec2Fixed::from_ints(2, 2)]
         );
-        assert_eq!(scenario.moves.len(), 1);
-        assert_eq!(scenario.moves[0].unit, 1);
+        assert_eq!(
+            scenario.orders,
+            vec![ScenarioOrder {
+                tick: Tick::from_raw(5),
+                action: ScenarioAction::Move {
+                    unit: 1,
+                    target: Vec2Fixed::from_ints(7, 8),
+                },
+            }]
+        );
     }
 
     #[test]
@@ -433,6 +556,113 @@ mod tests {
         assert_eq!(
             error_of("seed 1\nmap my maps/a.txt\nticks 1\n"),
             "line 2: expected 'map <file>'"
+        );
+    }
+
+    /// Сценарий с пятью юнитами и строками приказов `orders`.
+    fn with_five_units(orders: &str) -> String {
+        format!(
+            "seed 1\nticks 1\nmap a.txt\n\
+             unit 0 0\nunit 3 0\nunit 6 0\nunit 9 0\nunit 12 0\n{orders}"
+        )
+    }
+
+    /// Номера юнитов единственного группового приказа сценария.
+    fn group_units(orders: &str) -> Vec<usize> {
+        let scenario = parse_scenario(&with_five_units(orders)).expect("сценарий правильный");
+        assert_eq!(scenario.orders.len(), 1);
+        match &scenario.orders[0].action {
+            ScenarioAction::MoveGroup { units, target: _ } => units.clone(),
+            ScenarioAction::Move { .. } => panic!("ожидался групповой приказ"),
+        }
+    }
+
+    #[test]
+    fn group_line_is_parsed() {
+        let scenario = parse_scenario(&with_five_units("at 3 group 10 -20 0 2\n"))
+            .expect("сценарий правильный");
+        assert_eq!(
+            scenario.orders,
+            vec![ScenarioOrder {
+                tick: Tick::from_raw(3),
+                action: ScenarioAction::MoveGroup {
+                    units: vec![0, 2],
+                    target: Vec2Fixed::from_ints(10, -20),
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn unit_ranges_are_expanded_with_both_ends() {
+        assert_eq!(group_units("at 0 group 5 5 1-3"), vec![1, 2, 3]);
+        assert_eq!(group_units("at 0 group 5 5 0 2-4"), vec![0, 2, 3, 4]);
+        assert_eq!(group_units("at 0 group 5 5 4 0-1 3"), vec![4, 0, 1, 3]);
+        // Диапазон из одного юнита.
+        assert_eq!(group_units("at 0 group 5 5 2-2"), vec![2]);
+    }
+
+    #[test]
+    fn repeated_units_in_a_group_are_kept() {
+        // Повторы пропускает сама симуляция; сценарий хранит строку
+        // как есть.
+        assert_eq!(group_units("at 0 group 5 5 1 1 0-1"), vec![1, 1, 0, 1]);
+    }
+
+    #[test]
+    fn move_and_group_lines_keep_their_order() {
+        let scenario = parse_scenario(&with_five_units(
+            "at 4 move 0 1 1\nat 4 group 2 2 1-2\nat 4 move 3 3 3\n",
+        ))
+        .expect("сценарий правильный");
+
+        let mut kinds = Vec::new();
+        for order in &scenario.orders {
+            match &order.action {
+                ScenarioAction::Move { .. } => kinds.push("move"),
+                ScenarioAction::MoveGroup { .. } => kinds.push("group"),
+            }
+        }
+        assert_eq!(kinds, vec!["move", "group", "move"]);
+    }
+
+    #[test]
+    fn group_line_errors_name_the_line() {
+        // Нет юнитов и нет точки: слов меньше, чем нужно.
+        for line in ["at 0 group 5 5", "at 0 group 5", "at 0 group"] {
+            assert_eq!(
+                error_of(&with_five_units(line)),
+                "line 9: expected 'at <tick> group <x> <y> <units...>'"
+            );
+        }
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 0 5")),
+            "line 9: group refers to unit 5, but the scenario has 5 units"
+        );
+        // Юнит, которого нет, внутри диапазона.
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 3-6")),
+            "line 9: group refers to unit 5, but the scenario has 5 units"
+        );
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 4-2")),
+            "line 9: unit range '4-2' goes backwards"
+        );
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 a-3")),
+            "line 9: 'a' is not a whole number from 0 up"
+        );
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 3-")),
+            "line 9: '' is not a whole number from 0 up"
+        );
+        assert_eq!(
+            error_of(&with_five_units("at 0 group 5 5 1-2-3")),
+            "line 9: '2-3' is not a whole number from 0 up"
+        );
+        assert_eq!(
+            error_of(&with_five_units("at 0 group x 5 0")),
+            "line 9: 'x' is not a whole coordinate"
         );
     }
 }

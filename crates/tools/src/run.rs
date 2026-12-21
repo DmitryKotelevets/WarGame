@@ -13,7 +13,7 @@
 //! юниты создаются до первого шага, приказы идут через
 //! `World::schedule_command`.
 
-use crate::scenario::Scenario;
+use crate::scenario::{Scenario, ScenarioAction};
 use sim::command::Command;
 use sim::hash::WorldHash;
 use sim::invariants::check_invariants;
@@ -54,12 +54,26 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
     // Все приказы ставятся в очередь заранее, до первого шага. Что номер
     // юнита существует, уже проверил `parse_scenario`; для сценария,
     // собранного в обход него, индексация ниже даст панику.
-    for scenario_move in &scenario.moves {
-        let command = Command::MoveTo {
-            unit: unit_ids[scenario_move.unit],
-            target: scenario_move.target,
+    for order in &scenario.orders {
+        let command = match &order.action {
+            ScenarioAction::Move { unit, target } => Command::MoveTo {
+                unit: unit_ids[*unit],
+                target: *target,
+            },
+            ScenarioAction::MoveGroup { units, target } => {
+                // Номера юнитов сценария в настоящие идентификаторы,
+                // в порядке строки.
+                let mut group_ids = Vec::new();
+                for unit in units {
+                    group_ids.push(unit_ids[*unit]);
+                }
+                Command::MoveGroup {
+                    units: group_ids,
+                    target: *target,
+                }
+            }
         };
-        world.schedule_command(scenario_move.tick, command);
+        world.schedule_command(order.tick, command);
     }
 
     world
@@ -93,7 +107,7 @@ pub fn run_scenario(scenario: &Scenario, map: &Map) -> RunSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::{ScenarioMove, parse_scenario};
+    use crate::scenario::{ScenarioOrder, parse_scenario};
     use sim::map::CellCoord;
     use sim::vec2::Vec2Fixed;
 
@@ -110,16 +124,20 @@ mod tests {
             ticks: 10,
             map_path: "maps/flat_64.txt".to_string(),
             units: vec![Vec2Fixed::from_ints(3, 4), Vec2Fixed::from_ints(-5, 6)],
-            moves: vec![
-                ScenarioMove {
+            orders: vec![
+                ScenarioOrder {
                     tick: Tick::from_raw(2),
-                    unit: 0,
-                    target: Vec2Fixed::from_ints(10, -20),
+                    action: ScenarioAction::Move {
+                        unit: 0,
+                        target: Vec2Fixed::from_ints(10, -20),
+                    },
                 },
-                ScenarioMove {
+                ScenarioOrder {
                     tick: Tick::from_raw(100),
-                    unit: 1,
-                    target: Vec2Fixed::from_ints(-30, 40),
+                    action: ScenarioAction::Move {
+                        unit: 1,
+                        target: Vec2Fixed::from_ints(-30, 40),
+                    },
                 },
             ],
         }
@@ -189,7 +207,7 @@ mod tests {
             ticks: 0,
             map_path: "no_such_file.txt".to_string(),
             units: Vec::new(),
-            moves: Vec::new(),
+            orders: Vec::new(),
         };
         // Карта не ровная и не 64 на 64: в мир должна попасть именно она.
         let mut map = Map::new(5, 7);
@@ -229,7 +247,7 @@ mod tests {
         // но остаётся в очереди и поэтому меняет хеш.
         let with_late_move = reference_scenario();
         let mut without = reference_scenario();
-        without.moves.truncate(1);
+        without.orders.truncate(1);
         assert_ne!(
             run_scenario(&with_late_move, &flat_map()).hash,
             run_scenario(&without, &flat_map()).hash
@@ -240,9 +258,9 @@ mod tests {
     fn move_makes_the_unit_travel() {
         // Без приказов юниты стоят, с приказом первый едет: хеши разные.
         let mut standing = reference_scenario();
-        standing.moves.clear();
+        standing.orders.clear();
         let mut moving = reference_scenario();
-        moving.moves.truncate(1);
+        moving.orders.truncate(1);
         assert_ne!(
             run_scenario(&moving, &flat_map()).hash,
             run_scenario(&standing, &flat_map()).hash
@@ -257,5 +275,92 @@ mod tests {
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario, &flat_map());
         assert_eq!(summary.hash, WorldHash::from_raw(0x3076_4ccc_cf6f_1f99));
+    }
+
+    /// Три юнита в ряд и приказы: одиночный, групповой, одиночный,
+    /// все на тик 1.
+    fn group_scenario() -> Scenario {
+        parse_scenario(
+            "seed 7\nticks 120\nmap maps/flat_64.txt\n\
+             unit 10 10\nunit 13 10\nunit 16 10\n\
+             at 1 move 0 5 5\n\
+             at 1 group 40 30 2 0-1\n\
+             at 1 move 2 6 6\n",
+        )
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn group_order_is_queued_as_one_command_in_file_order() {
+        let world = build_world(&group_scenario(), flat_map());
+        let ids: Vec<sim::unit::UnitId> = world.units.iter().map(|unit| unit.id).collect();
+
+        let mut commands = Vec::new();
+        for scheduled in world.commands.scheduled() {
+            assert_eq!(scheduled.tick, Tick::from_raw(1));
+            // `clone`: тест сравнивает копию команды, очередь остаётся
+            // у мира.
+            commands.push(scheduled.command.clone());
+        }
+        assert_eq!(
+            commands,
+            vec![
+                Command::MoveTo {
+                    unit: ids[0],
+                    target: Vec2Fixed::from_ints(5, 5),
+                },
+                // Юниты в порядке строки, диапазон раскрыт.
+                Command::MoveGroup {
+                    units: vec![ids[2], ids[0], ids[1]],
+                    target: Vec2Fixed::from_ints(40, 30),
+                },
+                Command::MoveTo {
+                    unit: ids[2],
+                    target: Vec2Fixed::from_ints(6, 6),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn group_scenario_gives_the_hash_of_a_world_built_by_hand() {
+        let mut world = World::new(7, flat_map());
+        let first = world.units.spawn(Vec2Fixed::from_ints(10, 10));
+        let second = world.units.spawn(Vec2Fixed::from_ints(13, 10));
+        let third = world.units.spawn(Vec2Fixed::from_ints(16, 10));
+        let tick = Tick::from_raw(1);
+        world.schedule_command(
+            tick,
+            Command::MoveTo {
+                unit: first,
+                target: Vec2Fixed::from_ints(5, 5),
+            },
+        );
+        world.schedule_command(
+            tick,
+            Command::MoveGroup {
+                units: vec![third, first, second],
+                target: Vec2Fixed::from_ints(40, 30),
+            },
+        );
+        world.schedule_command(
+            tick,
+            Command::MoveTo {
+                unit: third,
+                target: Vec2Fixed::from_ints(6, 6),
+            },
+        );
+        for _ in 0..120 {
+            world.step();
+        }
+
+        assert_eq!(
+            run_scenario(&group_scenario(), &flat_map()).hash,
+            world.hash()
+        );
+        // Проверка не пустая: групповой приказ применился, первый юнит
+        // уехал от своей точки одиночного приказа.
+        let moved = world.units.get(first).expect("юнит никто не удалял");
+        assert_ne!(moved.position, Vec2Fixed::from_ints(5, 5));
     }
 }

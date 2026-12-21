@@ -15,7 +15,12 @@
 //! map maps/flat_64.txt
 //! unit 3 4
 //! at 2 move 0 10 -20
+//! at 5 group 40 30 0 2 3 4
 //! ```
+//!
+//! Групповой приказ пишется одной строкой, номера юнитов по одному:
+//! диапазоны `A-B` сценария это удобство для человека, а реплей пишет
+//! ровно то, что было приказано.
 //!
 //! От карты в реплее только имя файла, а не содержимое: если файл
 //! карты после записи изменили, проверка сообщит, что хеш разошёлся,
@@ -31,7 +36,7 @@
 //! `tools` туда, откуда его увидит клиент.
 
 use crate::run::{RunSummary, run_scenario};
-use crate::scenario::{Scenario, parse_scenario};
+use crate::scenario::{Scenario, ScenarioAction, parse_scenario};
 use sim::fixed::Fixed;
 use sim::hash::WorldHash;
 use sim::map::Map;
@@ -78,14 +83,26 @@ pub fn write_replay(replay: &Replay) -> String {
 
     // Приказы идут в том же порядке, что в сценарии: приказы одного тика
     // применяются в порядке постановки, и перестановка изменила бы мир.
-    for scenario_move in &replay.scenario.moves {
-        let x = whole_coordinate(scenario_move.target.x);
-        let y = whole_coordinate(scenario_move.target.y);
-        text.push_str(&format!(
-            "at {} move {} {x} {y}\n",
-            scenario_move.tick.raw(),
-            scenario_move.unit
-        ));
+    for order in &replay.scenario.orders {
+        let tick = order.tick.raw();
+        match &order.action {
+            ScenarioAction::Move { unit, target } => {
+                let x = whole_coordinate(target.x);
+                let y = whole_coordinate(target.y);
+                text.push_str(&format!("at {tick} move {unit} {x} {y}\n"));
+            }
+            ScenarioAction::MoveGroup { units, target } => {
+                let x = whole_coordinate(target.x);
+                let y = whole_coordinate(target.y);
+                // Номера по одному, без диапазонов: реплей пишет ровно
+                // то, что было приказано, в том же порядке.
+                let mut numbers = Vec::new();
+                for unit in units {
+                    numbers.push(unit.to_string());
+                }
+                text.push_str(&format!("at {tick} group {x} {y} {}\n", numbers.join(" ")));
+            }
+        }
     }
 
     text
@@ -231,7 +248,7 @@ pub fn check_replay(replay: &Replay, map: &Map) -> Result<RunSummary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::ScenarioMove;
+    use crate::scenario::ScenarioOrder;
     use sim::tick::Tick;
     use sim::vec2::Vec2Fixed;
 
@@ -354,10 +371,12 @@ mod tests {
                 ticks: 1,
                 map_path: "maps/flat_64.txt".to_string(),
                 units: Vec::new(),
-                moves: vec![ScenarioMove {
+                orders: vec![ScenarioOrder {
                     tick: Tick::from_raw(0),
-                    unit: 5,
-                    target: Vec2Fixed::from_ints(1, 1),
+                    action: ScenarioAction::Move {
+                        unit: 5,
+                        target: Vec2Fixed::from_ints(1, 1),
+                    },
                 }],
             },
         };
@@ -468,5 +487,39 @@ mod tests {
         let mut replay = record(two_units(), &flat_map());
         replay.scenario.units[0].x = Fixed::from_ratio(1, 2);
         write_replay(&replay);
+    }
+
+    /// Сценарий с групповым приказом: три юнита, диапазон в строке.
+    fn with_group() -> Scenario {
+        parse_scenario(
+            "seed 7\nticks 120\nmap maps/flat_64.txt\n\
+             unit 10 10\nunit 13 10\nunit 16 10\n\
+             at 1 move 0 5 5\n\
+             at 1 group 40 -30 2 0-1\n",
+        )
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn group_order_is_written_as_one_line_without_ranges() {
+        let text = write_replay(&record(with_group(), &flat_map()));
+        assert!(
+            text.ends_with(
+                "unit 16 10\n\
+                 at 1 move 0 5 5\n\
+                 at 1 group 40 -30 2 0 1\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn replay_with_a_group_order_survives_write_and_parse_and_passes_the_check() {
+        let replay = record(with_group(), &flat_map());
+        let parsed = parse_replay(&write_replay(&replay)).expect("реплей правильный");
+        assert_eq!(parsed, replay);
+
+        let summary = check_replay(&parsed, &flat_map()).expect("реплей сходится");
+        assert_eq!(summary.hash, replay.hash);
     }
 }

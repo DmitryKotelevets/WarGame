@@ -176,7 +176,7 @@ fn scenario_summary(scenario: &Scenario) -> String {
         scenario.seed,
         scenario.map_path,
         scenario.units.len(),
-        scenario.moves.len(),
+        scenario.orders.len(),
         scenario.ticks
     )
 }

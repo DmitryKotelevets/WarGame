@@ -69,7 +69,7 @@ mod tests {
             ticks: 0,
             map_path: map_path.to_string(),
             units: Vec::new(),
-            moves: Vec::new(),
+            orders: Vec::new(),
         }
     }
 

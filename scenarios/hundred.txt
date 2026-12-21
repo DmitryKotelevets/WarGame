@@ -1,0 +1,116 @@
+# Групповой приказ (шаги 6.4 и 6.4.1): сто юнитов блоком 10 на 10
+# получают один приказ и едут в точку (100, 90). Места вокруг точки
+# им раздаёт симуляция; к концу прогона все стоят без наложений.
+# Критерий вехи 6: этот хеш сходится на трёх системах.
+# Ожидаемый хеш записан в crates/tools/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/hundred.txt
+
+seed 641
+ticks 800
+map maps/flat_64.txt
+
+# Блок 10 на 10 с шагом 3 от точки (20, 20): ряды снизу вверх,
+# в ряду слева направо. Номера 0-99.
+unit 20 20
+unit 23 20
+unit 26 20
+unit 29 20
+unit 32 20
+unit 35 20
+unit 38 20
+unit 41 20
+unit 44 20
+unit 47 20
+unit 20 23
+unit 23 23
+unit 26 23
+unit 29 23
+unit 32 23
+unit 35 23
+unit 38 23
+unit 41 23
+unit 44 23
+unit 47 23
+unit 20 26
+unit 23 26
+unit 26 26
+unit 29 26
+unit 32 26
+unit 35 26
+unit 38 26
+unit 41 26
+unit 44 26
+unit 47 26
+unit 20 29
+unit 23 29
+unit 26 29
+unit 29 29
+unit 32 29
+unit 35 29
+unit 38 29
+unit 41 29
+unit 44 29
+unit 47 29
+unit 20 32
+unit 23 32
+unit 26 32
+unit 29 32
+unit 32 32
+unit 35 32
+unit 38 32
+unit 41 32
+unit 44 32
+unit 47 32
+unit 20 35
+unit 23 35
+unit 26 35
+unit 29 35
+unit 32 35
+unit 35 35
+unit 38 35
+unit 41 35
+unit 44 35
+unit 47 35
+unit 20 38
+unit 23 38
+unit 26 38
+unit 29 38
+unit 32 38
+unit 35 38
+unit 38 38
+unit 41 38
+unit 44 38
+unit 47 38
+unit 20 41
+unit 23 41
+unit 26 41
+unit 29 41
+unit 32 41
+unit 35 41
+unit 38 41
+unit 41 41
+unit 44 41
+unit 47 41
+unit 20 44
+unit 23 44
+unit 26 44
+unit 29 44
+unit 32 44
+unit 35 44
+unit 38 44
+unit 41 44
+unit 44 44
+unit 47 44
+unit 20 47
+unit 23 47
+unit 26 47
+unit 29 47
+unit 32 47
+unit 35 47
+unit 38 47
+unit 41 47
+unit 44 47
+unit 47 47
+
+at 0 group 100 90 0-99

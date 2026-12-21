@@ -21,7 +21,7 @@ use sim::hash::WorldHash;
 use sim::map::Map;
 
 /// Сценарии репозитория и хеши, которые они должны давать.
-const REFERENCE_HASHES: [(&str, u64); 5] = [
+const REFERENCE_HASHES: [(&str, u64); 6] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0x3076_4ccc_cf6f_1f99),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -43,6 +43,10 @@ const REFERENCE_HASHES: [(&str, u64); 5] = [
     // Избегание: два встречных потока по 10 юнитов. Посчитан самой
     // программой (macOS, ARM) в шаге 6.3. Независимой сверки нет.
     ("streams.txt", 0x584e_586a_8d44_5878),
+    // Групповой приказ: сто юнитов едут в одну точку и встают блоком.
+    // Критерий вехи 6. Посчитан самой программой (macOS, ARM)
+    // в шаге 6.4.1. Независимой сверки нет.
+    ("hundred.txt", 0x1899_347c_90f7_151d),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -137,9 +141,9 @@ fn crossing_scenario_is_long_and_all_its_moves_come_due() {
     let (scenario, _map) = load("crossing.txt");
     assert_eq!(scenario.ticks, 600);
     assert_eq!(scenario.units.len(), 8);
-    assert!(scenario.moves.len() >= 20);
-    for scenario_move in &scenario.moves {
-        assert!(scenario_move.tick.raw() < scenario.ticks);
+    assert!(scenario.orders.len() >= 20);
+    for order in &scenario.orders {
+        assert!(order.tick.raw() < scenario.ticks);
     }
 }
 
@@ -154,4 +158,24 @@ fn example_map_scenario_runs_on_a_map_with_walls_and_hills() {
     for position in &scenario.units {
         assert!(map.cell_at(*position).is_some());
     }
+}
+
+#[test]
+fn hundred_scenario_is_one_group_order_and_everyone_arrives() {
+    let (scenario, map) = load("hundred.txt");
+    assert_eq!(scenario.units.len(), 100);
+    assert_eq!(scenario.orders.len(), 1);
+
+    // Прогон руками, а не `run_scenario`: нужен сам мир, а не сводка.
+    let mut world = crate::run::build_world(&scenario, map);
+    for _ in 0..scenario.ticks {
+        world.step();
+    }
+
+    // Все доехали и стоят: путь пуст у каждого, запросов пути не осталось.
+    assert_eq!(world.units.len(), 100);
+    for unit in world.units.iter() {
+        assert!(unit.path.is_empty(), "{:?} ещё едет", unit.id);
+    }
+    assert!(world.path_queue.is_empty());
 }
