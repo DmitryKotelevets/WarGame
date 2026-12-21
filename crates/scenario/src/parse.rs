@@ -11,6 +11,7 @@
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
 //! at 5 group 40 30 0 2-4 # на тике 5 юниты 0, 2, 3, 4 получают один
 //!                        # групповой приказ «идите в (40, 30)»
+//! at 7 spawn 20 30 vehicle # на тике 7 в точке (20, 30) создаётся техника
 //! ```
 //!
 //! В строке `group` точка стоит перед списком юнитов, потому что список
@@ -22,6 +23,12 @@
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
 //! до появления видов.
 //!
+//! Строка `spawn` создаёт юнит по ходу прогона командой симуляции
+//! (`sim::spawn`); вид необязателен, как в строке `unit`. Точка в стене
+//! или вне карты не ошибка сценария: такую команду симуляция пропустит.
+//! Номера такой юнит не получает, и приказать ему из сценария нельзя:
+//! приказы `move` и `group` называют только юнитов из строк `unit`.
+//!
 //! Всё после `#` это комментарий. Порядок строк не важен, кроме строк
 //! `unit`: юниты получают номера 0, 1, 2... по порядку этих строк,
 //! и приказы ссылаются на юнит по номеру.
@@ -32,7 +39,7 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: шесть видов строк не стоят
+//! Формат свой и разбирается вручную: семь видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
@@ -75,6 +82,9 @@ pub enum ScenarioAction {
         units: Vec<usize>,
         target: Vec2Fixed,
     },
+    /// Строка `at <tick> spawn <x> <y> [infantry|vehicle]`: «создать
+    /// юнит», станет `Command::SpawnUnit`.
+    Spawn { position: Vec2Fixed, kind: UnitKind },
 }
 
 /// Разобранный сценарий.
@@ -179,6 +189,12 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     order_lines.push(line_number);
                     continue;
                 }
+                // Создание юнита тоже: вид в конце необязателен.
+                if words.len() >= 3 && words[2] == "spawn" {
+                    orders.push(parse_spawn_order(&words, line_number)?);
+                    order_lines.push(line_number);
+                    continue;
+                }
                 if words.len() != 6 || words[2] != "move" {
                     return Err(format!(
                         "line {line_number}: expected 'at <tick> move <unit> <x> <y>'"
@@ -237,6 +253,12 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     check_unit_exists("group", *unit, units.len(), *line_number)?;
                 }
             }
+            ScenarioAction::Spawn {
+                position: _,
+                kind: _,
+            } => {
+                // Команда создания ни на какой юнит не ссылается.
+            }
         }
     }
 
@@ -290,6 +312,33 @@ fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder
         action: ScenarioAction::MoveGroup {
             units,
             target: Vec2Fixed::from_ints(x, y),
+        },
+    })
+}
+
+/// Строка `at <tick> spawn <x> <y> [infantry|vehicle]`, уже разбитая
+/// на слова.
+fn parse_spawn_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() != 5 && words.len() != 6 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> spawn <x> <y> [infantry|vehicle]'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let x = parse_coordinate(words[3], line_number)?;
+    let y = parse_coordinate(words[4], line_number)?;
+    // Без слова это пехотинец: то же правило, что у строки `unit`.
+    let kind = if words.len() == 6 {
+        parse_unit_kind(words[5], line_number)?
+    } else {
+        UnitKind::Infantry
+    };
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::Spawn {
+            position: Vec2Fixed::from_ints(x, y),
+            kind,
         },
     })
 }
@@ -662,6 +711,7 @@ mod tests {
         match &scenario.orders[0].action {
             ScenarioAction::MoveGroup { units, target: _ } => units.clone(),
             ScenarioAction::Move { .. } => panic!("ожидался групповой приказ"),
+            ScenarioAction::Spawn { .. } => panic!("ожидался групповой приказ"),
         }
     }
 
@@ -709,6 +759,7 @@ mod tests {
             match &order.action {
                 ScenarioAction::Move { .. } => kinds.push("move"),
                 ScenarioAction::MoveGroup { .. } => kinds.push("group"),
+                ScenarioAction::Spawn { .. } => kinds.push("spawn"),
             }
         }
         assert_eq!(kinds, vec!["move", "group", "move"]);
@@ -751,6 +802,98 @@ mod tests {
         assert_eq!(
             error_of(&with_five_units("at 0 group x 5 0")),
             "line 9: 'x' is not a whole coordinate"
+        );
+    }
+
+    /// Единственный приказ сценария с тремя строками заголовка и строкой
+    /// `line`.
+    fn only_order(line: &str) -> ScenarioOrder {
+        let text = format!("seed 1\nticks 9\nmap a.txt\n{line}\n");
+        let scenario = parse_scenario(&text).expect("сценарий правильный");
+        assert_eq!(scenario.orders.len(), 1);
+        scenario.orders[0].clone()
+    }
+
+    #[test]
+    fn spawn_line_is_parsed() {
+        assert_eq!(
+            only_order("at 5 spawn 10 20 vehicle"),
+            ScenarioOrder {
+                tick: Tick::from_raw(5),
+                action: ScenarioAction::Spawn {
+                    position: Vec2Fixed::from_ints(10, 20),
+                    kind: UnitKind::Vehicle,
+                },
+            }
+        );
+        // Без слова это пехотинец, как в строке `unit`.
+        assert_eq!(
+            only_order("at 0 spawn -3 -4   # комментарий"),
+            ScenarioOrder {
+                tick: Tick::from_raw(0),
+                action: ScenarioAction::Spawn {
+                    position: Vec2Fixed::from_ints(-3, -4),
+                    kind: UnitKind::Infantry,
+                },
+            }
+        );
+        assert_eq!(
+            only_order("at 7 spawn 1 2 infantry").action,
+            ScenarioAction::Spawn {
+                position: Vec2Fixed::from_ints(1, 2),
+                kind: UnitKind::Infantry,
+            }
+        );
+    }
+
+    #[test]
+    fn scenario_may_consist_of_spawn_lines_only() {
+        let scenario =
+            parse_scenario("seed 1\nticks 9\nmap a.txt\nat 0 spawn 1 1\nat 3 spawn 2 2\n")
+                .expect("сценарий правильный");
+        assert!(scenario.units.is_empty());
+        assert_eq!(scenario.orders.len(), 2);
+    }
+
+    #[test]
+    fn spawn_move_and_group_lines_keep_their_order() {
+        let scenario = parse_scenario(&with_five_units(
+            "at 4 move 0 1 1\nat 4 spawn 9 9 vehicle\nat 4 group 2 2 1 2\nat 4 spawn 8 8\n",
+        ))
+        .expect("сценарий правильный");
+        let mut kinds = Vec::new();
+        for order in &scenario.orders {
+            kinds.push(match &order.action {
+                ScenarioAction::Move { .. } => "move",
+                ScenarioAction::MoveGroup { .. } => "group",
+                ScenarioAction::Spawn { .. } => "spawn",
+            });
+        }
+        assert_eq!(kinds, vec!["move", "spawn", "group", "spawn"]);
+    }
+
+    #[test]
+    fn spawn_line_errors_name_the_line() {
+        let head = "seed 1\nticks 9\nmap a.txt\n";
+        let expected = "line 4: expected 'at <tick> spawn <x> <y> [infantry|vehicle]'";
+        // Мало слов и много слов.
+        assert_eq!(error_of(&format!("{head}at 1 spawn 5\n")), expected);
+        assert_eq!(error_of(&format!("{head}at 1 spawn\n")), expected);
+        assert_eq!(
+            error_of(&format!("{head}at 1 spawn 5 6 vehicle extra\n")),
+            expected
+        );
+        assert_eq!(
+            error_of(&format!("{head}at 1 spawn x 6\n")),
+            "line 4: 'x' is not a whole coordinate"
+        );
+        assert_eq!(
+            error_of(&format!("{head}at soon spawn 5 6\n")),
+            "line 4: 'soon' is not a whole number from 0 up"
+        );
+        assert_eq!(
+            error_of(&format!("{head}at 1 spawn 5 6 tank\n")),
+            "line 4: unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
         );
     }
 }

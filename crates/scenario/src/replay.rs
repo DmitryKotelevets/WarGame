@@ -16,6 +16,7 @@
 //! unit 3 4 infantry
 //! at 2 move 0 10 -20
 //! at 5 group 40 30 0 2 3 4
+//! at 7 spawn 20 30 vehicle
 //! ```
 //!
 //! Вид юнита в строке `unit` пишется всегда, хотя сценарий разрешает
@@ -29,9 +30,9 @@
 //!
 //! Отдельного формата нет намеренно: сценарий и реплей описывают одно
 //! и то же, и второй разбор тех же строк был бы повторением. Строки
-//! `unit` остаются в реплее: это юниты, стоящие до первого тика. Команда
-//! «создать юнит» в симуляции есть (`sim::spawn`, шаг 6.6), но строки
-//! для неё в сценарии и реплее пока нет (шаг 6.6.1).
+//! `unit` остаются в реплее: это юниты, стоящие до первого тика. Юниты,
+//! созданные по ходу прогона, записаны строками `at <tick> spawn`,
+//! тоже всегда с видом.
 //!
 //! Записывать пока можно только прогон сценария: приказы игрока из клиента
 //! в реплей ещё не попадают. Крейт `scenario` клиенту виден, так что
@@ -106,6 +107,13 @@ pub fn write_replay(replay: &Replay) -> String {
                     numbers.push(unit.to_string());
                 }
                 text.push_str(&format!("at {tick} group {x} {y} {}\n", numbers.join(" ")));
+            }
+            ScenarioAction::Spawn { position, kind } => {
+                let x = whole_coordinate(position.x);
+                let y = whole_coordinate(position.y);
+                // Вид пишется всегда, как в строке `unit`.
+                let kind = sim::world_dump::kind_text(*kind);
+                text.push_str(&format!("at {tick} spawn {x} {y} {kind}\n"));
             }
         }
     }
@@ -565,5 +573,34 @@ mod tests {
 
         let summary = check_replay(&parsed, &flat_map()).expect("реплей сходится");
         assert_eq!(summary.hash, replay.hash);
+    }
+
+    /// Сценарий со строками `spawn`: один юнит с начала, двое появляются.
+    fn with_spawns() -> Scenario {
+        parse_scenario(
+            "seed 9\nticks 60\nmap maps/flat_64.txt\nunit 10 10 vehicle\n\
+             at 0 move 0 30 30\nat 4 spawn 20 20\nat 4 spawn 20 20 vehicle\n",
+        )
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn spawn_order_is_written_with_its_kind() {
+        let text = write_replay(&record(with_spawns(), &flat_map()));
+        assert!(
+            text.ends_with(
+                "at 0 move 0 30 30\nat 4 spawn 20 20 infantry\nat 4 spawn 20 20 vehicle\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn replay_with_spawn_orders_survives_write_and_parse_and_passes_the_check() {
+        let replay = record(with_spawns(), &flat_map());
+        let read_back = parse_replay(&write_replay(&replay)).expect("реплей правильный");
+        assert_eq!(read_back, replay);
+        let summary = check_replay(&read_back, &flat_map()).expect("реплей сходится");
+        assert_eq!(summary.unit_count, 3);
     }
 }

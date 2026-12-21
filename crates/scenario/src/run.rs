@@ -72,6 +72,10 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
                     target: *target,
                 }
             }
+            ScenarioAction::Spawn { position, kind } => Command::SpawnUnit {
+                kind: *kind,
+                position: *position,
+            },
         };
         world.schedule_command(order.tick, command);
     }
@@ -430,5 +434,81 @@ mod tests {
         // уехал от своей точки одиночного приказа.
         let moved = world.units.get(first).expect("юнит никто не удалял");
         assert_ne!(moved.position, Vec2Fixed::from_ints(5, 5));
+    }
+
+    /// Сценарий на ровной карте: один юнит с начала и строки `orders`.
+    fn spawn_scenario(orders: &str) -> Scenario {
+        let text = format!("seed 3\nticks 40\nmap maps/flat_64.txt\nunit 10 10\n{orders}");
+        parse_scenario(&text).expect("сценарий правильный")
+    }
+
+    #[test]
+    fn spawn_line_is_queued_as_a_spawn_command() {
+        let scenario = spawn_scenario("at 5 spawn 30 20 vehicle\nat 5 spawn 40 20\n");
+        let world = build_world(&scenario, flat_map());
+        // До первого шага в мире только юнит из строки `unit`.
+        assert_eq!(world.units.len(), 1);
+
+        let mut queued = Vec::new();
+        for scheduled in world.commands.scheduled() {
+            queued.push((scheduled.tick.raw(), scheduled.command.clone()));
+        }
+        assert_eq!(
+            queued,
+            vec![
+                (
+                    5,
+                    Command::SpawnUnit {
+                        kind: UnitKind::Vehicle,
+                        position: Vec2Fixed::from_ints(30, 20),
+                    }
+                ),
+                (
+                    5,
+                    Command::SpawnUnit {
+                        kind: UnitKind::Infantry,
+                        position: Vec2Fixed::from_ints(40, 20),
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn run_ends_with_more_units_than_unit_lines() {
+        let scenario = spawn_scenario("at 5 spawn 30 20 vehicle\nat 20 spawn 40 20\n");
+        let summary = run_scenario(&scenario, &flat_map());
+        assert_eq!(scenario.units.len(), 1);
+        assert_eq!(summary.unit_count, 3);
+    }
+
+    #[test]
+    fn spawn_into_a_wall_is_skipped_and_the_run_goes_on() {
+        let mut map = flat_map();
+        // Клетка (15, 10) это точки от 30 до 32 по x и от 20 до 22 по y.
+        map.set_passable(CellCoord { x: 15, y: 10 }, false);
+        let scenario = spawn_scenario("at 5 spawn 31 21 vehicle\nat 6 spawn 40 20\n");
+        let summary = run_scenario(&scenario, &map);
+        assert_eq!(summary.tick.raw(), 40);
+        assert_eq!(summary.unit_count, 2);
+    }
+
+    #[test]
+    fn spawn_scenario_gives_the_hash_of_a_world_built_by_hand() {
+        let scenario = spawn_scenario("at 5 spawn 30 20 vehicle\n");
+
+        let mut world = World::new(3, flat_map());
+        world.units.spawn(Vec2Fixed::from_ints(10, 10));
+        world.schedule_command(
+            sim::tick::Tick::from_raw(5),
+            Command::SpawnUnit {
+                kind: UnitKind::Vehicle,
+                position: Vec2Fixed::from_ints(30, 20),
+            },
+        );
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(run_scenario(&scenario, &flat_map()).hash, world.hash());
     }
 }
