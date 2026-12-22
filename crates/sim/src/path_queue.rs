@@ -1,25 +1,35 @@
 //! Очередь запросов пути с пределом работы на тик.
 //!
-//! Приказ «иди в точку» не считает путь сам: он ставит сюда запрос
-//! «юниту нужен путь до точки». Система `process_path_requests` каждый
-//! тик обслуживает запросы по порядку прихода и раскрывает на всех
-//! вместе не больше `PATH_CELLS_PER_TICK` клеток. Поиск, который
-//! не уложился, остаётся начатым и продолжается в следующем тике с того
-//! же места (`PathSearch`). Поэтому время тика не зависит от того,
-//! сколько приказов пришло и насколько трудны пути.
+//! Приказ не считает путь сам: он ставит сюда запрос. Запросы бывают
+//! двух видов (`Waiting`): личный, «юниту нужен путь до точки», и
+//! групповой, «группе нужны пути до мест в строю». Личный ищет путь
+//! поиском `PathSearch`; групповой одним поиском на всех, как именно,
+//! описано в `group_request.rs`.
+//!
+//! Система `process_path_requests` каждый тик обслуживает запросы
+//! по порядку прихода и раскрывает на всех вместе не больше
+//! `PATH_CELLS_PER_TICK` клеток. Поиск, который не уложился, остаётся
+//! начатым и продолжается в следующем тике с того же места. Поэтому
+//! время тика не зависит от того, сколько приказов пришло и насколько
+//! трудны пути.
 //!
 //! Правила:
-//! - у юнита не больше одного запроса: новый приказ убирает прежний
-//!   запрос и встаёт в конец очереди;
-//! - пока запрос ждёт, юнит стоит: путь у него очищен приказом. Поиск
-//!   идёт от места, где юнит и будет, когда путь придёт;
-//! - начатый поиск бывает только у первого запроса в очереди;
+//! - юнит ждёт путь не больше чем в одном запросе, личном или групповом:
+//!   новый приказ убирает его из прежнего. Новый запрос встаёт в конец
+//!   очереди;
+//! - порядок один на оба вида. Если бы группы шли первыми, частые
+//!   групповые приказы могли бы не пускать одиночные сколько угодно
+//!   долго;
+//! - пока запрос ждёт, юнит стоит: путь у него очищен приказом;
+//! - начатая работа бывает только у первого запроса в очереди;
 //! - бюджет, оставшийся после готового пути, достаётся следующему
 //!   запросу в том же тике. Пока бюджета хватает, путь готов в тике
 //!   приказа, и юнит в том же тике делает первый шаг.
 //!
-//! В предел входит только поиск по клеткам. Сглаживание готового пути
-//! делается сверх него: оно намного дешевле поиска.
+//! В предел клеток входит только поиск. Сглаживание одного готового пути
+//! делается сверх него: оно намного дешевле поиска. Групповой поиск
+//! отдаёт сотни путей сразу, поэтому у их раздачи свой предел,
+//! `GROUP_PATHS_PER_TICK`.
 //!
 //! Хеш. В хеш входят запросы и, для начатого поиска, его старт, цель
 //! и число раскрытых клеток. Рабочие списки поиска в хеш не пишутся:
@@ -27,6 +37,7 @@
 //! клеток, а запись их целиком стоила бы трёх обходов карты на каждый
 //! хеш.
 
+use crate::group_request::{GroupRequest, GroupWork};
 use crate::hash::StateHasher;
 use crate::map::{CellCoord, Map};
 use crate::pathfinding::{PathSearch, SearchStep};
@@ -40,6 +51,14 @@ use crate::world::World;
 /// тика на многих юнитах. На карте 32 на 32 это любой поиск целиком.
 pub const PATH_CELLS_PER_TICK: u32 = 2000;
 
+/// Сколько юнитов за один тик получают путь от групповых поисков,
+/// на все группы вместе. Ограничивает сглаживание путей.
+///
+/// Измерено в шаге 6.8.4 (`benches/big_map.rs`), карта 256 на 256
+/// клеток, 300 юнитов: при 50 самый долгий тик до 1,6 мс, при 100 уже
+/// 3,2 мс при цели 2 мс, а при 25 группа ждёт заметно дольше.
+pub const GROUP_PATHS_PER_TICK: u32 = 50;
+
 /// Запрос пути: юниту `unit` нужен путь от места, где он стоит,
 /// до точки `target`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,13 +67,35 @@ pub struct PathRequest {
     pub target: Vec2Fixed,
 }
 
+/// Элемент очереди: личный или групповой запрос.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Waiting {
+    Unit(PathRequest),
+    Group(GroupRequest),
+}
+
+/// Начатая работа по первому запросу. Вид тот же, что у запроса:
+/// это проверяет `check_invariants`.
+enum ActiveSearch {
+    Unit(PathSearch),
+    Group(GroupWork),
+}
+
+/// Чем кончилось обслуживание первого запроса.
+enum Served {
+    /// Запрос обслужен и убран: можно браться за следующий.
+    Done,
+    /// Предел тика исчерпан, запрос остаётся первым.
+    LimitReached,
+}
+
 /// Очередь запросов пути. Лежит в `World`.
 pub struct PathQueue {
     /// Запросы по порядку прихода: первым обслуживается первый.
-    requests: Vec<PathRequest>,
-    /// Начатый и не оконченный поиск для первого запроса. `None`:
+    requests: Vec<Waiting>,
+    /// Начатая и не оконченная работа по первому запросу. `None`:
     /// очередь пуста или первый запрос ещё не начат.
-    active: Option<PathSearch>,
+    active: Option<ActiveSearch>,
 }
 
 impl PathQueue {
@@ -66,7 +107,7 @@ impl PathQueue {
         }
     }
 
-    /// Сколько запросов ждёт.
+    /// Сколько запросов ждёт. Группа это один запрос.
     pub fn len(&self) -> usize {
         self.requests.len()
     }
@@ -77,42 +118,91 @@ impl PathQueue {
     }
 
     /// Запросы по порядку обслуживания.
-    pub fn requests(&self) -> &[PathRequest] {
+    pub fn requests(&self) -> &[Waiting] {
         &self.requests
     }
 
     /// Сколько клеток уже раскрыл начатый поиск. `None`: начатого
     /// поиска нет.
     pub fn active_search_expanded(&self) -> Option<u32> {
-        // `as_ref` даёт `Option` со ссылкой на поиск, `map` применяет
-        // функцию к тому, что внутри, а `None` оставляет как есть.
-        self.active.as_ref().map(|search| search.expanded())
-    }
-
-    /// Ставит запрос в конец очереди. Прежний запрос того же юнита
-    /// убирается; если по нему уже шёл поиск, поиск бросается.
-    pub fn add(&mut self, request: PathRequest) {
-        // `position` ищет номер первого элемента, для которого условие
-        // верно. Больше одного запроса у юнита не бывает.
-        let previous = self
-            .requests
-            .iter()
-            .position(|waiting| waiting.unit == request.unit);
-        match previous {
-            Some(0) => self.remove_first(),
-            Some(index) => {
-                self.requests.remove(index);
-            }
-            None => {}
+        match &self.active {
+            Some(ActiveSearch::Unit(search)) => Some(search.expanded()),
+            Some(ActiveSearch::Group(work)) => Some(work.expanded()),
+            None => None,
         }
-        self.requests.push(request);
     }
 
-    /// Убирает первый запрос вместе с его поиском: запрос обслужен
-    /// или отменён.
-    fn remove_first(&mut self) {
-        self.requests.remove(0);
-        self.active = None;
+    /// Поиск первой группы окончен, и её юнитам раздаются пути.
+    pub fn is_handing_out(&self) -> bool {
+        match &self.active {
+            Some(ActiveSearch::Group(work)) => work.is_handing_out(),
+            Some(ActiveSearch::Unit(_)) | None => false,
+        }
+    }
+
+    /// Юниты, которые ждут путь, во всех запросах по порядку.
+    pub fn waiting_units(&self) -> Vec<UnitId> {
+        let mut units = Vec::new();
+        for waiting in &self.requests {
+            match waiting {
+                Waiting::Unit(request) => units.push(request.unit),
+                Waiting::Group(group) => {
+                    for member in &group.members {
+                        units.push(member.unit);
+                    }
+                }
+            }
+        }
+        units
+    }
+
+    /// Ставит личный запрос в конец очереди. Прежний запрос того же
+    /// юнита убирается; если по нему уже шёл поиск, поиск бросается.
+    pub fn add(&mut self, request: PathRequest) {
+        self.forget_unit(request.unit);
+        self.requests.push(Waiting::Unit(request));
+    }
+
+    /// Ставит групповой запрос в конец очереди. Каждый его юнит убирается
+    /// из прежнего запроса. Группа без юнитов не ставится: ждать некому.
+    pub fn add_group(&mut self, group: GroupRequest) {
+        for member in &group.members {
+            self.forget_unit(member.unit);
+        }
+        if !group.members.is_empty() {
+            self.requests.push(Waiting::Group(group));
+        }
+    }
+
+    /// Убирает юнит из запроса, в котором он ждёт. Запрос, где больше
+    /// никого не осталось, уходит из очереди.
+    fn forget_unit(&mut self, unit: UnitId) {
+        for index in 0..self.requests.len() {
+            let nobody_waits = match &mut self.requests[index] {
+                Waiting::Unit(request) => request.unit == unit,
+                Waiting::Group(group) => {
+                    // `retain` оставляет в списке тех, для кого условие
+                    // верно. Начатый поиск группы продолжается: остальным
+                    // он нужен.
+                    group.members.retain(|member| member.unit != unit);
+                    group.members.is_empty()
+                }
+            };
+            if nobody_waits {
+                self.remove(index);
+                // Больше одного запроса у юнита не бывает.
+                return;
+            }
+        }
+    }
+
+    /// Убирает запрос с номером `index`: он обслужен или отменён.
+    /// Вместе с первым запросом уходит и начатая по нему работа.
+    fn remove(&mut self, index: usize) {
+        self.requests.remove(index);
+        if index == 0 {
+            self.active = None;
+        }
     }
 
     /// Записывает очередь в хеш мира.
@@ -128,21 +218,32 @@ impl PathQueue {
         // Сначала число запросов: иначе конец очереди нельзя было бы
         // отличить от того, что записано в хеш после неё.
         hasher.write_u64(request_count);
-        for request in requests {
-            let PathRequest { unit, target } = *request;
-            let UnitId { index, generation } = unit;
-            let Vec2Fixed { x, y } = target;
-            hasher.write_u32(index);
-            hasher.write_u32(generation);
-            hasher.write_i64(x.raw());
-            hasher.write_i64(y.raw());
+        for waiting in requests {
+            // Номер варианта это часть формата хеша, как у команд.
+            match waiting {
+                Waiting::Unit(request) => {
+                    hasher.write_u8(0);
+                    let PathRequest { unit, target } = *request;
+                    let UnitId { index, generation } = unit;
+                    let Vec2Fixed { x, y } = target;
+                    hasher.write_u32(index);
+                    hasher.write_u32(generation);
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
+                }
+                Waiting::Group(group) => {
+                    hasher.write_u8(1);
+                    group.hash_into(hasher);
+                }
+            }
         }
 
         // Начатый поиск: старт, цель и сколько клеток раскрыто.
         // Остальное его состояние из этого однозначно следует
-        // (см. начало файла).
+        // (см. начало файла). Вид работы не пишется: он тот же, что
+        // у первого запроса.
         match active {
-            Some(search) => {
+            Some(ActiveSearch::Unit(search)) => {
                 hasher.write_bool(true);
                 let CellCoord { x, y } = search.start();
                 hasher.write_u32(x);
@@ -152,32 +253,55 @@ impl PathQueue {
                 hasher.write_u32(y);
                 hasher.write_u32(search.expanded());
             }
+            Some(ActiveSearch::Group(work)) => {
+                hasher.write_bool(true);
+                work.hash_into(hasher);
+            }
             None => hasher.write_bool(false),
         }
     }
 
     /// Проверяет правила очереди. Нарушение это паника.
     pub fn check_invariants(&self, map: &Map) {
-        // Каждая пара запросов сравнивается один раз. Запросов бывает
+        for waiting in &self.requests {
+            if let Waiting::Group(group) = waiting
+                && group.members.is_empty()
+            {
+                panic!("PathQueue: a group request without units");
+            }
+        }
+
+        // Каждая пара ждущих юнитов сравнивается один раз. Их бывает
         // не больше, чем юнитов, а проверка идёт только в отладочной
         // сборке.
-        for (index, request) in self.requests.iter().enumerate() {
-            for later in &self.requests[index + 1..] {
-                if later.unit == request.unit {
-                    panic!("PathQueue: two requests for one unit {:?}", request.unit);
+        let units = self.waiting_units();
+        for (index, unit) in units.iter().enumerate() {
+            for later in &units[index + 1..] {
+                if later == unit {
+                    panic!("PathQueue: two requests for one unit {unit:?}");
                 }
             }
         }
 
-        if let Some(search) = &self.active {
-            if self.requests.is_empty() {
-                panic!("PathQueue: a search is in progress but the queue is empty");
+        match (&self.active, self.requests.first()) {
+            (None, _)
+            | (Some(ActiveSearch::Unit(_)), Some(Waiting::Unit(_)))
+            | (Some(ActiveSearch::Group(_)), Some(Waiting::Group(_))) => {}
+            (Some(_), None) => {
+                panic!("PathQueue: a search is in progress but the queue is empty")
             }
+            (Some(ActiveSearch::Unit(_)), Some(Waiting::Group(_)))
+            | (Some(ActiveSearch::Group(_)), Some(Waiting::Unit(_))) => {
+                panic!("PathQueue: the search in progress is not of the kind of the first request")
+            }
+        }
+
+        if let Some(expanded) = self.active_search_expanded() {
             let cell_count = map.size_x() * map.size_y();
-            if search.expanded() > cell_count {
+            if expanded > cell_count {
                 panic!(
-                    "PathQueue: the search expanded {} cells, the map has only {cell_count}",
-                    search.expanded()
+                    "PathQueue: the search expanded {expanded} cells, \
+                     the map has only {cell_count}"
                 );
             }
         }
@@ -200,77 +324,139 @@ pub fn process_path_requests(world: &mut World) {
 /// на все запросы вместе. Отдельная функция, чтобы тесты могли задать
 /// маленький бюджет на маленькой карте.
 pub fn process_with_budget(world: &mut World, budget: u32) {
-    let mut budget_left = budget;
+    process_with_limits(world, budget, GROUP_PATHS_PER_TICK);
+}
+
+/// То же с обоими пределами: не больше `cells` раскрытых клеток
+/// и не больше `group_paths` юнитов, получивших путь в группах.
+pub fn process_with_limits(world: &mut World, cells: u32, group_paths: u32) {
+    let mut cells_left = cells;
+    let mut paths_left = group_paths;
 
     loop {
-        let request = match world.path_queue.requests.first() {
-            Some(request) => *request,
+        let served = match world.path_queue.requests.first() {
+            Some(Waiting::Unit(request)) => {
+                // Копия: дальше очередь меняется, и ссылку в неё держать
+                // нельзя.
+                let request = *request;
+                serve_unit(world, request, &mut cells_left)
+            }
+            Some(Waiting::Group(_)) => serve_group(world, &mut cells_left, &mut paths_left),
             // Очередь пуста: работы нет.
             None => return,
         };
+        match served {
+            Served::Done => {}
+            Served::LimitReached => return,
+        }
+    }
+}
 
-        let unit = match world.units.get_mut(request.unit) {
-            Some(unit) => unit,
-            None => {
-                // Юнита уже нет: он погиб, пока запрос ждал. Это обычный
-                // случай, запрос выбрасывается.
-                world.path_queue.remove_first();
-                continue;
-            }
-        };
+/// Обслуживает личный запрос, первый в очереди.
+fn serve_unit(world: &mut World, request: PathRequest, cells_left: &mut u32) -> Served {
+    let unit = match world.units.get_mut(request.unit) {
+        Some(unit) => unit,
+        None => {
+            // Юнита уже нет: он погиб, пока запрос ждал. Это обычный
+            // случай, запрос выбрасывается.
+            world.path_queue.remove(0);
+            return Served::Done;
+        }
+    };
 
-        let search = match world.path_queue.active.as_mut() {
-            // Поиск начат в прошлом тике: продолжаем.
-            Some(search) => search,
-            None => {
-                let start = world.map.cell_at(unit.position);
-                let goal = world.map.cell_at(request.target);
-                match (start, goal) {
-                    // `insert` кладёт значение в `Option` и возвращает
-                    // ссылку на него.
-                    (Some(start), Some(goal)) => world
-                        .path_queue
-                        .active
-                        .insert(PathSearch::new(&world.map, start, goal)),
-                    (None, _) | (_, None) => {
-                        // Вне карты сетки нет: юнит идёт по прямой
-                        // (временное правило, см. `unit_path.rs`).
-                        // Искать нечего, бюджет не тратится.
-                        unit.path = vec![request.target];
-                        world.path_queue.remove_first();
-                        continue;
-                    }
-                }
+    if world.path_queue.active.is_none() {
+        let start = world.map.cell_at(unit.position);
+        let goal = world.map.cell_at(request.target);
+        match (start, goal) {
+            (Some(start), Some(goal)) => {
+                let search = PathSearch::new(&world.map, start, goal);
+                world.path_queue.active = Some(ActiveSearch::Unit(search));
             }
-        };
-
-        let expanded_before = search.expanded();
-        let step = search.advance(&world.map, budget_left);
-        budget_left -= search.expanded() - expanded_before;
-
-        match step {
-            SearchStep::Found(cells) => {
-                unit.path = points_from_cells(&world.map, &cells, request.target);
-                world.path_queue.remove_first();
-            }
-            SearchStep::NoPath => {
-                // Цель в стене или до неё не дойти. Юнит остаётся
-                // стоять: путь у него очищен ещё приказом.
-                world.path_queue.remove_first();
-            }
-            SearchStep::NotFinished => {
-                // Бюджет тика кончился. Поиск остаётся начатым
-                // и продолжится в следующем тике.
-                return;
+            (None, _) | (_, None) => {
+                // Вне карты сетки нет: юнит идёт по прямой
+                // (временное правило, см. `unit_path.rs`).
+                // Искать нечего, бюджет не тратится.
+                unit.path = vec![request.target];
+                world.path_queue.remove(0);
+                return Served::Done;
             }
         }
     }
+    let search = match &mut world.path_queue.active {
+        Some(ActiveSearch::Unit(search)) => search,
+        Some(ActiveSearch::Group(_)) | None => {
+            panic!("serve_unit: the first request has no unit search")
+        }
+    };
+
+    let expanded_before = search.expanded();
+    let step = search.advance(&world.map, *cells_left);
+    *cells_left -= search.expanded() - expanded_before;
+
+    match step {
+        SearchStep::Found(cells) => {
+            unit.path = points_from_cells(&world.map, &cells, request.target);
+            world.path_queue.remove(0);
+            Served::Done
+        }
+        SearchStep::NoPath => {
+            // Цель в стене или до неё не дойти. Юнит остаётся
+            // стоять: путь у него очищен ещё приказом.
+            world.path_queue.remove(0);
+            Served::Done
+        }
+        // Бюджет тика кончился. Поиск остаётся начатым и продолжится
+        // в следующем тике.
+        SearchStep::NotFinished => Served::LimitReached,
+    }
+}
+
+/// Обслуживает групповой запрос, первый в очереди: ведёт поиск, а когда
+/// он окончен, раздаёт пути.
+fn serve_group(world: &mut World, cells_left: &mut u32, paths_left: &mut u32) -> Served {
+    // Отдельные ссылки на части очереди: запрос и работа по нему нужны
+    // одновременно, и компилятор должен видеть, что это разные поля.
+    let PathQueue { requests, active } = &mut world.path_queue;
+    let group = match requests.first_mut() {
+        Some(Waiting::Group(group)) => group,
+        Some(Waiting::Unit(_)) | None => {
+            panic!("serve_group: the first request is not a group")
+        }
+    };
+    if active.is_none() {
+        let work = GroupWork::new(&world.map, &world.units, group);
+        *active = Some(ActiveSearch::Group(work));
+    }
+    let work = match active {
+        Some(ActiveSearch::Group(work)) => work,
+        Some(ActiveSearch::Unit(_)) | None => {
+            panic!("serve_group: the first request has no group search")
+        }
+    };
+
+    if !work.advance(&world.map, cells_left) {
+        return Served::LimitReached;
+    }
+    let left_without_path = work.hand_out(&world.map, &mut world.units, group, paths_left);
+
+    let served = if group.members.is_empty() {
+        world.path_queue.remove(0);
+        Served::Done
+    } else {
+        Served::LimitReached
+    };
+    // Кому групповой путь не достался, тот ищет сам, в конце очереди.
+    for request in left_without_path {
+        world.path_queue.add(request);
+    }
+    served
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::{Command, apply_commands};
+    use crate::group_request::GroupMember;
     use crate::invariants::check_invariants;
     use crate::test_maps::map_from;
     use crate::tick::Tick;
@@ -318,10 +504,10 @@ mod tests {
 
         assert_eq!(
             world.path_queue.requests(),
-            &[PathRequest {
+            &[Waiting::Unit(PathRequest {
                 unit: id,
                 target: point(11, 1)
-            }]
+            })]
         );
         assert_eq!(path_of(&world, id), Vec::new());
     }
@@ -398,7 +584,13 @@ mod tests {
         assert_eq!(path_of(&world, first), vec![point(11, 1)]);
         assert_eq!(path_of(&world, second), Vec::new());
         assert_eq!(world.path_queue.len(), 1);
-        assert_eq!(world.path_queue.requests()[0].unit, second);
+        assert_eq!(
+            world.path_queue.requests(),
+            &[Waiting::Unit(PathRequest {
+                unit: second,
+                target: point(11, 5)
+            })]
+        );
         assert_eq!(world.path_queue.active_search_expanded(), Some(2));
 
         // Второму осталось четыре клетки.
@@ -446,10 +638,10 @@ mod tests {
 
         assert_eq!(
             world.path_queue.requests(),
-            &[PathRequest {
+            &[Waiting::Unit(PathRequest {
                 unit: id,
                 target: point(1, 11)
-            }]
+            })]
         );
         assert_eq!(world.path_queue.active_search_expanded(), None);
 
@@ -473,13 +665,7 @@ mod tests {
         // Новый приказ второму: чужой начатый поиск не тронут.
         order(&mut world, second, point(11, 7));
 
-        let units: Vec<UnitId> = world
-            .path_queue
-            .requests()
-            .iter()
-            .map(|request| request.unit)
-            .collect();
-        assert_eq!(units, vec![first, third, second]);
+        assert_eq!(world.path_queue.waiting_units(), vec![first, third, second]);
         assert_eq!(world.path_queue.active_search_expanded(), Some(2));
     }
 
@@ -661,8 +847,8 @@ mod tests {
             target: point(11, 1),
         };
         // В обход `add`: он бы убрал первый запрос.
-        world.path_queue.requests.push(request);
-        world.path_queue.requests.push(request);
+        world.path_queue.requests.push(Waiting::Unit(request));
+        world.path_queue.requests.push(Waiting::Unit(request));
         check_invariants(&world);
     }
 
@@ -674,6 +860,91 @@ mod tests {
         order(&mut world, id, point(11, 1));
         let unit = world.units.get_mut(id).expect("юнит только что создан");
         unit.path = vec![point(3, 3)];
+        check_invariants(&world);
+    }
+
+    /// Запрос на группу из юнитов с местами; точка поиска `target`.
+    fn group(target: Vec2Fixed, members: &[(UnitId, Vec2Fixed)]) -> GroupRequest {
+        let mut list = Vec::new();
+        for (unit, place) in members {
+            list.push(GroupMember {
+                unit: *unit,
+                place: *place,
+            });
+        }
+        GroupRequest {
+            target,
+            members: list,
+        }
+    }
+
+    #[test]
+    fn unit_and_group_requests_are_served_in_the_order_they_came() {
+        let mut world = open_world();
+        let first = world.units.spawn(point(1, 1));
+        let grouped = world.units.spawn(point(1, 5));
+        let last = world.units.spawn(point(1, 9));
+        order(&mut world, first, point(11, 1));
+        world
+            .path_queue
+            .add_group(group(point(11, 5), &[(grouped, point(11, 5))]));
+        order(&mut world, last, point(11, 9));
+
+        // Каждому нужно шесть клеток. Остаток бюджета первого тратит
+        // группа, остаток группы третий.
+        process_with_budget(&mut world, 8);
+        assert_eq!(path_of(&world, first), vec![point(11, 1)]);
+        assert_eq!(path_of(&world, grouped), Vec::new());
+        assert_eq!(world.path_queue.active_search_expanded(), Some(2));
+
+        process_with_budget(&mut world, 5);
+        assert_eq!(path_of(&world, grouped), vec![point(11, 5)]);
+        assert_eq!(path_of(&world, last), Vec::new());
+        assert_eq!(world.path_queue.active_search_expanded(), Some(1));
+
+        process_with_budget(&mut world, 5);
+        assert_eq!(path_of(&world, last), vec![point(11, 9)]);
+        assert!(world.path_queue.is_empty());
+    }
+
+    #[test]
+    fn group_without_units_is_not_queued() {
+        let mut world = open_world();
+        world.path_queue.add_group(group(point(5, 5), &[]));
+        assert!(world.path_queue.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "two requests for one unit")]
+    fn unit_in_a_group_and_in_its_own_request_breaks_the_invariants() {
+        let mut world = open_world();
+        let id = world.units.spawn(point(1, 1));
+        order(&mut world, id, point(11, 1));
+        // В обход `add_group`: он убрал бы личный запрос.
+        world
+            .path_queue
+            .requests
+            .push(Waiting::Group(group(point(5, 5), &[(id, point(5, 5))])));
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "a group request without units")]
+    fn empty_group_breaks_the_invariants() {
+        let mut world = open_world();
+        world
+            .path_queue
+            .requests
+            .push(Waiting::Group(group(point(5, 5), &[])));
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "not of the kind of the first request")]
+    fn search_of_the_wrong_kind_breaks_the_invariants() {
+        let mut world = world_with_a_search(point(11, 1), 2);
+        let other = world.units.spawn(point(1, 5));
+        world.path_queue.requests[0] = Waiting::Group(group(point(5, 5), &[(other, point(5, 5))]));
         check_invariants(&world);
     }
 }

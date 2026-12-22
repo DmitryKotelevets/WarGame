@@ -53,15 +53,12 @@ pub fn check_invariants(world: &World) {
     // он стоит. Приказ очищает путь, а новый путь записывается только
     // вместе с удалением запроса. Запрос погибшего юнита законен:
     // очередь выбросит его, когда до него дойдёт.
-    for request in path_queue.requests() {
+    for id in path_queue.waiting_units() {
         // Два условия в одном `if`: юнит жив и путь у него не пуст.
-        if let Some(unit) = units.get(request.unit)
+        if let Some(unit) = units.get(id)
             && !unit.path.is_empty()
         {
-            panic!(
-                "World: unit {:?} waits for a path but already has one",
-                request.unit
-            );
+            panic!("World: unit {id:?} waits for a path but already has one");
         }
     }
 }

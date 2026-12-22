@@ -2,12 +2,15 @@
 //!
 //! Запуск: `cargo bench -p sim --bench big_map`.
 //!
-//! Вопрос, на который отвечает файл: нужен ли flow field. Время тика
+//! Вопрос, на который отвечает файл: сколько группа ждёт путь и сколько
+//! длится самый долгий тик. С шага 6.8.4 на группу идёт один поиск,
+//! а пути раздаются не больше `GROUP_PATHS_PER_TICK` за тик; до этого
+//! каждый юнит искал путь сам (числа в файле шага 6.8). Время тика
 //! поиск пути не раздувает: за тик раскрывается не больше
 //! `PATH_CELLS_PER_TICK` клеток на все запросы вместе. Зато растёт
 //! ожидание: группа получила приказ, а последний её юнит стоит, пока
 //! до его запроса не дойдёт очередь. Замер `tick.rs` сделан на карте
-//! 64 на 64 клетки, там это 9 тиков. Здесь то же самое на картах 128,
+//! 64 на 64 клетки, там это были 9 тиков. Здесь то же самое на картах 128,
 //! 256 и 512 клеток с группами 50, 300 и 1000 юнитов.
 //!
 //! Карты строятся кодом, три рисунка:
@@ -36,9 +39,7 @@
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use sim::command::Command;
-use sim::formation::formation_points;
 use sim::map::{CELL_SIZE, CellCoord, Map};
-use sim::path_queue::PATH_CELLS_PER_TICK;
 use sim::pathfinding::{PathSearch, SearchStep};
 use sim::tick::Tick;
 use sim::unit::UnitKind;
@@ -228,36 +229,6 @@ fn single_search(size: u32, layout: Layout) -> (usize, u32) {
     }
 }
 
-/// Оценка снизу для числа тиков ожидания. Поиск раскрывает клетку
-/// и шагает от неё к соседям, то есть за одну клетку сдвигается
-/// не больше чем на один ряд. Значит, каждому юниту нужно не меньше
-/// клеток, чем рядов от него до ближнего к нему места строя.
-fn lower_bound_ticks(world: &World, target: Vec2Fixed) -> u32 {
-    let places = formation_points(&world.map, target, world.units.len());
-    let mut nearest_row = u32::MAX;
-    for place in &places {
-        let cell = world
-            .map
-            .cell_at(*place)
-            .expect("every place of the formation must be inside the map");
-        nearest_row = nearest_row.min(cell.y);
-    }
-
-    let mut cells: u32 = 0;
-    for unit in world.units.iter() {
-        let cell = world
-            .map
-            .cell_at(unit.position)
-            .expect("every unit must be inside the map");
-        assert!(
-            cell.y < nearest_row,
-            "the block must be south of the formation"
-        );
-        cells += nearest_row - cell.y;
-    }
-    cells / PATH_CELLS_PER_TICK
-}
-
 /// Сколько длилось ожидание пути.
 struct Wait {
     /// Тиков от приказа до пустой очереди запросов: столько ждёт
@@ -309,12 +280,11 @@ fn print_single_searches() {
 /// Главная таблица: по строке на карту и группу.
 fn print_wait_table() {
     println!("wait for a path after a group order:");
-    println!("  map layout units |  ticks  seconds | floor | cells/unit | mean us  worst us");
+    println!("  map layout units |  ticks  seconds | mean us  worst us");
     for size in SIZES {
         for layout in LAYOUTS {
             for count in GROUPS {
                 let mut world = group_world(size, layout, count);
-                let floor = lower_bound_ticks(&world, target_point(size));
                 let starts: Vec<Vec2Fixed> = world.units.iter().map(|unit| unit.position).collect();
 
                 let wait = measure_wait(&mut world);
@@ -332,16 +302,11 @@ fn print_wait_table() {
                         unit.id
                     );
                 }
-                assert!(wait.ticks >= floor, "the wait is below its lower bound");
 
                 let seconds = f64::from(wait.ticks) / f64::from(sim::TICKS_PER_SECOND);
-                // Сколько клеток досталось юниту в среднем. Счёт
-                // по тикам: последний тик мог потратить не весь предел.
-                let cells_per_unit =
-                    u64::from(wait.ticks) * u64::from(PATH_CELLS_PER_TICK) / count as u64;
                 let mean = wait.total / wait.ticks;
                 println!(
-                    "  {size:>3} {:<6} {count:>5} | {:>6} {seconds:>8.1} | {floor:>5} | {cells_per_unit:>10} | {:>7.1} {:>9.1}",
+                    "  {size:>3} {:<6} {count:>5} | {:>6} {seconds:>8.1} | {:>7.1} {:>9.1}",
                     layout_name(layout),
                     wait.ticks,
                     mean.as_secs_f64() * 1_000_000.0,

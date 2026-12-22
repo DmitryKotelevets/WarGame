@@ -18,6 +18,7 @@
 //! значение `raw`.
 
 use crate::command::Command;
+use crate::path_queue::Waiting;
 use crate::unit::{Unit, UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -92,10 +93,14 @@ pub fn world_dump(world: &World) -> String {
     let requests = world.path_queue.requests();
     text.push_str(&format!("path requests {}\n", requests.len()));
     for (index, request) in requests.iter().enumerate() {
+        let (who, target) = match request {
+            Waiting::Unit(request) => (unit_name(request.unit), request.target),
+            // Только те, кто ещё без пути: при раздаче группа тает.
+            Waiting::Group(group) => (format!("group of {}", group.members.len()), group.target),
+        };
         text.push_str(&format!(
-            "  {} to {}{}\n",
-            unit_name(request.unit),
-            point_text(request.target),
+            "  {who} to {}{}\n",
+            point_text(target),
             search_text(world, index)
         ));
     }
@@ -150,18 +155,7 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         text.push_str(&format!("  {}\n", point_text(*point)));
     }
 
-    // У юнита не больше одного запроса пути (правило из `invariants.rs`).
-    let requests = world.path_queue.requests();
-    match requests.iter().position(|request| request.unit == unit.id) {
-        Some(index) => text.push_str(&format!(
-            "path request {} of {}: to {}{}\n",
-            index + 1,
-            requests.len(),
-            point_text(requests[index].target),
-            search_text(world, index)
-        )),
-        None => text.push_str("path request none\n"),
-    }
+    text.push_str(&path_request_text(world, unit.id));
 
     // Сначала считаем свои команды: их число стоит в строке перед ними.
     let mut command_lines = Vec::new();
@@ -244,13 +238,7 @@ fn activity_text(world: &World, unit: &Unit) -> String {
             count_text(unit.path.len(), "path point")
         ),
         None => {
-            let mut waits = false;
-            for request in world.path_queue.requests() {
-                if request.unit == unit.id {
-                    waits = true;
-                }
-            }
-            if waits {
+            if world.path_queue.waiting_units().contains(&unit.id) {
                 "waiting for a path".to_string()
             } else {
                 "standing".to_string()
@@ -259,12 +247,48 @@ fn activity_text(world: &World, unit: &Unit) -> String {
     }
 }
 
+/// Строка о запросе пути, в котором ждёт юнит. Такой запрос не больше
+/// чем один (правило из `invariants.rs`).
+fn path_request_text(world: &World, unit: UnitId) -> String {
+    let requests = world.path_queue.requests();
+    for (index, waiting) in requests.iter().enumerate() {
+        // Куда юнит поедет и с кем он ждёт.
+        let found = match waiting {
+            Waiting::Unit(request) if request.unit == unit => Some((request.target, String::new())),
+            Waiting::Unit(_) => None,
+            Waiting::Group(group) => {
+                group
+                    .members
+                    .iter()
+                    .find(|member| member.unit == unit)
+                    .map(|member| {
+                        let company = format!(" in a group of {}", group.members.len());
+                        (member.place, company)
+                    })
+            }
+        };
+        if let Some((target, company)) = found {
+            return format!(
+                "path request {} of {}: to {}{company}{}\n",
+                index + 1,
+                requests.len(),
+                point_text(target),
+                search_text(world, index)
+            );
+        }
+    }
+    "path request none\n".to_string()
+}
+
 /// Добавка к строке запроса пути с номером `index` в очереди: сколько
 /// клеток раскрыл начатый поиск. Начатый поиск бывает только у первого
 /// запроса; для остальных и для неначатого это пустая строка.
 fn search_text(world: &World, index: usize) -> String {
     if index != 0 {
         return String::new();
+    }
+    if world.path_queue.is_handing_out() {
+        return ", handing out paths".to_string();
     }
     match world.path_queue.active_search_expanded() {
         Some(expanded) => format!(", searching, {expanded} cells expanded"),
@@ -287,7 +311,7 @@ mod tests {
     use crate::command::apply_commands;
     use crate::fixed::Fixed;
     use crate::map::{CellCoord, Map};
-    use crate::path_queue::process_with_budget;
+    use crate::path_queue::{process_with_budget, process_with_limits};
     use crate::tick::Tick;
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
@@ -676,5 +700,46 @@ mod tests {
 
         let dump = unit_dump(&world, unit_of(&world, bystander));
         assert!(dump.ends_with("commands 0\n"), "{dump}");
+    }
+
+    #[test]
+    fn group_request_is_one_line_at_every_stage() {
+        let mut world = World::new(1, Map::new(16, 16));
+        let first = world.units.spawn(point(3, 3));
+        let second = world.units.spawn(point(3, 6));
+        world.schedule_command(
+            Tick::ZERO,
+            Command::MoveGroup {
+                units: vec![first, second],
+                target: point(25, 25),
+            },
+        );
+        apply_commands(&mut world);
+
+        let line = "path requests 1\n  group of 2 to (25.0000, 25.0000)";
+        let dump = world_dump(&world);
+        assert!(dump.contains(&format!("{line}\n")), "{dump}");
+        assert_eq!(dump.matches("waiting for a path").count(), 2, "{dump}");
+
+        process_with_limits(&mut world, 2, 0);
+        let dump = world_dump(&world);
+        let searching = format!("{line}, searching, 2 cells expanded\n");
+        assert!(dump.contains(&searching), "{dump}");
+        let dump = unit_dump(&world, unit_of(&world, second));
+        assert!(dump.contains("\npath request 1 of 1: to ("), "{dump}");
+        assert!(
+            dump.contains(") in a group of 2, searching, 2 cells expanded\n"),
+            "{dump}"
+        );
+
+        // Первый путь получил, второй ждёт.
+        process_with_limits(&mut world, u32::MAX, 1);
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains("  group of 1 to (25.0000, 25.0000), handing out paths\n"),
+            "{dump}"
+        );
+        let dump = unit_dump(&world, unit_of(&world, first));
+        assert!(dump.contains("\npath request none\n"), "{dump}");
     }
 }

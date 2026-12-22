@@ -15,6 +15,7 @@
 //! это часть правил игры, и он не должен зависеть от случая.
 
 use crate::formation::{assign_places, formation_points};
+use crate::group_request::{GroupMember, GroupRequest};
 use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::spawn::spawn_unit;
@@ -264,7 +265,7 @@ pub fn apply_commands(world: &mut World) {
 }
 
 /// Применяет групповой приказ: каждому живому юниту из списка своё
-/// место вокруг `target` и запрос пути до него.
+/// место вокруг `target` и один запрос пути на всю группу.
 fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
     // Кто едет и откуда. Погибшие между приказом и его тиком
     // пропускаются, как у `MoveTo`; повтор в списке тоже: второго места
@@ -285,28 +286,55 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
     // в каком порядке юниты перечислены в списке.
     members.sort_by_key(|(id, _)| id.index);
 
+    if members.is_empty() {
+        return;
+    }
+
     let places = formation_points(&world.map, target, members.len());
     let assigned = assign_places(&members, &places);
 
+    let mut group_members = Vec::new();
     for (number, (id, _)) in members.iter().enumerate() {
         let unit = match world.units.get_mut(*id) {
             Some(unit) => unit,
             None => panic!("move_group: {id:?} was in the world a moment ago"),
         };
-        // Дальше как у `MoveTo`: прежний путь отменяется, новый
-        // считает очередь запросов.
+        // Как у `MoveTo`: прежний путь отменяется, новый считает очередь
+        // запросов.
         unit.path.clear();
-        world.path_queue.add(PathRequest {
+        group_members.push(GroupMember {
             unit: *id,
-            target: assigned[number],
+            place: assigned[number],
         });
+    }
+
+    // Групповой поиск идёт от первого места строя. Если точка приказа
+    // проходима, это она сама. Если игрок показал на стену, это ближнее
+    // к точке свободное место: от клетки в стене поиск никуда бы
+    // не дошёл.
+    let search_from = places[0];
+    if world.map.cell_at(search_from).is_some() {
+        world.path_queue.add_group(GroupRequest {
+            target: search_from,
+            members: group_members,
+        });
+    } else {
+        // Вне карты сетки нет, вести поиск не от чего: каждый сам
+        // (временное правило, см. `unit_path.rs`).
+        for member in group_members {
+            world.path_queue.add(PathRequest {
+                unit: member.unit,
+                target: member.place,
+            });
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::Map;
+    use crate::map::{CellCoord, Map};
+    use crate::path_queue::Waiting;
 
     /// Команда «иди в точку» для коротких записей в тестах.
     fn move_to(unit: UnitId, x: i32, y: i32) -> Command {
@@ -634,5 +662,43 @@ mod tests {
         assert!(world.path_queue.is_empty());
         let unit = world.units.get(unit).expect("юнит никто не удалял");
         assert_eq!(unit.position, Vec2Fixed::from_ints(3, 3));
+    }
+
+    #[test]
+    fn group_order_into_a_wall_searches_from_the_nearest_free_place() {
+        let mut map = Map::new(32, 32);
+        // Клетка (15, 15) это x и y от 30 до 32.
+        map.set_passable(CellCoord { x: 15, y: 15 }, false);
+        let mut world = World::new(0, map);
+        let first = world.units.spawn(Vec2Fixed::from_ints(3, 3));
+        let second = world.units.spawn(Vec2Fixed::from_ints(6, 3));
+        world.schedule_command(world.tick, group(vec![first, second], 31, 31));
+        apply_commands(&mut world);
+
+        assert_eq!(world.path_queue.len(), 1);
+        let Waiting::Group(request) = &world.path_queue.requests()[0] else {
+            panic!("ждали групповой запрос");
+        };
+        let nearest = formation_points(&world.map, Vec2Fixed::from_ints(31, 31), 2)[0];
+        assert_ne!(nearest, Vec2Fixed::from_ints(31, 31));
+        assert_eq!(request.target, nearest);
+
+        world.step();
+        for id in [first, second] {
+            let unit = world.units.get(id).expect("юнит никто не удалял");
+            assert!(unit.destination().is_some());
+        }
+    }
+
+    #[test]
+    fn group_order_outside_the_map_gives_every_unit_its_own_request() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let first = world.units.spawn(Vec2Fixed::from_ints(3, 3));
+        let second = world.units.spawn(Vec2Fixed::from_ints(6, 3));
+        world.schedule_command(world.tick, group(vec![first, second], 100, 100));
+        apply_commands(&mut world);
+
+        assert_eq!(world.path_queue.len(), 2);
+        assert_eq!(world.path_queue.waiting_units(), vec![first, second]);
     }
 }
