@@ -29,6 +29,7 @@ pub mod movement;
 pub mod path_queue;
 pub mod path_smoothing;
 pub mod pathfinding;
+pub mod place_path;
 pub mod rng;
 pub mod spatial_grid;
 pub mod spawn;
