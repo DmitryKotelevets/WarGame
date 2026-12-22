@@ -252,6 +252,8 @@ pub fn apply_commands(world: &mut World) {
                     // Прежний путь отменяется сразу: пока новый не готов,
                     // юнит стоит, и поиск идёт от места, где он стоит.
                     found.path.clear();
+                    // Приказ личный: из группы юнит вышел.
+                    found.group_order = None;
                     // Вплотную к стене корпус не встанет: точка
                     // отодвигается, иначе юнит ехал бы в неё вечно.
                     let target = push_out_of_walls(&world.map, target, UNIT_RADIUS);
@@ -298,6 +300,20 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
         return;
     }
 
+    // Номер приказа, по которому юниты группы узнают друг друга
+    // (`place_swap.rs`). Одному меняться не с кем: его приказ не отличается
+    // от `MoveTo`.
+    let group_order = if members.len() >= 2 {
+        let number = world.next_group_order;
+        world.next_group_order = match number.checked_add(1) {
+            Some(next) => next,
+            None => panic!("move_group: group order numbers ran out"),
+        };
+        Some(number)
+    } else {
+        None
+    };
+
     let places = formation_points(&world.map, target, members.len());
     let assigned = assign_places(&members, &places);
 
@@ -310,6 +326,7 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
         // Как у `MoveTo`: прежний путь отменяется, новый считает очередь
         // запросов.
         unit.path.clear();
+        unit.group_order = group_order;
         group_members.push(GroupMember {
             unit: *id,
             place: assigned[number],

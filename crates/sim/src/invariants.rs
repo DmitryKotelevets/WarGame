@@ -40,6 +40,8 @@ pub fn check_invariants(world: &World) {
         commands,
         map,
         path_queue,
+        // Счётчик номеров: сам по себе он верен любой.
+        next_group_order: _,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он

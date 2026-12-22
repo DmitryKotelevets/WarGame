@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(text, dump.trim_end());
         assert!(
             text.starts_with(&format!(
-                "sim v{}, tick 10\nhash d2b1a6800a335a05\n",
+                "sim v{}, tick 10\nhash 5d37ac3607cf8185\n",
                 sim::SIM_VERSION
             )),
             "{text}"
@@ -134,7 +134,7 @@ mod tests {
         let state = state_with("scenarios/two_units.txt", 10);
         assert_eq!(
             hash(&state),
-            Ok("tick 10\nhash d2b1a6800a335a05".to_string())
+            Ok("tick 10\nhash 5d37ac3607cf8185".to_string())
         );
     }
 

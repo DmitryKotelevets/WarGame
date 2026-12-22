@@ -74,6 +74,11 @@ pub struct Unit {
     /// найденный путь;
     /// пока запрос ждёт, список пуст. Пройденная точка убирается из начала.
     pub path: Vec<Vec2Fixed>,
+    /// Номер последнего группового приказа, по которому юнит едет или
+    /// приехал. `None`: приказа не было, он был личный (`MoveTo`) или
+    /// группа из одного юнита. Соседи с одним номером меняются местами
+    /// (`place_swap.rs`).
+    pub group_order: Option<u32>,
 }
 
 impl Unit {
@@ -97,6 +102,7 @@ impl Unit {
             speed,
             radius,
             path,
+            group_order,
         } = self;
         let UnitId { index, generation } = *id;
         let Vec2Fixed { x, y } = *position;
@@ -130,6 +136,15 @@ impl Unit {
             let Vec2Fixed { x, y } = *point;
             hasher.write_i64(x.raw());
             hasher.write_i64(y.raw());
+        }
+        // Сначала «есть ли номер», потом сам номер: иначе приказ 0 нельзя
+        // было бы отличить от «приказа нет».
+        match group_order {
+            None => hasher.write_u8(0),
+            Some(number) => {
+                hasher.write_u8(1);
+                hasher.write_u32(*number);
+            }
         }
     }
 }

@@ -11,7 +11,8 @@
 //! ровно в точку, девять встают квадратом 3 на 3, а неполное кольцо
 //! заполняется с ближних к центру мест. Место в непроходимой клетке
 //! пропускается: вместо него берётся следующее. Место ближе радиуса
-//! к стене отодвигается от неё: вплотную корпус не встанет.
+//! к стене отодвигается от неё: вплотную корпус не встанет. Место
+//! за краем карты тоже пропускается, если сама точка приказа на карте.
 //!
 //! Раздача: места обходятся от самого дальнего от группы к ближнему,
 //! и каждому достаётся ближайший ещё свободный юнит. Передние юниты
@@ -20,6 +21,9 @@
 //! Обе функции ничего не хранят и мир не меняют: ответ зависит только
 //! от аргументов. Случайности нет, все равенства решаются порядком
 //! перебора и номером юнита.
+//!
+//! Раздача не окончательна: по дороге соседи меняются местами, если так
+//! ближе (`place_swap.rs`).
 
 use crate::fixed::Fixed;
 use crate::map::Map;
@@ -50,6 +54,7 @@ const EXTRA_RINGS: i32 = 10;
 /// как по приказу `MoveTo`.
 pub fn formation_points(map: &Map, target: Vec2Fixed, count: usize) -> Vec<Vec2Fixed> {
     let spacing = formation_spacing();
+    let target_is_on_the_map = map.cell_at(target).is_some();
     let mut places = Vec::new();
 
     // Кольцо номер `ring` это клетки решётки, у которых больший из двух
@@ -89,6 +94,12 @@ pub fn formation_points(map: &Map, target: Vec2Fixed, count: usize) -> Vec<Vec2F
             // Сдвинутое может налезть на соседнее: тогда берётся
             // следующее.
             let place = push_out_of_walls(map, target + offset, UNIT_RADIUS);
+            // За краем карты места не раздаются, пока сама точка приказа
+            // на карте: там нет сетки, и толпа у края застревала бы.
+            // Точка за картой это временный случай (`unit_path.rs`).
+            if target_is_on_the_map && map.cell_at(place).is_none() {
+                continue;
+            }
             if body_fits(map, place, UNIT_RADIUS) && !is_taken(&places, place) {
                 places.push(place);
             }
@@ -277,6 +288,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn places_stay_on_the_map_unless_the_target_is_off_it() {
+        let map = Map::new(32, 32);
+        // Угол карты: без проверки три четверти строя были бы за краем.
+        let places = formation_points(&map, point(1, 1), 60);
+        assert_eq!(places.len(), 60);
+        assert!(!has_repeats(&places));
+        for place in places {
+            assert!(map.cell_at(place).is_some(), "{place:?} за картой");
+        }
+
+        // Точка приказа за картой: блок вокруг неё, как раньше.
+        let places = formation_points(&map, point(-20, -20), 9);
+        assert_eq!(places[0], point(-20, -20));
+        assert!(!has_repeats(&places));
     }
 
     #[test]

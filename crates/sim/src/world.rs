@@ -36,6 +36,10 @@ pub struct World {
     /// Запросы пути, ждущие обслуживания. Ставят их команды `MoveTo`
     /// и `MoveGroup`, обслуживает система `process_path_requests`.
     pub path_queue: PathQueue,
+    /// Номер, который получит следующий групповой приказ
+    /// (`Unit::group_order`). Растёт на единицу с каждым приказом группе
+    /// хотя бы из двух юнитов, номера не повторяются.
+    pub next_group_order: u32,
 }
 
 impl World {
@@ -53,6 +57,7 @@ impl World {
             commands: CommandQueue::new(),
             map,
             path_queue: PathQueue::new(),
+            next_group_order: 0,
         }
     }
 
@@ -77,7 +82,7 @@ impl World {
     /// Хеш всего состояния мира. Мир не меняет.
     ///
     /// Порядок записи: тик, генератор, юниты, очередь команд, очередь
-    /// запросов пути, карта.
+    /// запросов пути, номер следующего группового приказа, карта.
     /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
@@ -91,6 +96,7 @@ impl World {
             commands,
             map,
             path_queue,
+            next_group_order,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -99,6 +105,7 @@ impl World {
         units.hash_into(&mut hasher);
         commands.hash_into(&mut hasher);
         path_queue.hash_into(&mut hasher);
+        hasher.write_u32(*next_group_order);
         map.hash_into(&mut hasher);
         hasher.finish()
     }
@@ -175,6 +182,7 @@ mod tests {
         world.units.hash_into(&mut hasher);
         world.commands.hash_into(&mut hasher);
         world.path_queue.hash_into(&mut hasher);
+        hasher.write_u32(world.next_group_order);
         world.map.hash_into(&mut hasher);
         assert_eq!(world.hash(), hasher.finish());
     }
@@ -303,7 +311,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xa5f7_770d_e5dc_a3c2));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xd1d6_ab77_cf8f_bde4));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -428,7 +436,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xd2b1_a680_0a33_5a05));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x5d37_ac36_07cf_8185));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

@@ -102,6 +102,7 @@ impl UnitStore {
             speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
+            group_order: None,
         });
         id
     }

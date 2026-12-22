@@ -34,6 +34,7 @@ pub mod path_queue;
 pub mod path_smoothing;
 pub mod pathfinding;
 pub mod place_path;
+pub mod place_swap;
 pub mod rng;
 pub mod spatial_grid;
 pub mod spawn;
@@ -53,7 +54,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 13;
+pub const SIM_VERSION: u32 = 14;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
