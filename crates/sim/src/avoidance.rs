@@ -543,14 +543,14 @@ mod tests {
     #[test]
     fn turn_into_a_wall_is_replaced_by_the_straight_step() {
         // Нижний ряд клеток (y от 0 до 2) это стена. Юнит едет в +x
-        // вплотную над ней, помеха стоит ровно на линии: поворот вправо
+        // над ней, касаясь её корпусом, помеха стоит ровно на линии: поворот вправо
         // увёл бы юнит в стену.
         let mut map = Map::new(32, 8);
         for x in 0..32 {
             map.set_passable(CellCoord { x, y: 0 }, false);
         }
         let mut world = World::new(0, map);
-        let height = Fixed::from_ratio(17, 8);
+        let height = Fixed::from_int(3);
         let mover = world
             .units
             .spawn(Vec2Fixed::new(Fixed::from_int(10), height));

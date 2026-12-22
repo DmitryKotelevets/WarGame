@@ -10,7 +10,7 @@
 //!    попадают все места группы, и ещё одна клетка запаса
 //!    (`zone_radius`).
 //! 2. Юнит едет по общему пути. В первой клетке пути внутри зоны,
-//!    откуда его место видно по прямой, он сворачивает на место.
+//!    откуда корпус проходит до места по прямой, он сворачивает на место.
 //! 3. Общий путь до клетки поворота сглаживается, как любой другой
 //!    (`smooth_path`). Если место видно уже из предыдущей точки
 //!    поворота, клетка поворота не нужна и выбрасывается. Поэтому
@@ -23,7 +23,8 @@
 //! Правило измерено черновиком шага 6.8.1: своё место увидели все юниты,
 //! пути вышли длиннее личных не больше чем на 6%.
 //!
-//! Видимость здесь проверена между центрами клеток, а юнит едет от своей
+//! «Видно» здесь значит «проедет корпус» (`is_way_clear_for_body`).
+//! Проверено это между центрами клеток, а юнит едет от своей
 //! позиции и в саму точку места. Крайние отрезки исправляет
 //! `connect_ends` из `unit_path.rs`, её вызывает `group_request.rs`.
 //!
@@ -31,7 +32,7 @@
 //! когда раздаёт юнитам результат группового поиска.
 
 use crate::map::{CellCoord, Map};
-use crate::path_smoothing::{has_line_of_sight, smooth_path};
+use crate::path_smoothing::{is_way_clear_for_body, smooth_path};
 use crate::vec2::Vec2Fixed;
 
 /// Радиус зоны строя в клетках: зона это клетки, до которых от клетки
@@ -104,7 +105,7 @@ pub fn points_to_place(
         if cell_distance(*cell, target_cell) > zone_radius {
             continue;
         }
-        if has_line_of_sight(map, *cell, place_cell) {
+        if is_way_clear_for_body(map, *cell, place_cell) {
             turn_off = Some(index);
             break;
         }
@@ -119,7 +120,7 @@ pub fn points_to_place(
     // из предыдущей точки поворота, заезжать в неё незачем.
     if turning_points.len() >= 2 {
         let before_last = turning_points[turning_points.len() - 2];
-        if has_line_of_sight(map, before_last, place_cell) {
+        if is_way_clear_for_body(map, before_last, place_cell) {
             turning_points.pop();
         }
     }
@@ -151,6 +152,7 @@ fn cell_distance(first: CellCoord, second: CellCoord) -> u32 {
 mod tests {
     use super::*;
     use crate::fixed::Fixed;
+    use crate::path_smoothing::is_way_clear_for_body;
     use crate::pathfinding::find_path;
     use crate::test_maps::{map_from, random_map};
     use proptest::prelude::*;
@@ -226,11 +228,11 @@ mod tests {
     fn place_seen_from_the_last_corner_needs_no_turn_off_point() {
         let map = map_with_a_wall();
         let cells = path_under_the_wall();
-        // Место в клетке (10, 3), зона это клетки не дальше 3 от цели
+        // Место в клетке (10, 0), зона это клетки не дальше 3 от цели
         // (9, 1). Первая клетка пути в зоне это (6, 1), место из неё
         // видно. Но оно видно и от угла стены, из клетки (3, 1): клетка
         // (6, 1) в путь не попадает. Центр клетки (3, 1) это точка (7, 3).
-        let place = off_centre(&map, cell(10, 3));
+        let place = off_centre(&map, cell(10, 0));
         assert_eq!(
             points_to_place(&map, &cells, 3, place),
             Some(vec![point(7, 3), place])
@@ -261,7 +263,7 @@ mod tests {
         // видят, но они вне зоны, и поворот там не ищется. Центр
         // клетки (7, 1) это точка (15, 3).
         let place = off_centre(&map, cell(5, 4));
-        assert!(has_line_of_sight(&map, cell(5, 1), cell(5, 4)));
+        assert!(is_way_clear_for_body(&map, cell(5, 1), cell(5, 4)));
         assert_eq!(
             points_to_place(&map, &cells, 2, place),
             Some(vec![point(7, 3), point(15, 3), place])
@@ -423,7 +425,7 @@ mod tests {
                     for point in &points {
                         let next = cell_under(&map, *point);
                         prop_assert!(
-                            has_line_of_sight(&map, previous, next),
+                            is_way_clear_for_body(&map, previous, next),
                             "из {:?} не видно {:?}",
                             previous,
                             next
@@ -437,7 +439,7 @@ mod tests {
                             && cell.y.abs_diff(target.y) <= radius;
                         if in_the_zone {
                             prop_assert!(
-                                !has_line_of_sight(&map, *cell, place_cell),
+                                !is_way_clear_for_body(&map, *cell, place_cell),
                                 "из {:?} место видно, а пути нет",
                                 cell
                             );

@@ -48,6 +48,8 @@ pub fn request_lost_paths(world: &mut World) {
 
 /// Не видит ли юнит ни первой точки пути, ни второй. Если видна вторая,
 /// обход не нужен: первую снимет само движение (`skip_visible_points`).
+/// Оно требует ещё и зазора до стен, а здесь прямая тонкая: у самого
+/// угла юнит снимет точку не сразу, а когда отъедет от него.
 fn has_lost_its_point(map: &Map, unit: &Unit) -> bool {
     let first = match unit.path.first() {
         Some(first) => *first,
@@ -80,9 +82,10 @@ mod tests {
     use crate::map::Map;
     use crate::path_queue::{PATH_CELLS_PER_TICK, PathRequest, Waiting, process_with_budget};
     use crate::test_maps::{map_from, random_map};
-    use crate::unit::{Unit, UnitId, UnitKind};
+    use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitKind};
     use crate::unit_path::path_for_unit;
     use crate::vec2::Vec2Fixed;
+    use crate::wall_push::push_out_of_walls;
     use proptest::prelude::*;
 
     /// Точка мира из двух целых.
@@ -226,7 +229,8 @@ mod tests {
                 Fixed::from_ratio(y % (16 * size_y as i32), 8),
             );
             let from = on_map(from_x, from_y);
-            let target = on_map(target_x, target_y);
+            // Точка приказа отодвигается от стен на радиус.
+            let target = push_out_of_walls(&map, on_map(target_x, target_y), UNIT_RADIUS);
             prop_assume!(map.is_passable(map.cell_at(from).expect("точка на карте")));
             prop_assume!(path_for_unit(&map, from, target).is_some());
 

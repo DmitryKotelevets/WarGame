@@ -23,18 +23,23 @@
 //! расходится за несколько тиков. Массы нет: стоящий и едущий толкаются
 //! поровну.
 //!
-//! Стены: толчок, который привёл бы юнит из проходимой клетки
-//! в непроходимую, отменяется целиком, юнит в этом тике остаётся
-//! на месте. Проверяется только клетка, в которую попал бы центр:
-//! для карты юнит по-прежнему точка.
+//! Стены: толчок, который привёл бы центр юнита из проходимой клетки
+//! в непроходимую, отменяется целиком. После толчков корпус каждого
+//! юнита, и того, которого никто не толкал, выталкивается из стены
+//! (`wall_push.rs`): движение и толчки могли завести его туда. Это
+//! последнее, что меняет позицию за тик, поэтому после шага корпус
+//! в стене не бывает.
 
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
+use crate::unit::UNIT_RADIUS;
 use crate::vec2::Vec2Fixed;
+use crate::wall_push::push_out_of_walls;
 use crate::world::World;
 
-/// Система: расталкивает пересекающихся юнитов.
+/// Система: расталкивает пересекающихся юнитов и выталкивает корпуса
+/// из стен.
 ///
 /// `grid` должна быть построена из нынешних позиций юнитов: в `step()`
 /// она строится строкой выше, между ними мир не меняется.
@@ -83,20 +88,18 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
         }
     }
 
-    // Проход 2: каждый юнит сдвигается на свою сумму толчков.
+    // Проход 2: каждый юнит сдвигается на свою сумму толчков, потом
+    // прочь от стен.
     // `world.map` и `world.units` это разные поля, поэтому карту можно
     // читать, пока юниты меняются.
     let map = &world.map;
     for unit in world.units.iter_mut() {
         let push = pushes[push_slot(unit.id.index)];
-        if push == Vec2Fixed::ZERO {
-            continue;
-        }
         let pushed_to = unit.position + push;
-        if push_is_blocked(map, unit.position, pushed_to) {
-            continue;
+        if !push_is_blocked(map, unit.position, pushed_to) {
+            unit.position = pushed_to;
         }
-        unit.position = pushed_to;
+        unit.position = push_out_of_walls(map, unit.position, UNIT_RADIUS);
     }
 }
 
@@ -385,7 +388,9 @@ mod tests {
 
         world.step();
 
-        assert_eq!(position(&world, near_wall), quarters(17, 12));
+        // Толчок соседа отменён, а из стены корпус вытолкнут: от неё
+        // (x = 4) до центра теперь ровно радиус.
+        assert_eq!(position(&world, near_wall), quarters(20, 12));
         // Второй свой толчок получил.
         assert_eq!(position(&world, other), quarters(23, 12));
     }
@@ -402,7 +407,8 @@ mod tests {
         world.step();
 
         assert_eq!(position(&world, in_wall), quarters(10, 12));
-        assert_eq!(position(&world, other), quarters(18, 12));
+        // Второй стоит вне стены: его корпус из неё вытолкнут.
+        assert_eq!(position(&world, other), quarters(20, 12));
     }
 
     #[test]

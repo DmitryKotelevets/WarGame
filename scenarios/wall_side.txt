@@ -10,7 +10,7 @@
 # В окне: cargo run -p client -- scenarios/wall_side.txt
 
 seed 2026
-ticks 900
+ticks 1200
 map maps/field_big.txt
 
 # Пехота.

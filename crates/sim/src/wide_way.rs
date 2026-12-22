@@ -17,11 +17,16 @@
 //!
 //! Точность. Расстояния сравниваются без деления и корня, квадратами,
 //! а квадрат произведения координат в долях `Fixed` не помещается
-//! и в `i128`. Поэтому координаты огрубляются до 1/4096 единицы. Чтобы
+//! и в `i128`. Поэтому координаты огрубляются до 1/4096 единицы. Тогда
+//! координата любой карты меньше 2^24, произведение двух помещается
+//! в `i64`, и только квадрат произведения считается в `i128`. Это важно
+//! для скорости: деление `i128` в несколько раз дольше, а сглаживание
+//! путей вызывает проверку тысячи раз за тик. Чтобы
 //! огрубление и округления движения не закрывали проход, где корпус
 //! касается обеих стен, есть допуск `TOUCH_TOLERANCE`.
 //!
-//! Функция чистая. Игра ей пока не пользуется: её подключает шаг 6.12.2.
+//! Функции чистые. Сглаживание и концы пути берут зазор в радиус,
+//! снятие точек пути (`movement.rs`) в половину радиуса.
 
 use crate::fixed::{FRACTION_BITS, Fixed};
 use crate::map::{CELL_SIZE, CellCoord, Map};
@@ -31,20 +36,20 @@ use crate::wall_push::half_cell;
 
 /// Сколько грубых долей в единице мира: 4096 это 2 в степени 12.
 const COARSE_BITS: u32 = 12;
-const COARSE_ONE: i128 = 1 << COARSE_BITS;
+const COARSE_ONE: i64 = 1 << COARSE_BITS;
 
 /// Сторона клетки в грубых долях.
-const COARSE_CELL: i128 = CELL_SIZE as i128 * COARSE_ONE;
+const COARSE_CELL: i64 = CELL_SIZE as i64 * COARSE_ONE;
 
 /// На сколько отрезок может подойти ближе зазора и всё ещё считаться
 /// чистым: 1/64 единицы, полтора сантиметра.
-const TOUCH_TOLERANCE: i128 = COARSE_ONE / 64;
+const TOUCH_TOLERANCE: i64 = COARSE_ONE / 64;
 
 /// Точка в грубых долях.
 #[derive(Clone, Copy)]
 struct CoarsePoint {
-    x: i128,
-    y: i128,
+    x: i64,
+    y: i64,
 }
 
 /// Проходит ли отрезок от `from` до `to` не ближе `clearance` ко всем
@@ -57,16 +62,20 @@ struct CoarsePoint {
 /// Зазор больше половины клетки это паника: с ним был бы закрыт любой
 /// проход в одну клетку, и на это не рассчитан поиск пути.
 pub fn is_wide_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed, clearance: Fixed) -> bool {
-    if clearance <= Fixed::ZERO || clearance > half_cell() {
-        panic!(
-            "is_wide_way_clear: clearance must be positive and not larger than half a cell, \
-             got {clearance:?}"
-        );
-    }
-    if !is_straight_way_clear(map, from, to) {
-        return false;
-    }
+    // Зазор проверяется первым: паника не должна зависеть от карты.
+    check_clearance(clearance);
+    is_straight_way_clear(map, from, to) && keeps_away_from_walls(map, from, to, clearance)
+}
 
+/// Вторая половина `is_wide_way_clear`: держится ли отрезок от стен
+/// на расстоянии `clearance`, если уже известно, что сам он стен
+/// не касается. Отдельно, потому что для центров клеток первую половину
+/// дешевле проверяет `has_line_of_sight`.
+///
+/// Без первой половины ответ неверен: отрезок, проходящий сквозь клетку
+/// далеко от её углов, эта функция не заметит.
+pub fn keeps_away_from_walls(map: &Map, from: Vec2Fixed, to: Vec2Fixed, clearance: Fixed) -> bool {
+    check_clearance(clearance);
     let clearance = coarse(clearance) - TOUCH_TOLERANCE;
     let from = coarse_point(from);
     let to = coarse_point(to);
@@ -76,7 +85,7 @@ pub fn is_wide_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed, clearance: F
     let first_row = cell_number(from.y.min(to.y) - clearance, map.size_y());
     let last_row = cell_number(from.y.max(to.y) + clearance, map.size_y());
     for row in first_row..=last_row {
-        let row_bottom = i128::from(row) * COARSE_CELL;
+        let row_bottom = i64::from(row) * COARSE_CELL;
         let row_top = row_bottom + COARSE_CELL;
         let (left, right) = x_range(from, to, row_bottom - clearance, row_top + clearance);
         let first_column = cell_number(left - clearance, map.size_x());
@@ -91,16 +100,26 @@ pub fn is_wide_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed, clearance: F
     true
 }
 
+/// Паника, если зазор не положительный или больше половины клетки.
+fn check_clearance(clearance: Fixed) {
+    if clearance <= Fixed::ZERO || clearance > half_cell() {
+        panic!(
+            "is_wide_way_clear: clearance must be positive and not larger than half a cell, \
+             got {clearance:?}"
+        );
+    }
+}
+
 /// Держится ли отрезок от клетки стены на расстоянии `clearance`.
 /// Отрезок клетку не пересекает: это уже проверено.
 fn keeps_away_from_cell(
     from: CoarsePoint,
     to: CoarsePoint,
     cell: CellCoord,
-    clearance: i128,
+    clearance: i64,
 ) -> bool {
-    let left = i128::from(cell.x) * COARSE_CELL;
-    let bottom = i128::from(cell.y) * COARSE_CELL;
+    let left = i64::from(cell.x) * COARSE_CELL;
+    let bottom = i64::from(cell.y) * COARSE_CELL;
     let right = left + COARSE_CELL;
     let top = bottom + COARSE_CELL;
 
@@ -129,7 +148,7 @@ fn passes_away_from_corner(
     from: CoarsePoint,
     to: CoarsePoint,
     corner: CoarsePoint,
-    squared_limit: i128,
+    squared_limit: i64,
 ) -> bool {
     let (way_x, way_y) = (to.x - from.x, to.y - from.y);
     let (corner_x, corner_y) = (corner.x - from.x, corner.y - from.y);
@@ -144,18 +163,18 @@ fn passes_away_from_corner(
     // Расстояние от угла до прямой это `cross / длина`. Деление
     // заменено умножением: сравниваются `cross²` и `предел² * длина²`.
     let cross = way_x * corner_y - way_y * corner_x;
-    cross * cross >= squared_limit * squared_length
+    i128::from(cross) * i128::from(cross) >= i128::from(squared_limit) * i128::from(squared_length)
 }
 
 /// Между какими x лежит часть отрезка, у которой y от `low` до `high`.
 /// Границы расширены на долю в каждую сторону: деление округляет.
-fn x_range(from: CoarsePoint, to: CoarsePoint, low: i128, high: i128) -> (i128, i128) {
+fn x_range(from: CoarsePoint, to: CoarsePoint, low: i64, high: i64) -> (i64, i64) {
     if from.y == to.y {
         return (from.x.min(to.x), from.x.max(to.x));
     }
     let (bottom, top) = (from.y.min(to.y), from.y.max(to.y));
     // x отрезка на высоте `y`; высота зажимается в пределы отрезка.
-    let x_at = |y: i128| {
+    let x_at = |y: i64| {
         let y = y.clamp(bottom, top);
         from.x + (to.x - from.x) * (y - from.y) / (to.y - from.y)
     };
@@ -165,12 +184,12 @@ fn x_range(from: CoarsePoint, to: CoarsePoint, low: i128, high: i128) -> (i128, 
 
 /// Номер клетки по координате, зажатый в пределы карты: от 0
 /// до `size - 1`.
-fn cell_number(coordinate: i128, size: u32) -> u32 {
+fn cell_number(coordinate: i64, size: u32) -> u32 {
     // `div_euclid` для положительного делителя округляет вниз и у
     // отрицательных чисел; обычное `/` округлило бы к нулю.
     let number = coordinate
         .div_euclid(COARSE_CELL)
-        .clamp(0, i128::from(size) - 1);
+        .clamp(0, i64::from(size) - 1);
     match u32::try_from(number) {
         Ok(number) => number,
         Err(_) => panic!("is_wide_way_clear: cell number does not fit in u32"),
@@ -185,12 +204,12 @@ fn coarse_point(point: Vec2Fixed) -> CoarsePoint {
 }
 
 /// Число в грубых долях, округлённое до ближайшей.
-fn coarse(value: Fixed) -> i128 {
+fn coarse(value: Fixed) -> i64 {
     let dropped_bits = FRACTION_BITS - COARSE_BITS;
     let half = 1 << (dropped_bits - 1);
     // Сдвиг вправо отбрасывает младшие биты, то есть округляет вниз;
     // прибавленная половина превращает это в округление к ближайшему.
-    (i128::from(value.raw()) + half) >> dropped_bits
+    (value.raw() + half) >> dropped_bits
 }
 
 #[cfg(test)]

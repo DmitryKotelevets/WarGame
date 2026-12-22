@@ -20,8 +20,9 @@ use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::spawn::spawn_unit;
 use crate::tick::Tick;
-use crate::unit::{UnitId, UnitKind};
+use crate::unit::{UNIT_RADIUS, UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
+use crate::wall_push::push_out_of_walls;
 use crate::world::World;
 
 /// Приказ, меняющий мир.
@@ -251,6 +252,9 @@ pub fn apply_commands(world: &mut World) {
                     // Прежний путь отменяется сразу: пока новый не готов,
                     // юнит стоит, и поиск идёт от места, где он стоит.
                     found.path.clear();
+                    // Вплотную к стене корпус не встанет: точка
+                    // отодвигается, иначе юнит ехал бы в неё вечно.
+                    let target = push_out_of_walls(&world.map, target, UNIT_RADIUS);
                     world.path_queue.add(PathRequest {
                         unit,
                         target,

@@ -24,7 +24,7 @@
 //! а юнит идёт от своей позиции и до точки приказа. Первый и последний
 //! отрезки поэтому могли бы задеть угол стены. Это исправляет
 //! `connect_ends`: где прямая закрыта, юнит едет через центр клетки.
-//! Радиус юнита путь по-прежнему не учитывает: юнит здесь точка.
+//! «Закрыта» значит, что по ней не проедет корпус радиуса `UNIT_RADIUS`.
 //!
 //! Вне карты сетки нет. Если позиция юнита или цель лежит вне карты,
 //! путь это одна точка, цель: юнит идёт по прямой, как до появления
@@ -34,8 +34,9 @@
 use crate::map::{CellCoord, Map};
 use crate::path_smoothing::smooth_path;
 use crate::pathfinding::find_path;
-use crate::straight_way::is_straight_way_clear;
+use crate::unit::UNIT_RADIUS;
 use crate::vec2::Vec2Fixed;
+use crate::wide_way::is_wide_way_clear;
 
 /// Путь от точки `from` до точки `target`: точки, которые нужно пройти
 /// по порядку; последняя это `target`. Список не бывает пустым.
@@ -86,10 +87,11 @@ pub fn points_from_cells(map: &Map, cells: &[CellCoord], target: Vec2Fixed) -> V
 
 /// Стыкует концы найденного пути с настоящими точками: юнит стоит
 /// в `from`, а не в центре своей клетки, и последняя точка пути тоже
-/// не центр. Если из `from` не видна первая точка, перед ней встаёт центр
-/// клетки юнита; если последняя не видна из предыдущей, перед ней встаёт
-/// центр её клетки. Центр своей клетки виден всегда, а между центрами
-/// видимость уже проверило сглаживание, поэтому весь путь чист.
+/// не центр. Если по прямой из `from` до первой точки корпус не проедет,
+/// перед ней встаёт центр клетки юнита; если не проедет по последнему
+/// отрезку, перед последней точкой встаёт центр её клетки. До центра
+/// своей клетки корпус доезжает всегда, а между центрами прямую уже
+/// проверило сглаживание, поэтому весь путь чист.
 ///
 /// Без этого юнит, не видящий первую точку, запрашивал бы путь заново
 /// (`lost_point.rs`) и каждый раз получал бы тот же самый.
@@ -113,14 +115,14 @@ pub fn connect_ends(map: &Map, from: Vec2Fixed, mut path: Vec<Vec2Fixed>) -> Vec
         return path;
     }
 
-    if !is_straight_way_clear(map, from, path[0]) {
+    if !is_wide_way_clear(map, from, path[0], UNIT_RADIUS) {
         path.insert(0, map.cell_center(from_cell));
     }
     // Если точка в пути одна, последний отрезок это он же первый,
     // и он уже проверен.
     if path.len() >= 2 {
         let last_index = path.len() - 1;
-        if !is_straight_way_clear(map, path[last_index - 1], last) {
+        if !is_wide_way_clear(map, path[last_index - 1], last, UNIT_RADIUS) {
             path.insert(last_index, map.cell_center(last_cell));
         }
     }
@@ -260,7 +262,7 @@ mod tests {
     #[test]
     fn clear_path_is_not_changed() {
         let map = map_with_a_corner();
-        let path = vec![point(5, 3), point(5, 5)];
+        let path = vec![point(5, 1), point(5, 5)];
         assert_eq!(connect_ends(&map, point(1, 1), path.clone()), path);
     }
 

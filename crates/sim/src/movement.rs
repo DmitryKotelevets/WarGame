@@ -5,15 +5,16 @@
 //! из пути и идёт к следующей. Сам путь
 //! в обход препятствий считает очередь запросов пути (`path_queue.rs`).
 //!
-//! Вставать ровно в промежуточную точку юнит не обязан: как только видна
-//! следующая, первая снимается (`skip_visible_points`). Иначе юнит,
+//! Вставать ровно в промежуточную точку юнит не обязан: как только путь
+//! к следующей открыт, первая снимается (`skip_visible_points`). Иначе юнит,
 //! которого соседи столкнули мимо точки, разворачивался бы к ней назад,
 //! и толпа в узком проходе стояла бы вечно. В последнюю точку пути юнит
 //! встаёт всегда точно.
 //!
 //! Центр юнита не въезжает в клетку стены ни по курсу, ни прямо по пути:
 //! такой шаг отменяется. Если прямую до точки закрыл угол, обход
-//! запрашивает `lost_point.rs`.
+//! запрашивает `lost_point.rs`. Корпус на повороте может зайти в стену
+//! на часть шага: в том же тике его выталкивает `collision.rs`.
 //!
 //! Соседа на пути юнит объезжает: куда отвернуть, решает `avoidance.rs`,
 //! здесь поворот только применяется, а если он ведёт в стену,
@@ -40,11 +41,12 @@ use crate::avoidance::{slot_of, steered_directions};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
-use crate::straight_way::is_straight_way_clear;
 use crate::turning::{is_on_course, turn_towards};
-use crate::unit::Unit;
+use crate::unit::{UNIT_RADIUS, Unit};
 use crate::unit_stats::unit_stats;
 use crate::vec2::Vec2Fixed;
+use crate::wall_push::{body_fits, wall_overlap};
+use crate::wide_way::is_wide_way_clear;
 use crate::world::World;
 
 /// Сколько единиц мира юнит проезжает за один тик. Пока одна скорость
@@ -61,6 +63,17 @@ pub fn unit_speed_per_tick() -> Fixed {
 /// шага любого юнита, намного больше точности `Fixed`.
 pub fn arrival_gap() -> Fixed {
     Fixed::from_ratio(1, 1024)
+}
+
+/// Ближе какого расстояния к стенам не должна проходить прямая
+/// к следующей точке, чтобы прежнюю можно было снять: половина радиуса.
+///
+/// Обе крайности хуже. Тонкая прямая (ноль) пускает юнита туда, где
+/// корпус не проходит, и одиночный юнит иногда упирается в угол навсегда.
+/// Целый радиус закрывается от сдвига на сантиметры, и точка, мимо
+/// которой юнита столкнули, не снимается. Половина подобрана замером.
+fn skip_clearance() -> Fixed {
+    UNIT_RADIUS / Fixed::from_int(2)
 }
 
 /// Система: двигает по пути каждый юнит, у которого он есть.
@@ -93,10 +106,13 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
 }
 
 /// Снимает с пути промежуточные точки, которые юниту уже не нужны:
-/// первая уходит, если от юнита видна вторая, и так далее. Последняя
-/// точка это место юнита, она остаётся всегда.
+/// первая уходит, если прямая от юнита ко второй не подходит к стенам
+/// ближе `skip_clearance`, и так далее. Последняя точка это место юнита,
+/// она остаётся всегда.
 fn skip_visible_points(map: &Map, unit: &mut Unit) {
-    while unit.path.len() >= 2 && is_straight_way_clear(map, unit.position, unit.path[1]) {
+    while unit.path.len() >= 2
+        && is_wide_way_clear(map, unit.position, unit.path[1], skip_clearance())
+    {
         unit.path.remove(0);
     }
 }
@@ -145,8 +161,10 @@ fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
     // шаг стоящей машины так мал, что стены рядом не заметил бы.
     let desired = match steered_direction {
         Some(direction) => {
-            let full_step = direction.scale(stats.max_speed);
-            if step_enters_wall(map, unit.position, unit.position + full_step) {
+            let probe = unit.position + direction.scale(stats.max_speed);
+            if step_enters_wall(map, unit.position, probe)
+                || step_pushes_body_into_wall(map, unit.position, probe)
+            {
                 straight
             } else {
                 direction
@@ -251,6 +269,14 @@ fn step_along(
     }
 }
 
+/// Загоняет ли шаг из `from` в `to` корпус в стену глубже, чем он
+/// в ней уже сидит. Юниту, прижатому к стене, ехать вдоль неё
+/// и прочь можно.
+fn step_pushes_body_into_wall(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool {
+    !body_fits(map, to, UNIT_RADIUS)
+        && wall_overlap(map, to, UNIT_RADIUS) > wall_overlap(map, from, UNIT_RADIUS)
+}
+
 /// Ведёт ли шаг из точки `from` в точку `to` из проходимой клетки
 /// в непроходимую. То же правило, что у толчка в `collision.rs`
 /// (`push_is_blocked`); это второе применение, общая функция появится
@@ -278,8 +304,9 @@ mod tests {
     use crate::map::{CellCoord, Map};
     use crate::map_text::parse_map;
     use crate::test_maps::{map_from, random_map};
-    use crate::unit::{Unit, UnitId};
+    use crate::unit::{UNIT_RADIUS, Unit, UnitId};
     use crate::unit_path::path_for_unit;
+    use crate::wall_push::push_out_of_walls;
     use proptest::prelude::*;
 
     /// Приказывает юниту идти в точку; приказ сработает в ближайшем шаге.
@@ -568,19 +595,20 @@ mod tests {
         let second_turn = Vec2Fixed::from_ints(1, 5);
 
         // Юнит едет влево вдоль y = 1. Левый нижний угол стены это
-        // (2, 2). Прямая из (x, 1) в (1, 5) проходит левее него, когда
-        // x меньше 7/3. После 11 шагов x = 2,25, а в начале каждого
-        // из них было больше: первая точка ещё в пути.
-        for _ in 0..11 {
+        // (2, 2). Прямая из (x, 1) в (1, 5) проходит от него дальше 1/2
+        // при x = 1,5 (0,62), а при x = 1,75 ближе (0,43). После
+        // 14 шагов x = 1,5, а в начале каждого из них было больше:
+        // первая точка ещё в пути.
+        for _ in 0..14 {
             world.step();
             assert_eq!(unit(&world, id).path, vec![first_turn, second_turn, target]);
         }
         assert_eq!(
             unit(&world, id).position,
-            Vec2Fixed::new(Fixed::from_ratio(9, 4), Fixed::ONE)
+            Vec2Fixed::new(Fixed::from_ratio(3, 2), Fixed::ONE)
         );
 
-        // Двенадцатый шаг: точка снята, юнит уже едет ко второй, вверх.
+        // Пятнадцатый шаг: точка снята, юнит уже едет ко второй, вверх.
         // До первой точки он не доехал.
         world.step();
         assert_eq!(unit(&world, id).path, vec![second_turn, target]);
@@ -742,6 +770,8 @@ mod tests {
                 Fixed::from_ratio(target_x % (4 * size_x as i32), 2),
                 Fixed::from_ratio(target_y % (4 * size_y as i32), 2),
             );
+            // Точка приказа отодвигается от стен на радиус.
+            let target = push_out_of_walls(&map, target, UNIT_RADIUS);
             let expected_path = path_for_unit(&map, start, target);
 
             let mut world = World::new(0, map);
@@ -1026,7 +1056,7 @@ mod tests {
             map.set_passable(CellCoord { x, y: 0 }, false);
         }
         let mut world = World::new(0, map);
-        let height = Fixed::from_ratio(17, 8);
+        let height = Fixed::from_int(3);
         let id = world.units.spawn_kind(
             Vec2Fixed::new(Fixed::from_int(10), height),
             UnitKind::Vehicle,
@@ -1077,7 +1107,8 @@ mod tests {
     fn vehicle_along_a_wall_gets_past_a_standing_one() {
         // До шага 6.10 машина вечно качала курс между объездом (в стену)
         // и прямым направлением и не двигалась с места.
-        for eighths in [1, 2, 4, 6, 8] {
+        // Ближе 8/8 точка пути недостижима: корпус туда не встанет.
+        for eighths in [8, 9, 10, 12, 16] {
             let (mut world, mover) =
                 vehicle_along_a_wall(Fixed::from_ratio(eighths, 8), Fixed::ZERO);
 

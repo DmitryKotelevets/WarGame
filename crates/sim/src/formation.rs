@@ -10,7 +10,8 @@
 //! Они перебираются кольцами от центра наружу, поэтому один юнит встаёт
 //! ровно в точку, девять встают квадратом 3 на 3, а неполное кольцо
 //! заполняется с ближних к центру мест. Место в непроходимой клетке
-//! пропускается: вместо него берётся следующее.
+//! пропускается: вместо него берётся следующее. Место ближе радиуса
+//! к стене отодвигается от неё: вплотную корпус не встанет.
 //!
 //! Раздача: места обходятся от самого дальнего от группы к ближнему,
 //! и каждому достаётся ближайший ещё свободный юнит. Передние юниты
@@ -22,8 +23,9 @@
 
 use crate::fixed::Fixed;
 use crate::map::Map;
-use crate::unit::UnitId;
+use crate::unit::{UNIT_RADIUS, UnitId};
 use crate::vec2::Vec2Fixed;
+use crate::wall_push::{body_fits, push_out_of_walls};
 
 /// Расстояние между соседними местами: два радиуса юнита (2) и зазор 1/2.
 /// Пока радиус у всех один (`UNIT_RADIUS`); с разными радиусами шаг
@@ -83,8 +85,11 @@ pub fn formation_points(map: &Map, target: Vec2Fixed, count: usize) -> Vec<Vec2F
                 spacing * Fixed::from_int(column),
                 spacing * Fixed::from_int(row),
             );
-            let place = target + offset;
-            if is_free(map, place) {
+            // Место у стены отодвигается так, чтобы корпус поместился.
+            // Сдвинутое может налезть на соседнее: тогда берётся
+            // следующее.
+            let place = push_out_of_walls(map, target + offset, UNIT_RADIUS);
+            if body_fits(map, place, UNIT_RADIUS) && !is_taken(&places, place) {
                 places.push(place);
             }
         }
@@ -111,13 +116,13 @@ fn rings_for(count: usize) -> i32 {
     }
 }
 
-/// Можно ли поставить юнит в эту точку: клетка под ней проходима.
-fn is_free(map: &Map, place: Vec2Fixed) -> bool {
-    match map.cell_at(place) {
-        Some(cell) => map.is_passable(cell),
-        // Вне карты препятствий нет (временное правило из шага 4.9).
-        None => true,
-    }
+/// Занято ли место: до одного из уже взятых меньше двух радиусов,
+/// и два корпуса рядом не поместятся.
+fn is_taken(places: &[Vec2Fixed], place: Vec2Fixed) -> bool {
+    let two_bodies = UNIT_RADIUS + UNIT_RADIUS;
+    places
+        .iter()
+        .any(|taken| (place - *taken).length() < two_bodies)
 }
 
 /// Раздаёт места юнитам. `units` это пары «юнит, где он стоит»
