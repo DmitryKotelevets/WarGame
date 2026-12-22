@@ -87,8 +87,8 @@ pub fn swap_places(world: &mut World, grid: &SpatialGrid) {
 
             let first_route = route(first);
             let second_route = route(second);
-            set_path(world, first_id, second_route);
-            set_path(world, second_id, first_route);
+            send_along(world, first_id, second_route);
+            send_along(world, second_id, first_route);
         }
     }
 }
@@ -150,9 +150,14 @@ fn route(unit: &Unit) -> Vec<Vec2Fixed> {
     }
 }
 
-fn set_path(world: &mut World, id: UnitId, path: Vec<Vec2Fixed>) {
+/// Отправляет юнита по новому пути. Прежний пост (`Unit::post`) забыт:
+/// теперь место юнита в конце этого пути, а не там, где он стоял.
+fn send_along(world: &mut World, id: UnitId, path: Vec<Vec2Fixed>) {
     match world.units.get_mut(id) {
-        Some(unit) => unit.path = path,
+        Some(unit) => {
+            unit.path = path;
+            unit.post = None;
+        }
         None => panic!("swap_places: {id:?} was in the world a moment ago"),
     }
 }

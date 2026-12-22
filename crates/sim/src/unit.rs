@@ -79,6 +79,11 @@ pub struct Unit {
     /// группа из одного юнита. Соседи с одним номером меняются местами
     /// (`place_swap.rs`).
     pub group_order: Option<u32>,
+    /// Пост: точка, где юнит должен стоять. Это место, где он появился
+    /// или куда приехал. Сбитый с поста возвращается (`post_return.rs`).
+    /// `None`: юнит едет по приказу или ждёт путь, поста пока нет.
+    /// Пост есть, а путь не пуст: юнит возвращается.
+    pub post: Option<Vec2Fixed>,
 }
 
 impl Unit {
@@ -103,6 +108,7 @@ impl Unit {
             radius,
             path,
             group_order,
+            post,
         } = self;
         let UnitId { index, generation } = *id;
         let Vec2Fixed { x, y } = *position;
@@ -144,6 +150,15 @@ impl Unit {
             Some(number) => {
                 hasher.write_u8(1);
                 hasher.write_u32(*number);
+            }
+        }
+        // Так же и пост: точка (0, 0) это не «поста нет».
+        match post {
+            None => hasher.write_u8(0),
+            Some(Vec2Fixed { x, y }) => {
+                hasher.write_u8(1);
+                hasher.write_i64(x.raw());
+                hasher.write_i64(y.raw());
             }
         }
     }

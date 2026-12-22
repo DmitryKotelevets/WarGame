@@ -238,8 +238,9 @@ fn arrive(unit: &mut Unit, target: Vec2Fixed) {
     // Точек в пути единицы, сдвиг ничего не стоит.
     unit.path.remove(0);
     if unit.path.is_empty() {
-        // Это была конечная точка: юнит стоит.
+        // Это была конечная точка: юнит стоит, и теперь его место здесь.
         unit.speed = Fixed::ZERO;
+        unit.post = Some(target);
     }
 }
 

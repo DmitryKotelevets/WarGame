@@ -254,6 +254,8 @@ pub fn apply_commands(world: &mut World) {
                     found.path.clear();
                     // Приказ личный: из группы юнит вышел.
                     found.group_order = None;
+                    // И с поста снят: новый запомнится по приезде.
+                    found.post = None;
                     // Вплотную к стене корпус не встанет: точка
                     // отодвигается, иначе юнит ехал бы в неё вечно.
                     let target = push_out_of_walls(&world.map, target, UNIT_RADIUS);
@@ -327,6 +329,7 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
         // запросов.
         unit.path.clear();
         unit.group_order = group_order;
+        unit.post = None;
         group_members.push(GroupMember {
             unit: *id,
             place: assigned[number],

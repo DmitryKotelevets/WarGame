@@ -103,6 +103,7 @@ impl UnitStore {
             radius: UNIT_RADIUS,
             path: Vec::new(),
             group_order: None,
+            post: Some(position),
         });
         id
     }

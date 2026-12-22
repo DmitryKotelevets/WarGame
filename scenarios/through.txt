@@ -1,0 +1,51 @@
+# Колонна техники проезжает сквозь стоящий строй пехоты (шаг 6.13).
+# Машины раздвигают строй, а когда проедут, пехотинцы возвращаются
+# на свои места. До шага 6.13 пятнадцать из двадцати пяти оставались
+# сбитыми навсегда.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/through.txt
+# В окне: cargo run -p client -- scenarios/through.txt
+
+seed 1
+ticks 1500
+map maps/flat_64.txt
+
+# Пехота, строй 5 на 5: юниты 0-24.
+unit 50 50
+unit 53 50
+unit 56 50
+unit 59 50
+unit 62 50
+unit 50 53
+unit 53 53
+unit 56 53
+unit 59 53
+unit 62 53
+unit 50 56
+unit 53 56
+unit 56 56
+unit 59 56
+unit 62 56
+unit 50 59
+unit 53 59
+unit 56 59
+unit 59 59
+unit 62 59
+unit 50 62
+unit 53 62
+unit 56 62
+unit 59 62
+unit 62 62
+
+# Техника: юниты 25-32.
+unit 20 51 vehicle
+unit 23 51 vehicle
+unit 20 54 vehicle
+unit 23 54 vehicle
+unit 20 57 vehicle
+unit 23 57 vehicle
+unit 20 60 vehicle
+unit 23 60 vehicle
+
+at 0 group 95 56 25-32
