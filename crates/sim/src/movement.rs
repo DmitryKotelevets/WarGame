@@ -12,7 +12,8 @@
 //! встаёт всегда точно.
 //!
 //! Соседа на пути юнит объезжает: куда отвернуть, решает `avoidance.rs`,
-//! здесь поворот только применяется. После движения пересекающихся
+//! здесь поворот только применяется, а если он ведёт в стену,
+//! отбрасывается: юнит едет прямо по пути. После движения пересекающихся
 //! юнитов расталкивает `collision.rs`.
 //!
 //! У юнита есть курс и текущая скорость. Каждый тик курс доворачивается
@@ -133,8 +134,20 @@ fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
     };
 
     // 1. Куда юнит хочет ехать: в объезд соседа или прямо по пути.
+    // Избегание стен не видит, поэтому объезд, ведущий в стену, здесь
+    // отбрасывается. Если бы курс доворачивался к нему, шаг упёрся бы
+    // в стену, проверка 6 вернула бы курс назад, и машина качалась бы
+    // на месте вечно. Проба на полный шаг, а не на нынешнюю скорость:
+    // шаг стоящей машины так мал, что стены рядом не заметил бы.
     let desired = match steered_direction {
-        Some(direction) => direction,
+        Some(direction) => {
+            let full_step = direction.scale(stats.max_speed);
+            if step_enters_wall(map, unit.position, unit.position + full_step) {
+                straight
+            } else {
+                direction
+            }
+        }
         None => straight,
     };
 
@@ -170,7 +183,7 @@ fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
     let mut step = step_along(unit.heading, straight, to_target, distance, unit.speed);
 
     // 6. Стена. Путь проложен в обход стен, а курс про стены не знает:
-    // он может смотреть в объезд соседа или ещё не довернуться. Если
+    // он может ещё не довернуться к желаемому направлению. Если
     // шаг по такому курсу ведёт в стену, юнит в этом тике доворачивает
     // к прямому направлению; довернулся: едет прямо по пути, нет: стоит.
     // Шаг ровно по пути не проверяется, как и раньше.
@@ -1025,6 +1038,77 @@ mod tests {
             assert!(world.map.is_passable(cell), "техника въехала в стену");
         }
         assert!(unit(&world, id).path.is_empty());
+    }
+
+    /// Стена в нижнем ряду клеток (y от 0 до 2). Над ней машина едет
+    /// в +x, в трёх единицах впереди стоит другая. `height` это высота
+    /// обеих над стеной, `blocker_shift` сдвиг стоящей по y.
+    fn vehicle_along_a_wall(height: Fixed, blocker_shift: Fixed) -> (World, UnitId) {
+        let mut map = Map::new(32, 8);
+        for x in 0..32 {
+            map.set_passable(CellCoord { x, y: 0 }, false);
+        }
+        let mut world = World::new(0, map);
+        let y = Fixed::from_int(2) + height;
+        let mover = world
+            .units
+            .spawn_kind(Vec2Fixed::new(Fixed::from_int(10), y), UnitKind::Vehicle);
+        world.units.spawn_kind(
+            Vec2Fixed::new(Fixed::from_int(13), y + blocker_shift),
+            UnitKind::Vehicle,
+        );
+        // Путь записан напрямую: тест про шаг, а не про поиск пути.
+        world.units.get_mut(mover).expect("юнит создан").path =
+            vec![Vec2Fixed::new(Fixed::from_int(30), y)];
+        (world, mover)
+    }
+
+    #[test]
+    fn vehicle_along_a_wall_gets_past_a_standing_one() {
+        // До шага 6.10 машина вечно качала курс между объездом (в стену)
+        // и прямым направлением и не двигалась с места.
+        for eighths in [1, 2, 4, 6, 8] {
+            let (mut world, mover) =
+                vehicle_along_a_wall(Fixed::from_ratio(eighths, 8), Fixed::ZERO);
+
+            // По прямой дорога занимает около 100 тиков.
+            for _ in 0..300 {
+                world.step();
+                let cell = world
+                    .map
+                    .cell_at(unit(&world, mover).position)
+                    .expect("юнит на карте");
+                assert!(world.map.is_passable(cell), "{eighths}/8: въехал в стену");
+            }
+
+            assert!(
+                unit(&world, mover).path.is_empty(),
+                "{eighths}/8 от стены: застрял в {:?}",
+                unit(&world, mover).position
+            );
+        }
+    }
+
+    #[test]
+    fn vehicle_does_not_start_turning_into_a_wall() {
+        // До стены 1/8, полный шаг под 45° опускается на 0,18: объезд
+        // отбрасывается уже в первом тике, хотя шаг с места (1/120)
+        // до стены ещё не достал бы.
+        let (mut world, mover) = vehicle_along_a_wall(Fixed::from_ratio(1, 8), Fixed::ZERO);
+        world.step();
+        let after = unit(&world, mover);
+        assert_eq!(after.heading, Vec2Fixed::from_ints(1, 0));
+        assert!(after.speed > Fixed::ZERO);
+    }
+
+    #[test]
+    fn vehicle_near_a_wall_still_turns_away_from_it() {
+        // Стоящая чуть ниже линии, то есть справа: объезд ведёт влево,
+        // прочь от стены, и остаётся в силе.
+        let (mut world, mover) =
+            vehicle_along_a_wall(Fixed::from_ratio(1, 2), Fixed::from_ratio(-1, 4));
+        world.step();
+        assert!(unit(&world, mover).heading.y > Fixed::ZERO);
     }
 
     #[test]

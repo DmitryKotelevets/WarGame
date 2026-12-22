@@ -1,0 +1,31 @@
+# Группа техники встаёт строем вплотную к стене (шаг 6.10). Те же карта
+# и юниты, что в начале игры в клиенте: пять пехотинцев стоят, шесть
+# единиц техники получают приказ в точку у длинной стены. До шага 6.10
+# четверо из них навсегда замирали рядом со своим местом: избегание
+# отворачивало от соседа в стену, а движение возвращало курс обратно.
+# К концу прогона все стоят.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/wall_side.txt
+# В окне: cargo run -p client -- scenarios/wall_side.txt
+
+seed 2026
+ticks 900
+map maps/field_big.txt
+
+# Пехота.
+unit 54 59            # 0
+unit 59 59            # 1
+unit 64 59            # 2
+unit 59 64            # 3
+unit 64 64            # 4
+
+# Техника.
+unit 70 60 vehicle    # 5
+unit 74 60 vehicle    # 6
+unit 78 60 vehicle    # 7
+unit 70 64 vehicle    # 8
+unit 74 64 vehicle    # 9
+unit 78 64 vehicle    # 10
+
+at 0 group 78 39 5-10

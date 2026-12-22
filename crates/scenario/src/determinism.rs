@@ -25,7 +25,7 @@ use sim::map::Map;
 // и скорость. Сами прогоны не изменились: без новых полей в хеше
 // сценарии давали прежние числа. В шаге 6.8.4 изменился только
 // `hundred.txt`.
-const REFERENCE_HASHES: [(&str, u64); 10] = [
+const REFERENCE_HASHES: [(&str, u64); 11] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0xd2b1_a680_0a33_5a05),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -73,6 +73,10 @@ const REFERENCE_HASHES: [(&str, u64); 10] = [
     // у точки поворота. Посчитан самой программой (macOS, ARM)
     // в шаге 6.9. Независимой сверки нет.
     ("gap.txt", 0x3879_cffa_5793_7c40),
+    // Группа техники встаёт строем вплотную к стене: избегание
+    // не отворачивает машину в стену. Посчитан самой программой
+    // (macOS, ARM) в шаге 6.10. Независимой сверки нет.
+    ("wall_side.txt", 0xf756_dff8_b105_7f1b),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -269,6 +273,31 @@ fn gap_scenario_leaves_nobody_at_the_gap() {
         // Техника за стеной, а не просто потеряла путь.
         if unit.kind == sim::unit::UnitKind::Vehicle {
             assert!(unit.position.y < sim::fixed::Fixed::from_int(10));
+        }
+    }
+    assert!(world.path_queue.is_empty());
+}
+
+#[test]
+fn wall_side_scenario_leaves_nobody_on_the_way() {
+    let (scenario, map) = load("wall_side.txt");
+    assert_eq!(scenario.units.len(), 11);
+
+    let mut world = crate::run::build_world(&scenario, map);
+    for _ in 0..scenario.ticks {
+        world.step();
+    }
+
+    for unit in world.units.iter() {
+        assert!(
+            unit.path.is_empty(),
+            "{:?} застрял в {:?}",
+            unit.id,
+            unit.position
+        );
+        // Техника у стены (y от 40 до 42), а не просто потеряла путь.
+        if unit.kind == sim::unit::UnitKind::Vehicle {
+            assert!(unit.position.y < sim::fixed::Fixed::from_int(45));
         }
     }
     assert!(world.path_queue.is_empty());

@@ -307,7 +307,7 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 10\n\
+            "version 11\n\
              hash d2b1a6800a335a05\n\
              seed 2026\n\
              ticks 10\n\
