@@ -23,6 +23,7 @@ pub mod group_request;
 pub mod group_search;
 pub mod hash;
 pub mod invariants;
+pub mod lost_point;
 pub mod map;
 pub mod map_picture;
 pub mod map_text;
@@ -48,7 +49,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 11;
+pub const SIM_VERSION: u32 = 12;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

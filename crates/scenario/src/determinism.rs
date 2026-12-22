@@ -67,16 +67,18 @@ const REFERENCE_HASHES: [(&str, u64); 11] = [
     // Юниты создаются по ходу прогона строками `spawn`: в разных точках,
     // шестеро в одной, один в занятом месте, две команды пропускаются
     // (стена и край карты). Посчитан самой программой (macOS, ARM)
-    // в шаге 6.6.1. Независимой сверки нет.
-    ("spawn.txt", 0xea41_4f7b_7dc5_f271),
+    // в шаге 6.6.1, пересчитан в шаге 6.11 (юнит не въезжает в стену,
+    // а обходит её). Независимой сверки нет.
+    ("spawn.txt", 0xfdfb_a9ba_446e_c6ae),
     // Группа техники проходит через узкий проход в стене и не застревает
     // у точки поворота. Посчитан самой программой (macOS, ARM)
-    // в шаге 6.9. Независимой сверки нет.
-    ("gap.txt", 0x3879_cffa_5793_7c40),
+    // в шаге 6.9, пересчитан в шаге 6.11. Независимой сверки нет.
+    ("gap.txt", 0x1534_1040_8247_6956),
     // Группа техники встаёт строем вплотную к стене: избегание
     // не отворачивает машину в стену. Посчитан самой программой
-    // (macOS, ARM) в шаге 6.10. Независимой сверки нет.
-    ("wall_side.txt", 0xf756_dff8_b105_7f1b),
+    // (macOS, ARM) в шаге 6.10, пересчитан в шаге 6.11. Независимой
+    // сверки нет.
+    ("wall_side.txt", 0x6ae2_51bb_6366_2f62),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -301,4 +303,27 @@ fn wall_side_scenario_leaves_nobody_on_the_way() {
         }
     }
     assert!(world.path_queue.is_empty());
+}
+
+#[test]
+fn no_unit_is_ever_inside_a_wall() {
+    for (file_name, _) in REFERENCE_HASHES {
+        let (scenario, map) = load(file_name);
+        let mut world = crate::run::build_world(&scenario, map);
+        for _ in 0..scenario.ticks {
+            world.step();
+            for unit in world.units.iter() {
+                // Вне карты стен нет.
+                if let Some(cell) = world.map.cell_at(unit.position) {
+                    assert!(
+                        world.map.is_passable(cell),
+                        "{file_name}, тик {:?}: {:?} в стене, {:?}",
+                        world.tick,
+                        unit.id,
+                        unit.position
+                    );
+                }
+            }
+        }
+    }
 }

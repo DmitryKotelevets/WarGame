@@ -13,6 +13,7 @@
 use crate::collision::resolve_collisions;
 use crate::command::apply_commands;
 use crate::invariants::check_invariants;
+use crate::lost_point::request_lost_paths;
 use crate::movement::move_units;
 use crate::path_queue::process_path_requests;
 use crate::spatial_grid::SpatialGrid;
@@ -21,13 +22,18 @@ use crate::world::World;
 impl World {
     /// Продвигает мир ровно на один тик.
     ///
-    /// Порядок: команды, запросы пути, сетка соседей, движение
+    /// Порядок: команды, потерянные точки пути, запросы пути, сетка соседей, движение
     /// с избеганием, сетка соседей заново, столкновения, удаление,
     /// счётчик тика.
     pub fn step(&mut self) {
         // Команды идут первыми: приказ, отданный на этот тик, действует
         // уже в этом тике.
         apply_commands(self);
+
+        // После команд: новый приказ уже отменил старый путь, и обход
+        // к его точке не нужен. Перед запросами пути: обход готов в этом
+        // же тике, если очередь свободна.
+        request_lost_paths(self);
 
         // Запросы пути идут после команд и перед движением: приказ этого
         // тика уже стоит в очереди, а путь, найденный в этом тике,

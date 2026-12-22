@@ -251,7 +251,11 @@ pub fn apply_commands(world: &mut World) {
                     // Прежний путь отменяется сразу: пока новый не готов,
                     // юнит стоит, и поиск идёт от места, где он стоит.
                     found.path.clear();
-                    world.path_queue.add(PathRequest { unit, target });
+                    world.path_queue.add(PathRequest {
+                        unit,
+                        target,
+                        after: Vec::new(),
+                    });
                 }
                 None => {
                     // Юнита уже нет: он погиб между приказом и его тиком.
@@ -325,6 +329,7 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
             world.path_queue.add(PathRequest {
                 unit: member.unit,
                 target: member.place,
+                after: Vec::new(),
             });
         }
     }

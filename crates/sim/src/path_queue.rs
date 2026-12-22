@@ -21,6 +21,8 @@
 //!   групповые приказы могли бы не пускать одиночные сколько угодно
 //!   долго;
 //! - пока запрос ждёт, юнит стоит: путь у него очищен приказом;
+//! - личный запрос ставит не только приказ, но и юнит, потерявший точку
+//!   пути (`lost_point.rs`). Для очереди это такой же запрос;
 //! - начатая работа бывает только у первого запроса в очереди;
 //! - бюджет, оставшийся после готового пути, достаётся следующему
 //!   запросу в том же тике. Пока бюджета хватает, путь готов в тике
@@ -42,7 +44,7 @@ use crate::hash::StateHasher;
 use crate::map::{CellCoord, Map};
 use crate::pathfinding::{PathSearch, SearchStep};
 use crate::unit::UnitId;
-use crate::unit_path::points_from_cells;
+use crate::unit_path::{connect_ends, points_from_cells};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -61,10 +63,17 @@ pub const GROUP_PATHS_PER_TICK: u32 = 50;
 
 /// Запрос пути: юниту `unit` нужен путь от места, где он стоит,
 /// до точки `target`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// `Copy` у запроса нет: внутри лежит список.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PathRequest {
     pub unit: UnitId,
     pub target: Vec2Fixed,
+    /// Точки, которые юнит пройдёт после `target`. У приказа список пуст:
+    /// `target` и есть конец пути. Не пуст он у обхода (`lost_point.rs`):
+    /// ищется дорога только до потерянной точки, а остаток прежнего пути
+    /// ждёт здесь.
+    pub after: Vec<Vec2Fixed>,
 }
 
 /// Элемент очереди: личный или групповой запрос.
@@ -223,13 +232,28 @@ impl PathQueue {
             match waiting {
                 Waiting::Unit(request) => {
                     hasher.write_u8(0);
-                    let PathRequest { unit, target } = *request;
-                    let UnitId { index, generation } = unit;
-                    let Vec2Fixed { x, y } = target;
+                    let PathRequest {
+                        unit,
+                        target,
+                        after,
+                    } = request;
+                    let UnitId { index, generation } = *unit;
+                    let Vec2Fixed { x, y } = *target;
                     hasher.write_u32(index);
                     hasher.write_u32(generation);
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
+                    // Сначала число точек, как у пути юнита.
+                    let after_count = match u64::try_from(after.len()) {
+                        Ok(count) => count,
+                        Err(_) => panic!("PathQueue: point count does not fit in u64"),
+                    };
+                    hasher.write_u64(after_count);
+                    for point in after {
+                        let Vec2Fixed { x, y } = *point;
+                        hasher.write_i64(x.raw());
+                        hasher.write_i64(y.raw());
+                    }
                 }
                 Waiting::Group(group) => {
                     hasher.write_u8(1);
@@ -336,9 +360,9 @@ pub fn process_with_limits(world: &mut World, cells: u32, group_paths: u32) {
     loop {
         let served = match world.path_queue.requests.first() {
             Some(Waiting::Unit(request)) => {
-                // Копия: дальше очередь меняется, и ссылку в неё держать
-                // нельзя.
-                let request = *request;
+                // `clone`: дальше очередь меняется, и ссылку в неё держать
+                // нельзя. Список внутри почти всегда пуст.
+                let request = request.clone();
                 serve_unit(world, request, &mut cells_left)
             }
             Some(Waiting::Group(_)) => serve_group(world, &mut cells_left, &mut paths_left),
@@ -377,6 +401,7 @@ fn serve_unit(world: &mut World, request: PathRequest, cells_left: &mut u32) -> 
                 // (временное правило, см. `unit_path.rs`).
                 // Искать нечего, бюджет не тратится.
                 unit.path = vec![request.target];
+                unit.path.extend(request.after);
                 world.path_queue.remove(0);
                 return Served::Done;
             }
@@ -395,13 +420,17 @@ fn serve_unit(world: &mut World, request: PathRequest, cells_left: &mut u32) -> 
 
     match step {
         SearchStep::Found(cells) => {
-            unit.path = points_from_cells(&world.map, &cells, request.target);
+            let path = points_from_cells(&world.map, &cells, request.target);
+            unit.path = connect_ends(&world.map, unit.position, path);
+            // `extend` дописывает в конец все точки другого списка.
+            unit.path.extend(request.after);
             world.path_queue.remove(0);
             Served::Done
         }
         SearchStep::NoPath => {
             // Цель в стене или до неё не дойти. Юнит остаётся
-            // стоять: путь у него очищен ещё приказом.
+            // стоять: путь у него уже очищен приказом
+            // или запросом обхода.
             world.path_queue.remove(0);
             Served::Done
         }
@@ -506,7 +535,8 @@ mod tests {
             world.path_queue.requests(),
             &[Waiting::Unit(PathRequest {
                 unit: id,
-                target: point(11, 1)
+                target: point(11, 1),
+                after: Vec::new(),
             })]
         );
         assert_eq!(path_of(&world, id), Vec::new());
@@ -588,7 +618,8 @@ mod tests {
             world.path_queue.requests(),
             &[Waiting::Unit(PathRequest {
                 unit: second,
-                target: point(11, 5)
+                target: point(11, 5),
+                after: Vec::new(),
             })]
         );
         assert_eq!(world.path_queue.active_search_expanded(), Some(2));
@@ -640,7 +671,8 @@ mod tests {
             world.path_queue.requests(),
             &[Waiting::Unit(PathRequest {
                 unit: id,
-                target: point(1, 11)
+                target: point(1, 11),
+                after: Vec::new(),
             })]
         );
         assert_eq!(world.path_queue.active_search_expanded(), None);
@@ -798,6 +830,7 @@ mod tests {
         with.path_queue.add(PathRequest {
             unit: id,
             target: point(11, 1),
+            after: Vec::new(),
         });
 
         assert_ne!(without.hash(), with.hash());
@@ -810,6 +843,25 @@ mod tests {
         let first = world_with_a_search(point(11, 1), 2);
         let second = world_with_a_search(Vec2Fixed::from_ints(10, 1), 2);
         assert_ne!(first.hash(), second.hash());
+    }
+
+    #[test]
+    fn hash_depends_on_the_points_after_the_target() {
+        let world_with = |after: Vec<Vec2Fixed>| {
+            let mut world = open_world();
+            let unit = world.units.spawn(point(1, 1));
+            world.path_queue.add(PathRequest {
+                unit,
+                target: point(11, 1),
+                after,
+            });
+            world
+        };
+        let empty = world_with(Vec::new());
+        let one = world_with(vec![point(11, 5)]);
+        let other = world_with(vec![point(11, 7)]);
+        assert_ne!(empty.hash(), one.hash());
+        assert_ne!(one.hash(), other.hash());
     }
 
     #[test]
@@ -845,9 +897,13 @@ mod tests {
         let request = PathRequest {
             unit: id,
             target: point(11, 1),
+            after: Vec::new(),
         };
         // В обход `add`: он бы убрал первый запрос.
-        world.path_queue.requests.push(Waiting::Unit(request));
+        world
+            .path_queue
+            .requests
+            .push(Waiting::Unit(request.clone()));
         world.path_queue.requests.push(Waiting::Unit(request));
         check_invariants(&world);
     }

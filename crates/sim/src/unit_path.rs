@@ -20,12 +20,11 @@
 //!
 //! На открытом месте путь поэтому состоит из одной точки, цели приказа.
 //!
-//! Упрощение. Прямая видимость проверена между центрами клеток, а юнит
-//! идёт от своей позиции и до точки приказа. Первый и последний отрезки
-//! сдвинуты относительно проверенных не больше чем на половину клетки
-//! и могут задеть угол стены. Юнит от этого не застревает: поиск пути
-//! разрешает старт из непроходимой клетки. Точная проверка появится
-//! вместе с радиусом юнита.
+//! Прямая видимость при сглаживании проверена между центрами клеток,
+//! а юнит идёт от своей позиции и до точки приказа. Первый и последний
+//! отрезки поэтому могли бы задеть угол стены. Это исправляет
+//! `connect_ends`: где прямая закрыта, юнит едет через центр клетки.
+//! Радиус юнита путь по-прежнему не учитывает: юнит здесь точка.
 //!
 //! Вне карты сетки нет. Если позиция юнита или цель лежит вне карты,
 //! путь это одна точка, цель: юнит идёт по прямой, как до появления
@@ -35,6 +34,7 @@
 use crate::map::{CellCoord, Map};
 use crate::path_smoothing::smooth_path;
 use crate::pathfinding::find_path;
+use crate::straight_way::is_straight_way_clear;
 use crate::vec2::Vec2Fixed;
 
 /// Путь от точки `from` до точки `target`: точки, которые нужно пройти
@@ -56,7 +56,8 @@ pub fn path_for_unit(map: &Map, from: Vec2Fixed, target: Vec2Fixed) -> Option<Ve
     // `?` в конце: если пути нет (`None`), функция сразу возвращает
     // `None`; иначе в `cells` попадает сам путь.
     let cells = find_path(map, start_cell, goal_cell)?;
-    Some(points_from_cells(map, &cells, target))
+    let path = points_from_cells(map, &cells, target);
+    Some(connect_ends(map, from, path))
 }
 
 /// Точки пути юнита по найденному пути из клеток: путь сглаживается,
@@ -83,11 +84,56 @@ pub fn points_from_cells(map: &Map, cells: &[CellCoord], target: Vec2Fixed) -> V
     path
 }
 
+/// Стыкует концы найденного пути с настоящими точками: юнит стоит
+/// в `from`, а не в центре своей клетки, и последняя точка пути тоже
+/// не центр. Если из `from` не видна первая точка, перед ней встаёт центр
+/// клетки юнита; если последняя не видна из предыдущей, перед ней встаёт
+/// центр её клетки. Центр своей клетки виден всегда, а между центрами
+/// видимость уже проверило сглаживание, поэтому весь путь чист.
+///
+/// Без этого юнит, не видящий первую точку, запрашивал бы путь заново
+/// (`lost_point.rs`) и каждый раз получал бы тот же самый.
+///
+/// Путь не меняется, если юнит стоит в стене (из неё он выезжает
+/// по прямой) или одна из крайних точек лежит вне карты (клеток там нет).
+pub fn connect_ends(map: &Map, from: Vec2Fixed, mut path: Vec<Vec2Fixed>) -> Vec<Vec2Fixed> {
+    let last = match path.last() {
+        Some(last) => *last,
+        None => panic!("connect_ends: path is empty"),
+    };
+    // `let ... else`: если значения нет, выполняется ветка `else`,
+    // и она обязана выйти из функции.
+    let Some(from_cell) = map.cell_at(from) else {
+        return path;
+    };
+    let Some(last_cell) = map.cell_at(last) else {
+        return path;
+    };
+    if !map.is_passable(from_cell) {
+        return path;
+    }
+
+    if !is_straight_way_clear(map, from, path[0]) {
+        path.insert(0, map.cell_center(from_cell));
+    }
+    // Если точка в пути одна, последний отрезок это он же первый,
+    // и он уже проверен.
+    if path.len() >= 2 {
+        let last_index = path.len() - 1;
+        if !is_straight_way_clear(map, path[last_index - 1], last) {
+            path.insert(last_index, map.cell_center(last_cell));
+        }
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixed::Fixed;
-    use crate::test_maps::map_from;
+    use crate::straight_way::is_straight_way_clear;
+    use crate::test_maps::{map_from, random_map};
+    use proptest::prelude::*;
 
     fn cell(x: u32, y: u32) -> CellCoord {
         CellCoord { x, y }
@@ -195,5 +241,107 @@ mod tests {
         let second = path_for_unit(&map, point(5, 1), point(5, 5));
         assert!(first.is_some());
         assert_eq!(first, second);
+    }
+
+    // ---------- Стыковка концов пути ----------
+
+    /// Карта 3 на 3 клетки со стеной в клетке (0, 1). Центры клеток (0, 0)
+    /// и (2, 1), точки (1, 1) и (5, 3), видят друг друга, а из точки
+    /// `behind_the_corner` в той же клетке (0, 0) прямую к (5, 3)
+    /// закрывает стена.
+    fn map_with_a_corner() -> Map {
+        map_from(&["...", "#..", "..."])
+    }
+
+    fn behind_the_corner() -> Vec2Fixed {
+        Vec2Fixed::new(Fixed::from_ratio(1, 2), Fixed::from_ratio(7, 4))
+    }
+
+    #[test]
+    fn clear_path_is_not_changed() {
+        let map = map_with_a_corner();
+        let path = vec![point(5, 3), point(5, 5)];
+        assert_eq!(connect_ends(&map, point(1, 1), path.clone()), path);
+    }
+
+    #[test]
+    fn hidden_first_point_is_reached_through_the_centre_of_the_units_cell() {
+        let map = map_with_a_corner();
+        assert_eq!(
+            connect_ends(&map, behind_the_corner(), vec![point(5, 3), point(5, 5)]),
+            vec![point(1, 1), point(5, 3), point(5, 5)]
+        );
+    }
+
+    #[test]
+    fn hidden_last_point_is_reached_through_the_centre_of_its_cell() {
+        let map = map_with_a_corner();
+        let target = behind_the_corner();
+        assert_eq!(
+            connect_ends(&map, point(5, 5), vec![point(5, 3), target]),
+            vec![point(5, 3), point(1, 1), target]
+        );
+    }
+
+    #[test]
+    fn single_hidden_point_gets_both_centres() {
+        let map = map_with_a_corner();
+        let from = Vec2Fixed::new(Fixed::from_ratio(21, 4), Fixed::from_ratio(15, 4));
+        let target = behind_the_corner();
+        assert_eq!(
+            connect_ends(&map, from, vec![target]),
+            vec![point(5, 3), point(1, 1), target]
+        );
+    }
+
+    #[test]
+    fn path_from_a_wall_or_outside_the_map_is_not_changed() {
+        let map = map_with_a_corner();
+        // Юнит в стене, юнит вне карты, цель вне карты.
+        for (from, target) in [
+            (point(1, 3), point(5, 3)),
+            (point(-3, 1), point(5, 3)),
+            (point(1, 1), point(-3, 5)),
+        ] {
+            assert_eq!(connect_ends(&map, from, vec![target]), vec![target]);
+        }
+    }
+
+    proptest! {
+        /// Готовый путь между любыми двумя точками чист на каждом отрезке:
+        /// юнит, которого никто не толкает, ни разу не заденет стену.
+        #[test]
+        fn every_leg_of_the_path_is_clear_on_random_maps(
+            size_x in 1u32..=12,
+            size_y in 1u32..=12,
+            walls in prop::collection::vec(0u8..10, 144),
+            // Точки в восьмых метра; остаток от деления кладёт их в карту.
+            from_x in 0i32..1000,
+            from_y in 0i32..1000,
+            target_x in 0i32..1000,
+            target_y in 0i32..1000,
+        ) {
+            let map = random_map(size_x, size_y, &walls);
+            let on_map = |x: i32, y: i32| Vec2Fixed::new(
+                Fixed::from_ratio(x % (16 * size_x as i32), 8),
+                Fixed::from_ratio(y % (16 * size_y as i32), 8),
+            );
+            let from = on_map(from_x, from_y);
+            let target = on_map(target_x, target_y);
+            let from_cell = map.cell_at(from).expect("точка на карте");
+            prop_assume!(map.is_passable(from_cell));
+
+            if let Some(path) = path_for_unit(&map, from, target) {
+                prop_assert_eq!(path.last(), Some(&target));
+                let mut leg_start = from;
+                for point in path {
+                    prop_assert!(
+                        is_straight_way_clear(&map, leg_start, point),
+                        "отрезок {:?} - {:?} задевает стену", leg_start, point
+                    );
+                    leg_start = point;
+                }
+            }
+        }
     }
 }

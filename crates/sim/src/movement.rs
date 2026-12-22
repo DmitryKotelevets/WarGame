@@ -11,6 +11,10 @@
 //! и толпа в узком проходе стояла бы вечно. В последнюю точку пути юнит
 //! встаёт всегда точно.
 //!
+//! Центр юнита не въезжает в клетку стены ни по курсу, ни прямо по пути:
+//! такой шаг отменяется. Если прямую до точки закрыл угол, обход
+//! запрашивает `lost_point.rs`.
+//!
 //! Соседа на пути юнит объезжает: куда отвернуть, решает `avoidance.rs`,
 //! здесь поворот только применяется, а если он ведёт в стену,
 //! отбрасывается: юнит едет прямо по пути. После движения пересекающихся
@@ -186,14 +190,20 @@ fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
     // он может ещё не довернуться к желаемому направлению. Если
     // шаг по такому курсу ведёт в стену, юнит в этом тике доворачивает
     // к прямому направлению; довернулся: едет прямо по пути, нет: стоит.
-    // Шаг ровно по пути не проверяется, как и раньше.
-    if unit.heading != straight && step_enters_wall(map, unit.position, unit.position + step) {
+    // Прямой шаг тоже может вести в стену: путь выдан в этом тике,
+    // а юнита за время поиска столкнули за угол. Тогда он стоит,
+    // а следующий тик запросит обход (`lost_point.rs`).
+    if step_enters_wall(map, unit.position, unit.position + step) {
         unit.heading = turn_towards(unit.heading, straight, stats.turning);
         if unit.heading != straight {
             unit.speed = Fixed::ZERO;
             return;
         }
         step = step_along(unit.heading, straight, to_target, distance, unit.speed);
+        if step_enters_wall(map, unit.position, unit.position + step) {
+            unit.speed = Fixed::ZERO;
+            return;
+        }
     }
 
     unit.position = unit.position + step;
@@ -1109,6 +1119,44 @@ mod tests {
             vehicle_along_a_wall(Fixed::from_ratio(1, 2), Fixed::from_ratio(-1, 4));
         world.step();
         assert!(unit(&world, mover).heading.y > Fixed::ZERO);
+    }
+
+    /// Юнит вида `kind` под стеной из `world_with_a_wall` (она начинается
+    /// на y = 2), смотрит и едет на север полным ходом, точка пути (5, 5)
+    /// за стеной. Шаг делает сам `move_unit`: в `step()` юнит раньше
+    /// запросил бы обход (`lost_point.rs`).
+    fn step_north(kind: UnitKind, y: Fixed) -> (Unit, Unit) {
+        let mut world = world_with_a_wall();
+        let id = world
+            .units
+            .spawn_kind(Vec2Fixed::new(Fixed::from_int(5), y), kind);
+        let moving = world.units.get_mut(id).expect("юнит создан");
+        moving.heading = Vec2Fixed::from_ints(0, 1);
+        moving.speed = unit_stats(kind).max_speed;
+        moving.path = vec![Vec2Fixed::from_ints(5, 5)];
+        // `clone` по смыслу: сравниваются снимки до и после шага.
+        let before = moving.clone();
+        move_unit(&world.map, moving, None);
+        (before, moving.clone())
+    }
+
+    #[test]
+    fn straight_step_into_a_wall_is_not_made() {
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let (before, after) = step_north(kind, Fixed::from_ratio(31, 16));
+            assert_eq!(after.position, before.position, "{kind:?}");
+            assert_eq!(after.speed, Fixed::ZERO);
+            // Путь цел: обход до точки запросит следующий тик.
+            assert_eq!(after.path, before.path);
+        }
+    }
+
+    #[test]
+    fn unit_standing_in_a_wall_drives_out_of_it() {
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let (before, after) = step_north(kind, Fixed::from_int(3));
+            assert!(after.position.y > before.position.y, "{kind:?}");
+        }
     }
 
     #[test]

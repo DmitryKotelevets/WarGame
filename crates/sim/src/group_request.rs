@@ -25,6 +25,7 @@ use crate::map::{CellCoord, Map};
 use crate::path_queue::PathRequest;
 use crate::place_path::{points_to_place, zone_radius};
 use crate::unit::UnitId;
+use crate::unit_path::connect_ends;
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
 
@@ -162,10 +163,11 @@ impl GroupWork {
                 None => continue,
             };
             match self.path_to_place(map, unit.position, member.place) {
-                Some(path) => unit.path = path,
+                Some(path) => unit.path = connect_ends(map, unit.position, path),
                 None => left_without_path.push(PathRequest {
                     unit: member.unit,
                     target: member.place,
+                    after: Vec::new(),
                 }),
             }
         }
