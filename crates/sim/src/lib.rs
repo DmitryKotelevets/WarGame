@@ -44,6 +44,8 @@ pub mod unit_path;
 pub mod unit_stats;
 pub mod unit_store;
 pub mod vec2;
+pub mod wall_push;
+pub mod wide_way;
 pub mod world;
 pub mod world_dump;
 
