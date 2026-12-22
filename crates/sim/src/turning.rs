@@ -81,7 +81,7 @@ pub fn is_on_course(heading: Vec2Fixed, desired: Vec2Fixed) -> bool {
 mod tests {
     use super::*;
     use crate::unit::UnitKind;
-    use crate::unit_stats::unit_stats;
+    use crate::unit_stats::reference_stats;
 
     fn east() -> Vec2Fixed {
         Vec2Fixed::from_ints(1, 0)
@@ -99,7 +99,7 @@ mod tests {
     }
 
     fn vehicle_turning() -> Turning {
-        unit_stats(UnitKind::Vehicle).turning
+        reference_stats(UnitKind::Vehicle).turning
     }
 
     /// Сколько шагов поворота нужно, чтобы курс стал равен цели.

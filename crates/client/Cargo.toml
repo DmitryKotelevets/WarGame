@@ -17,6 +17,7 @@ workspace = true
 dynamic_linking = ["bevy/dynamic_linking"]
 
 [dependencies]
+data = { path = "../data" }
 scenario = { path = "../scenario" }
 sim = { path = "../sim" }
 # Знак `=` фиксирует версию точно: API Bevy меняется в каждом выпуске,

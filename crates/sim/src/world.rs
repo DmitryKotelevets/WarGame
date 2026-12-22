@@ -12,6 +12,7 @@
 //! Продвигает мир `World::step()` из `step.rs`.
 
 use crate::command::{Command, CommandQueue};
+use crate::game_data::GameData;
 use crate::hash::{StateHasher, WorldHash};
 use crate::map::Map;
 use crate::path_queue::PathQueue;
@@ -40,6 +41,10 @@ pub struct World {
     /// (`Unit::group_order`). Растёт на единицу с каждым приказом группе
     /// хотя бы из двух юнитов, номера не повторяются.
     pub next_group_order: u32,
+    /// Параметры юнитов и оружия. Задаются при создании мира, дальше
+    /// меняются только командой `SetGameData`: от них зависит будущее,
+    /// и замена мимо команд сделала бы прогон неповторимым.
+    pub game_data: GameData,
 }
 
 impl World {
@@ -49,7 +54,16 @@ impl World {
     ///
     /// Карта передаётся сюда и дальше принадлежит миру: мира без карты
     /// не бывает, и запасной карты по умолчанию нет.
+    ///
+    /// Параметры юнитов здесь образцовые, из кода (`GameData::reference`):
+    /// на них идут тесты, замеры и сценарии. Игра берёт параметры из файла
+    /// и строит мир через `with_data`.
     pub fn new(seed: u64, map: Map) -> World {
+        World::with_data(seed, map, GameData::reference())
+    }
+
+    /// То же, но с заданными параметрами юнитов и оружия.
+    pub fn with_data(seed: u64, map: Map, game_data: GameData) -> World {
         World {
             tick: Tick::ZERO,
             units: UnitStore::new(),
@@ -58,6 +72,7 @@ impl World {
             map,
             path_queue: PathQueue::new(),
             next_group_order: 0,
+            game_data,
         }
     }
 
@@ -82,7 +97,8 @@ impl World {
     /// Хеш всего состояния мира. Мир не меняет.
     ///
     /// Порядок записи: тик, генератор, юниты, очередь команд, очередь
-    /// запросов пути, номер следующего группового приказа, карта.
+    /// запросов пути, номер следующего группового приказа, параметры
+    /// юнитов и оружия, карта.
     /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
@@ -97,6 +113,7 @@ impl World {
             map,
             path_queue,
             next_group_order,
+            game_data,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -106,6 +123,7 @@ impl World {
         commands.hash_into(&mut hasher);
         path_queue.hash_into(&mut hasher);
         hasher.write_u32(*next_group_order);
+        game_data.hash_into(&mut hasher);
         map.hash_into(&mut hasher);
         hasher.finish()
     }
@@ -183,6 +201,7 @@ mod tests {
         world.commands.hash_into(&mut hasher);
         world.path_queue.hash_into(&mut hasher);
         hasher.write_u32(world.next_group_order);
+        world.game_data.hash_into(&mut hasher);
         world.map.hash_into(&mut hasher);
         assert_eq!(world.hash(), hasher.finish());
     }
@@ -311,7 +330,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xbd25_19ac_5a55_84f3));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x00ba_95a9_9fca_3b1e));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -438,7 +457,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xba55_6508_3d96_c800));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x0e8e_7cbc_cdcd_94bd));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

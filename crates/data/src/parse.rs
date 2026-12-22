@@ -1,0 +1,523 @@
+//! Разбор файла параметров.
+//!
+//! Файл это записи. Запись начинается строкой `unit <вид>` или
+//! `weapon <имя>`, дальше идут её параметры, по одному в строке:
+//!
+//! ```text
+//! weapon cannon
+//!     range 40           # дальность, м
+//!     reload 4           # секунд между выстрелами
+//!     damage 60          # урон попадания, целое
+//!
+//! unit vehicle           # infantry или vehicle, оба обязательны
+//!     speed 7.5          # м/с
+//!     acceleration 7.5   # м/с за секунду, или instant
+//!     turn 90            # градусов в секунду, или instant
+//!     weight 20
+//!     weapon cannon      # имя оружия, или none
+//! ```
+//!
+//! Отступы для красоты, порядок записей и параметров не важен. Всё после
+//! `#` это комментарий. Числа десятичные, до трёх знаков после точки.
+//!
+//! Все параметры записи обязательны, лишние и повторные это ошибка: ни один
+//! пропуск не заменяется числом «по умолчанию», иначе опечатка в имени
+//! параметра осталась бы незамеченной.
+//!
+//! Слово `weapon` стоит и в начале записи, и внутри записи `unit`. Различает
+//! их место: внутри `unit`, где оружие ещё не названо, это параметр.
+//! Поэтому второй `weapon` в той же записи начал бы новую запись, и ошибка
+//! скажет, что у неё нет `range`.
+//!
+//! Формат свой и разбирается вручную, как у карты и сценария: ради двух
+//! видов записей новый внешний крейт не нужен.
+
+use crate::turn::turning_from_speed;
+use sim::fixed::Fixed;
+use sim::game_data::{GameData, WeaponId, WeaponStats};
+use sim::unit_stats::{Turning, UnitStats};
+
+/// Тиков в секунду числом, которое можно умножать на `i32`.
+const TICKS: i32 = sim::TICKS_PER_SECOND as i32;
+
+/// Наибольшее число в файле. Больше ни одному параметру не нужно, а так
+/// умножения ниже заведомо помещаются в `i32`.
+const MAX_NUMBER: i32 = 100_000;
+
+/// Что описывает запись.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Unit,
+    Weapon,
+}
+
+/// Строка параметра: имя и значение, ещё текстом.
+///
+/// `'a` это время жизни исходного текста файла: слова не копируются,
+/// а показывают прямо в него.
+struct Field<'a> {
+    name: &'a str,
+    value: &'a str,
+    line_number: usize,
+}
+
+/// Запись целиком, ещё не разобранная на числа.
+struct Record<'a> {
+    kind: RecordKind,
+    name: &'a str,
+    line_number: usize,
+    fields: Vec<Field<'a>>,
+}
+
+/// Разбирает текст файла параметров. Ошибка это готовое сообщение для
+/// человека на английском, с номером строки, если ошибка в конкретной
+/// строке.
+pub fn parse_game_data(text: &str) -> Result<GameData, String> {
+    let records = split_into_records(text)?;
+    check_names_are_unique(&records)?;
+
+    // Сначала оружие: юниты ссылаются на него по имени, а запись юнита
+    // может стоять в файле раньше.
+    let mut weapon_names = Vec::new();
+    let mut weapons = Vec::new();
+    for record in &records {
+        if record.kind == RecordKind::Weapon {
+            weapon_names.push(record.name);
+            weapons.push(parse_weapon(record)?);
+        }
+    }
+
+    let mut infantry: Option<UnitStats> = None;
+    let mut vehicle: Option<UnitStats> = None;
+    for record in &records {
+        if record.kind != RecordKind::Unit {
+            continue;
+        }
+        let stats = parse_unit(record, &weapon_names)?;
+        match record.name {
+            "infantry" => infantry = Some(stats),
+            "vehicle" => vehicle = Some(stats),
+            unknown => {
+                return Err(format!(
+                    "line {}: unknown unit kind '{unknown}', expected 'infantry' or 'vehicle'",
+                    record.line_number
+                ));
+            }
+        }
+    }
+
+    let game_data = GameData {
+        infantry: match infantry {
+            Some(stats) => stats,
+            None => return Err("there is no 'unit infantry' record".to_string()),
+        },
+        vehicle: match vehicle {
+            Some(stats) => stats,
+            None => return Err("there is no 'unit vehicle' record".to_string()),
+        },
+        weapons,
+    };
+    // Границы чисел знает симуляция, второго списка границ здесь нет.
+    game_data.check()?;
+    Ok(game_data)
+}
+
+/// Делит текст на записи. Что параметры правильные, здесь не проверяется.
+fn split_into_records(text: &str) -> Result<Vec<Record<'_>>, String> {
+    let mut records: Vec<Record> = Vec::new();
+
+    for (index, line) in text.lines().enumerate() {
+        // Люди считают строки с единицы.
+        let line_number = index + 1;
+        let content = match line.find('#') {
+            Some(comment_start) => &line[..comment_start],
+            None => line,
+        };
+        let words: Vec<&str> = content.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        if words.len() != 2 {
+            return Err(format!(
+                "line {line_number}: expected two words, '<parameter> <value>'"
+            ));
+        }
+
+        // Начало записи или параметр. Слово `weapon` внутри записи юнита,
+        // у которого оружия ещё нет, это параметр.
+        let new_record = match words[0] {
+            "unit" => Some(RecordKind::Unit),
+            "weapon" => match records.last() {
+                Some(last) if last.kind == RecordKind::Unit && !has_field(last, "weapon") => None,
+                Some(_) | None => Some(RecordKind::Weapon),
+            },
+            _ => None,
+        };
+        if let Some(kind) = new_record {
+            records.push(Record {
+                kind,
+                name: words[1],
+                line_number,
+                fields: Vec::new(),
+            });
+            continue;
+        }
+
+        match records.last_mut() {
+            Some(record) => {
+                if has_field(record, words[0]) {
+                    return Err(format!("line {line_number}: '{}' is given twice", words[0]));
+                }
+                record.fields.push(Field {
+                    name: words[0],
+                    value: words[1],
+                    line_number,
+                });
+            }
+            None => {
+                return Err(format!(
+                    "line {line_number}: '{}' stands before the first 'unit' or 'weapon' record",
+                    words[0]
+                ));
+            }
+        }
+    }
+
+    Ok(records)
+}
+
+/// Есть ли у записи параметр с таким именем.
+fn has_field(record: &Record, name: &str) -> bool {
+    record.fields.iter().any(|field| field.name == name)
+}
+
+/// Две записи об одном и том же это ошибка: иначе вторая тихо отменила бы
+/// первую.
+fn check_names_are_unique(records: &[Record]) -> Result<(), String> {
+    for (index, record) in records.iter().enumerate() {
+        for earlier in &records[..index] {
+            if earlier.kind == record.kind && earlier.name == record.name {
+                return Err(format!(
+                    "line {}: '{}' is described twice, first on line {}",
+                    record.line_number, record.name, earlier.line_number
+                ));
+            }
+        }
+        // `none` в записи юнита значит «без оружия».
+        if record.kind == RecordKind::Weapon && record.name == "none" {
+            return Err(format!(
+                "line {}: a weapon cannot be named 'none'",
+                record.line_number
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Запись `weapon`.
+fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
+    check_field_names(record, &["range", "reload", "damage"])?;
+    let range = parse_thousandths(field(record, "range")?)?;
+    let reload = parse_thousandths(field(record, "reload")?)?;
+    let damage = field(record, "damage")?;
+
+    Ok(WeaponStats {
+        range: Fixed::from_ratio(range, 1000),
+        // Секунды в тики с округлением вверх: оружие не стреляет чаще, чем
+        // написано, и ненулевое время не превращается в ноль тиков.
+        reload_ticks: (reload.unsigned_abs() * sim::TICKS_PER_SECOND).div_ceil(1000),
+        damage: match damage.value.parse::<u32>() {
+            Ok(damage) => damage,
+            Err(_) => {
+                return Err(format!(
+                    "line {}: '{}' is not a whole number from 0 up",
+                    damage.line_number, damage.value
+                ));
+            }
+        },
+    })
+}
+
+/// Запись `unit`. `weapon_names` это имена оружия в порядке номеров.
+fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, String> {
+    check_field_names(
+        record,
+        &["speed", "acceleration", "turn", "weight", "weapon"],
+    )?;
+
+    // м/с в единицы за тик: 7.5 это 7500 тысячных, 7500 / 30000 = 1/4.
+    // Одно деление в конце: 1/4 получается точно.
+    let speed = parse_thousandths(field(record, "speed")?)?;
+    let max_speed = Fixed::from_ratio(speed, 1000 * TICKS);
+
+    let acceleration_field = field(record, "acceleration")?;
+    let acceleration = if acceleration_field.value == "instant" {
+        // Полная скорость с первого тика.
+        max_speed
+    } else {
+        // Делится на тики дважды: прибавка скорости за тик, а сама скорость
+        // тоже за тик.
+        Fixed::from_ratio(parse_thousandths(acceleration_field)?, 1000 * TICKS * TICKS)
+    };
+
+    let turn_field = field(record, "turn")?;
+    let turning = if turn_field.value == "instant" {
+        Turning::Instant
+    } else {
+        let turn = parse_thousandths(turn_field)?;
+        // Снизу: шаг в тысячные доли градуса утонул бы в округлении.
+        // Сверху: дальше быстрее только `instant`.
+        if !(5_000..=900_000).contains(&turn) {
+            return Err(format!(
+                "line {}: turn must be from 5 to 900 degrees per second, or 'instant'",
+                turn_field.line_number
+            ));
+        }
+        turning_from_speed(turn)
+    };
+
+    let weight = parse_thousandths(field(record, "weight")?)?;
+
+    let weapon_field = field(record, "weapon")?;
+    let weapon = if weapon_field.value == "none" {
+        None
+    } else {
+        match weapon_names
+            .iter()
+            .position(|name| *name == weapon_field.value)
+        {
+            Some(number) => Some(WeaponId(
+                u32::try_from(number).expect("записей в файле меньше четырёх миллиардов"),
+            )),
+            None => {
+                return Err(format!(
+                    "line {}: there is no weapon '{}'",
+                    weapon_field.line_number, weapon_field.value
+                ));
+            }
+        }
+    };
+
+    Ok(UnitStats {
+        max_speed,
+        acceleration,
+        turning,
+        weight: Fixed::from_ratio(weight, 1000),
+        weapon,
+    })
+}
+
+/// Ошибка, если в записи есть параметр не из списка: скорее всего
+/// это опечатка.
+fn check_field_names(record: &Record, known: &[&str]) -> Result<(), String> {
+    for field in &record.fields {
+        if !known.contains(&field.name) {
+            return Err(format!(
+                "line {}: unknown parameter '{}', expected one of: {}",
+                field.line_number,
+                field.name,
+                known.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Параметр записи по имени.
+fn field<'a, 'b>(record: &'b Record<'a>, name: &str) -> Result<&'b Field<'a>, String> {
+    match record.fields.iter().find(|field| field.name == name) {
+        Some(field) => Ok(field),
+        None => Err(format!(
+            "line {}: '{}' has no '{name}'",
+            record.line_number, record.name
+        )),
+    }
+}
+
+/// Десятичное число от нуля в тысячных долях: `7.5` это 7500.
+///
+/// Через `f64` было бы короче, но дробные числа в мир симуляции не ведут
+/// даже через разбор (см. `lib.rs`).
+fn parse_thousandths(field: &Field) -> Result<i32, String> {
+    let error = || {
+        format!(
+            "line {}: '{}' is not a number like 7 or 7.5 \
+             (up to 3 digits after the point, at most {MAX_NUMBER})",
+            field.line_number, field.value
+        )
+    };
+
+    // Без точки дробной части нет, это то же самое, что «.0».
+    let (whole, fraction) = match field.value.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (field.value, "0"),
+    };
+    // Только цифры: `parse` принял бы ещё и знак «+».
+    let only_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !only_digits(whole) || !only_digits(fraction) || fraction.len() > 3 {
+        return Err(error());
+    }
+
+    let whole = match whole.parse::<i32>() {
+        Ok(whole) if whole <= MAX_NUMBER => whole,
+        Ok(_) | Err(_) => return Err(error()),
+    };
+    // `{:0<3}` дополняет нулями справа до трёх знаков: «5» это 500 тысячных.
+    let fraction = match format!("{fraction:0<3}").parse::<i32>() {
+        Ok(fraction) => fraction,
+        Err(_) => return Err(error()),
+    };
+    Ok(whole * 1000 + fraction)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Файл игры. Вставлен при сборке: тест не зависит от текущей папки.
+    const GAME_FILE: &str = include_str!("../../../data/game.txt");
+
+    /// Маленький правильный файл. Тесты ошибок портят в нём одну строку.
+    const SMALL: &str = "\
+weapon gun
+range 12.25
+reload 0.05
+damage 3
+unit infantry
+speed 7.5
+acceleration instant
+turn instant
+weight 1
+weapon none
+unit vehicle
+speed 15
+acceleration 7.5
+turn 90
+weight 20.5
+weapon gun
+";
+
+    /// Ошибка разбора `SMALL`, в котором `from` заменено на `to`.
+    fn error_after(from: &str, to: &str) -> String {
+        assert_eq!(SMALL.matches(from).count(), 1, "'{from}' не единственное");
+        match parse_game_data(&SMALL.replace(from, to)) {
+            Ok(_) => panic!("'{to}' разобралось без ошибки"),
+            Err(message) => message,
+        }
+    }
+
+    #[test]
+    fn game_file_is_correct_and_its_vehicle_is_heavier() {
+        let data = parse_game_data(GAME_FILE).expect("файл из репозитория правильный");
+        // Числа баланса здесь намеренно не проверяются: их меняют.
+        assert!(data.vehicle.weight > data.infantry.weight);
+    }
+
+    #[test]
+    fn numbers_are_converted_to_ticks() {
+        let data = parse_game_data(SMALL).expect("текст правильный");
+        assert_eq!(
+            data.infantry,
+            UnitStats {
+                max_speed: Fixed::from_ratio(1, 4),
+                acceleration: Fixed::from_ratio(1, 4),
+                turning: Turning::Instant,
+                weight: Fixed::ONE,
+                weapon: None,
+            }
+        );
+        assert_eq!(data.vehicle.max_speed, Fixed::from_ratio(1, 2));
+        assert_eq!(data.vehicle.acceleration, Fixed::from_ratio(1, 120));
+        assert_eq!(data.vehicle.weight, Fixed::from_ratio(41, 2));
+        assert_eq!(data.vehicle.weapon, Some(WeaponId(0)));
+        assert_eq!(
+            data.weapons,
+            vec![WeaponStats {
+                range: Fixed::from_ratio(49, 4),
+                // 0,05 с это полтора тика, вверх до двух.
+                reload_ticks: 2,
+                damage: 3,
+            }]
+        );
+    }
+
+    #[test]
+    fn order_comments_and_line_endings_do_not_matter() {
+        // Записи юнитов раньше оружия, комментарии, строки как в Windows.
+        let units_start = SMALL.find("unit infantry").expect("запись есть");
+        let (weapon, units) = SMALL.split_at(units_start);
+        let text = format!("# начало\n\n{units}{weapon}").replace('\n', "  # слово\r\n");
+        assert_eq!(parse_game_data(&text), parse_game_data(SMALL));
+    }
+
+    #[test]
+    fn errors_name_the_line_and_the_reason() {
+        let cases = [
+            ("speed 15", "speed fast", "line 12: 'fast' is not a number"),
+            ("speed 15", "speed -15", "line 12: '-15' is not a number"),
+            ("speed 15", "speed +15", "line 12: '+15' is not a number"),
+            ("speed 15", "speed 1.2345", "line 12: '1.2345' is not"),
+            ("speed 15", "speed 15.", "line 12: '15.' is not a number"),
+            ("speed 15", "speed 100001", "line 12: '100001' is not"),
+            ("speed 15", "speed", "line 12: expected two words"),
+            ("speed 15", "speed 15 m", "line 12: expected two words"),
+            ("speed 15", "sped 15", "line 12: unknown parameter 'sped'"),
+            ("speed 15\n", "", "line 11: 'vehicle' has no 'speed'"),
+            ("turn 90", "speed 9", "line 14: 'speed' is given twice"),
+            ("turn 90", "turn 1", "line 14: turn must be from 5 to 900"),
+            ("turn 90", "turn 901", "line 14: turn must be from 5 to 900"),
+            ("damage 3", "damage 3.5", "line 4: '3.5' is not a whole"),
+            (
+                "weapon none",
+                "weapon bow",
+                "line 10: there is no weapon 'bow'",
+            ),
+            ("weapon none\n", "", "line 5: 'infantry' has no 'weapon'"),
+            (
+                "unit vehicle",
+                "unit tank",
+                "line 11: unknown unit kind 'tank'",
+            ),
+            (
+                "unit vehicle",
+                "unit infantry",
+                "line 11: 'infantry' is described twice, first on line 5",
+            ),
+            (
+                "weapon gun\nrange",
+                "weapon none\nrange",
+                "line 1: a weapon cannot be named 'none'",
+            ),
+            (
+                "weapon gun\nrange",
+                "speed 1\nrange",
+                "line 1: 'speed' stands before the first",
+            ),
+            // Границы проверяет симуляция, номера строки у неё нет.
+            ("speed 15", "speed 31", "unit vehicle: speed must be"),
+            ("weight 20.5", "weight 0", "unit vehicle: weight must be"),
+            (
+                "reload 0.05",
+                "reload 0",
+                "weapon 0: reload must be above 0",
+            ),
+        ];
+        for (from, to, expected) in cases {
+            let message = error_after(from, to);
+            assert!(message.starts_with(expected), "{to:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn both_unit_kinds_are_required() {
+        let vehicle_start = SMALL.find("unit vehicle").expect("запись есть");
+        assert_eq!(
+            parse_game_data(&SMALL[..vehicle_start]),
+            Err("there is no 'unit vehicle' record".to_string())
+        );
+        assert_eq!(
+            parse_game_data(""),
+            Err("there is no 'unit infantry' record".to_string())
+        );
+    }
+}

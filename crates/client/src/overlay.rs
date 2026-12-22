@@ -8,7 +8,9 @@
 //! курсором показана в осях симуляции: по ней видно, куда уйдёт приказ.
 //!
 //! При прогоне сценария ниже идут его строки: файл, тик из общего числа,
-//! а на паузе хеш мира (`scenario_run.rs`).
+//! а на паузе хеш мира (`scenario_run.rs`). В обычной игре последней
+//! стоит строка о перезагрузке файла параметров, если она была
+//! (`data_file.rs`).
 //!
 //! Тексты на английском (решение № 22 в docs/decisions.md).
 
@@ -17,6 +19,7 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 
 use crate::cursor::{CursorGround, sim_xy};
+use crate::data_file::{DataFile, status_line};
 use crate::scenario_run::{ScenarioRun, scenario_lines};
 use crate::simulation::SimWorld;
 
@@ -103,6 +106,7 @@ pub fn update_text(
     virtual_time: Res<Time<Virtual>>,
     cursor_ground: Res<CursorGround>,
     run: Option<Res<ScenarioRun>>,
+    data_file: Option<Res<DataFile>>,
     mut text: Single<&mut Text, With<OverlayText>>,
 ) {
     // Сглаженное значение: среднее за последние кадры с большим весом
@@ -136,6 +140,15 @@ pub fn update_text(
         };
         new_text.push('\n');
         new_text.push_str(&scenario_lines(&run, sim_world.world.tick.raw(), hash));
+    }
+
+    // Файл параметров меняли во время игры: чем это кончилось. Два условия
+    // в одном `if`: файл есть и сказать о нём есть что.
+    if let Some(data_file) = data_file
+        && let Some(line) = status_line(&data_file.status)
+    {
+        new_text.push('\n');
+        new_text.push_str(&line);
     }
 
     // Пишем только при изменении: любая запись в `Text` заставляет Bevy

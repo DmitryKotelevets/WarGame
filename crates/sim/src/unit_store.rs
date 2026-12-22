@@ -16,9 +16,9 @@
 //!   одного тика видят один и тот же набор юнитов.
 
 use crate::fixed::Fixed;
+use crate::game_data::GameData;
 use crate::hash::StateHasher;
 use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitKind};
-use crate::unit_stats::unit_stats;
 use crate::vec2::Vec2Fixed;
 
 /// Одна ячейка хранилища.
@@ -230,8 +230,9 @@ impl UnitStore {
     /// Проверяет правила, верные для любого исправного хранилища после
     /// шага. Нарушение это паника с названием правила. Функция живёт
     /// здесь, потому что ячейки закрыты; вызывает её `check_invariants`
-    /// из `invariants.rs`. Хранилище она только читает.
-    pub fn check_invariants(&self) {
+    /// из `invariants.rs`. Хранилище она только читает. `game_data` это
+    /// параметры мира: предел скорости вида записан там.
+    pub fn check_invariants(&self, game_data: &GameData) {
         let UnitStore { slots } = self;
 
         for (index, slot) in slots.iter().enumerate() {
@@ -288,7 +289,7 @@ impl UnitStore {
                         );
                     }
                     // Правило 7: скорость от нуля до наибольшей для вида.
-                    let max_speed = unit_stats(unit.kind).max_speed;
+                    let max_speed = game_data.unit_stats(unit.kind).max_speed;
                     if unit.speed < Fixed::ZERO || unit.speed > max_speed {
                         panic!(
                             "invariant violated: unit speed is out of range \
@@ -512,21 +513,21 @@ mod tests {
     fn healthy_stores_pass_the_invariant_check() {
         // Пустое.
         let mut store = UnitStore::new();
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
 
         // С юнитами.
         let first = store.spawn(Vec2Fixed::from_ints(1, 1));
         store.spawn(Vec2Fixed::from_ints(2, 2));
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
 
         // Со свободной ячейкой посередине обхода.
         store.mark_for_removal(first);
         store.remove_marked();
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
 
         // Ячейка занята повторно, поколение у юнита и у ячейки равно 1.
         assert_eq!(store.spawn(Vec2Fixed::ZERO), id(0, 1));
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     #[test]
@@ -537,7 +538,7 @@ mod tests {
         // Поле `Unit.id` открыто, поэтому испортить его можно снаружи.
         let unit = store.get_mut(unit_id).expect("юнит только что создан");
         unit.id.index = 7;
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     #[test]
@@ -549,7 +550,7 @@ mod tests {
         let unit_id = store.spawn(Vec2Fixed::ZERO);
         let unit = store.get_mut(unit_id).expect("юнит только что создан");
         unit.id.generation = 3;
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     #[test]
@@ -562,7 +563,7 @@ mod tests {
         // Методами такого не получить (`mark_for_removal` паникует),
         // поэтому тест ставит отметку на свободную ячейку напрямую.
         store.slots[0].marked_for_removal = true;
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     #[test]
@@ -573,7 +574,7 @@ mod tests {
         store.mark_for_removal(unit_id);
         // `remove_marked` не вызван: так выглядит мир, в котором система
         // поставила отметку после удаления или удаление забыли.
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     #[test]
@@ -582,7 +583,7 @@ mod tests {
         let unit_id = store.spawn(Vec2Fixed::ZERO);
         store.mark_for_removal(unit_id);
         store.remove_marked();
-        store.check_invariants();
+        store.check_invariants(&GameData::reference());
     }
 
     /// Простая модель хранилища для сверки: кто сейчас жив, кто отмечен

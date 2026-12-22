@@ -27,6 +27,7 @@
 
 use crate::scenario_run::ScenarioRun;
 use bevy::prelude::*;
+use sim::game_data::GameData;
 use sim::map::Map;
 use sim::unit::UnitKind;
 use sim::vec2::Vec2Fixed;
@@ -105,10 +106,12 @@ pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
 /// за ней: тесты приказов (`orders.rs`) берут юниты по этим номерам
 /// и рассчитаны на пехоту.
 ///
+/// `game_data` это параметры юнитов и оружия из файла (`data_file.rs`).
+///
 /// Места юнитов не зависят от карты. На чужой карте юнит может оказаться
 /// в стене или за краем: правила «юнит внутри карты» в симуляции пока нет.
-pub fn new_sim_world(map: Map) -> SimWorld {
-    let mut world = sim::world::World::new(SEED, map);
+pub fn new_sim_world(map: Map, game_data: GameData) -> SimWorld {
+    let mut world = sim::world::World::with_data(SEED, map, game_data);
     for position in start_positions() {
         world.units.spawn(position);
     }
@@ -235,7 +238,7 @@ mod tests {
 
     #[test]
     fn new_world_has_eleven_standing_units_in_different_places() {
-        let mut sim_world = new_sim_world(flat_map());
+        let mut sim_world = new_sim_world(flat_map(), GameData::reference());
         assert_eq!(sim_world.world.tick, Tick::ZERO);
         assert_eq!(sim_world.world.commands.len(), 0);
 
@@ -270,7 +273,7 @@ mod tests {
     fn new_world_keeps_the_given_map() {
         let mut map = flat_map();
         map.set_passable(sim::map::CellCoord { x: 3, y: 4 }, false);
-        let sim_world = new_sim_world(map.clone());
+        let sim_world = new_sim_world(map.clone(), GameData::reference());
         assert_eq!(sim_world.world.map, map);
     }
 
@@ -351,7 +354,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(tick_time)
             .insert_resource(frame_time)
-            .insert_resource(new_sim_world(flat_map()))
+            .insert_resource(new_sim_world(flat_map(), GameData::reference()))
             // Плагина ввода нет: клавиши тест нажимает сам.
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(FixedUpdate, advance)

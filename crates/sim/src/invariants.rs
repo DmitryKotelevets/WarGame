@@ -12,7 +12,8 @@
 //! - `UnitStore::check_invariants`: юниты и ячейки;
 //! - `CommandQueue::check_invariants`: очередь команд;
 //! - `Map::check_invariants`: карта;
-//! - `PathQueue::check_invariants`: очередь запросов пути.
+//! - `PathQueue::check_invariants`: очередь запросов пути;
+//! - `GameData::check`: параметры юнитов и оружия.
 //!
 //! Здесь единая точка входа и место для будущих правил, которые связывают
 //! разные части мира (цель атаки существует, юнит внутри карты).
@@ -42,14 +43,20 @@ pub fn check_invariants(world: &World) {
         path_queue,
         // Счётчик номеров: сам по себе он верен любой.
         next_group_order: _,
+        game_data,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он
     // нужен очереди: она сама не знает, какой тик сейчас.
-    units.check_invariants();
+    units.check_invariants(game_data);
     commands.check_invariants(*tick);
     map.check_invariants();
     path_queue.check_invariants(map);
+    // Файл параметров проверяет разбор, но команду `SetGameData` может
+    // поставить любой код: с нулевым весом или скоростью мир сломан.
+    if let Err(message) = game_data.check() {
+        panic!("invariant violated: bad game data: {message}");
+    }
 
     // Правило, которое связывает очередь и юниты: пока юнит ждёт путь,
     // он стоит. Приказ очищает путь, а новый путь записывается только

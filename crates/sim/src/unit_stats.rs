@@ -1,17 +1,24 @@
-//! Параметры видов юнитов: скорость, разгон, поворот.
+//! Параметры вида юнитов: скорость, разгон, поворот, вес, оружие.
 //!
-//! Пока это числа в коде, по одному набору на вид (`UnitKind`). Файлы
-//! данных придут в шаге 7.1, и эта функция станет чтением из них.
+//! Здесь описано, какие параметры бывают, и записан один их набор,
+//! **образцовый** (`reference_stats`). На образцовых числах стоят тесты,
+//! сценарии и эталонные хеши. Числа самой игры лежат в файле
+//! `data/game.txt`: их читает клиент, разбирает крейт `data`, а мир хранит
+//! в `World::game_data`. Поэтому правка баланса не ломает тестов.
 //!
-//! Пехота поворачивает мгновенно и набирает полную скорость за один тик:
-//! она едет так же, как ехал любой юнит до появления видов. Техника
-//! разгоняется секунду и поворачивает на 90° в секунду.
+//! Системы берут параметры только из мира (`GameData::unit_stats`).
 //!
-//! Максимальная скорость у обоих видов пока одна. Избегание
-//! (`avoidance.rs`) на это рассчитывает: попутного соседа оно помехой
-//! не считает, потому что догнать его нельзя.
+//! Образцовая пехота поворачивает мгновенно и набирает полную скорость
+//! за один тик: она едет так же, как ехал любой юнит до появления видов.
+//! Техника разгоняется секунду и поворачивает на 90° в секунду.
+//!
+//! Наибольшая скорость у обоих видов одна. Избегание (`avoidance.rs`)
+//! на это рассчитывает: попутного соседа оно помехой не считает, потому
+//! что догнать его нельзя. Файл позволяет задать разные скорости; тогда
+//! быстрый юнит упрётся в медленного попутного и будет его толкать.
 
 use crate::fixed::Fixed;
+use crate::game_data::WeaponId;
 use crate::unit::UnitKind;
 
 /// Как юнит меняет курс.
@@ -41,10 +48,17 @@ pub struct UnitStats {
     /// На сколько скорость растёт за тик при разгоне.
     pub acceleration: Fixed,
     pub turning: Turning,
+    /// Вес. Важно только отношение весов: наложение двух юнитов делится
+    /// между ними обратно весам (`collision.rs`), лёгкий отъезжает дальше.
+    pub weight: Fixed,
+    /// Оружие из списка `GameData::weapons`. `None`: юнит безоружен.
+    /// Стрельбы пока нет, читать поле начнёт шаг 7.4.
+    pub weapon: Option<WeaponId>,
 }
 
-/// Параметры юнита вида `kind`.
-pub fn unit_stats(kind: UnitKind) -> UnitStats {
+/// Образцовые параметры вида `kind`. Для тестов и для
+/// `GameData::reference`; системам нужны параметры из мира.
+pub fn reference_stats(kind: UnitKind) -> UnitStats {
     match kind {
         UnitKind::Infantry => UnitStats {
             // 1/4 за тик это 7,5 единицы в секунду.
@@ -52,6 +66,8 @@ pub fn unit_stats(kind: UnitKind) -> UnitStats {
             // Разгон равен скорости: полная скорость с первого тика.
             acceleration: Fixed::from_ratio(1, 4),
             turning: Turning::Instant,
+            weight: Fixed::ONE,
+            weapon: Some(WeaponId(0)),
         },
         UnitKind::Vehicle => UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
@@ -64,6 +80,10 @@ pub fn unit_stats(kind: UnitKind) -> UnitStats {
                 step_cos: Fixed::from_ratio(998_630, 1_000_000),
                 step_sin: Fixed::from_ratio(52_336, 1_000_000),
             },
+            // В двадцать раз тяжелее пехоты: пехотинцу достаётся 20/21
+            // наложения, машину он почти не сдвигает.
+            weight: Fixed::from_int(20),
+            weapon: Some(WeaponId(1)),
         },
     }
 }
@@ -74,14 +94,14 @@ mod tests {
 
     #[test]
     fn infantry_reaches_full_speed_in_one_tick_and_turns_instantly() {
-        let stats = unit_stats(UnitKind::Infantry);
+        let stats = reference_stats(UnitKind::Infantry);
         assert_eq!(stats.acceleration, stats.max_speed);
         assert_eq!(stats.turning, Turning::Instant);
     }
 
     #[test]
     fn vehicle_reaches_full_speed_in_thirty_ticks() {
-        let stats = unit_stats(UnitKind::Vehicle);
+        let stats = reference_stats(UnitKind::Vehicle);
         let mut speed = Fixed::ZERO;
         let mut ticks = 0;
         while speed < stats.max_speed {
@@ -95,7 +115,7 @@ mod tests {
 
     #[test]
     fn turn_step_is_a_rotation_and_the_reach_angle_is_a_bit_wider() {
-        match unit_stats(UnitKind::Vehicle).turning {
+        match reference_stats(UnitKind::Vehicle).turning {
             Turning::Instant => panic!("техника поворачивает постепенно"),
             Turning::PerTick {
                 reach_cos,

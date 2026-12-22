@@ -28,9 +28,9 @@ cargo test --workspace
 
 # Те же тесты и эталонные хеши ещё раз, с полной оптимизацией: игрок
 # получит именно выпускную сборку, и она обязана считать так же, как
-# отладочная. Только `sim`, `scenario` и `tools`: клиент с Bevy
+# отладочная. Только `sim`, `data`, `scenario` и `tools`: клиент с Bevy
 # в выпускной сборке собирается долго, а на симуляцию не влияет.
 echo "== 4/4 Детерминизм в выпускной сборке (cargo test --release)"
-cargo test --release -p sim -p scenario -p tools
+cargo test --release -p sim -p data -p scenario -p tools
 
 echo "== Все проверки прошли"

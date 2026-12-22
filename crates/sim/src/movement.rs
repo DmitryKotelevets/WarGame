@@ -43,14 +43,15 @@ use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
 use crate::turning::{is_on_course, turn_towards};
 use crate::unit::{UNIT_RADIUS, Unit};
-use crate::unit_stats::unit_stats;
+use crate::unit_stats::UnitStats;
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::{body_fits, wall_overlap};
 use crate::wide_way::is_wide_way_clear;
 use crate::world::World;
 
-/// Сколько единиц мира юнит проезжает за один тик. Пока одна скорость
-/// на всех: 1/4 за тик это 7,5 единицы в секунду.
+/// Сколько единиц мира за тик проезжает юнит с образцовыми параметрами
+/// (`unit_stats.rs`), пехотинец и машина одинаково: 1/4 это 7,5 единицы
+/// в секунду. Нужна тестам; само движение берёт скорость из мира.
 ///
 /// Это функция, а не константа: `Fixed::from_ratio` нельзя вызвать
 /// при объявлении `const`.
@@ -88,6 +89,7 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
     // `world.map` и `world.units` это разные поля, поэтому карту можно
     // читать, пока юниты меняются.
     let map = &world.map;
+    let game_data = &world.game_data;
 
     // Проход 1: пройденные повороты снимаются с пути. Раньше избегания,
     // чтобы и оно, и сам шаг видели в этом тике одну и ту же цель.
@@ -104,7 +106,8 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
     // Проход 3: каждый юнит делает свой шаг.
     for unit in world.units.iter_mut() {
         let steered_direction = steered[slot_of(unit)];
-        move_unit(map, unit, steered_direction);
+        let stats = game_data.unit_stats(unit.kind);
+        move_unit(map, unit, stats, steered_direction);
     }
 }
 
@@ -121,9 +124,10 @@ fn skip_visible_points(map: &Map, unit: &mut Unit) {
 }
 
 /// Шаг одного юнита за тик: доворот курса, разгон, движение.
+/// `stats` это параметры его вида.
 /// `steered_direction` это решение избегания: куда отвернуть от соседа,
 /// или `None`, если объезжать некого.
-fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
+fn move_unit(map: &Map, unit: &mut Unit, stats: &UnitStats, steered_direction: Option<Vec2Fixed>) {
     // Цель шага это первая точка пути. `first` даёт ссылку на неё
     // или `None`, если список пуст.
     let target = match unit.path.first() {
@@ -136,7 +140,6 @@ fn move_unit(map: &Map, unit: &mut Unit, steered_direction: Option<Vec2Fixed>) {
         }
     };
 
-    let stats = unit_stats(unit.kind);
     let to_target = target - unit.position;
     let distance = to_target.length();
 
@@ -848,7 +851,7 @@ mod tests {
     // Пехоту проверяют тесты выше: для неё ничего не изменилось.
 
     use crate::unit::UnitKind;
-    use crate::unit_stats::unit_stats;
+    use crate::unit_stats::reference_stats;
 
     /// Мир на ровной карте с одной единицей техники в точке (20, 20).
     /// Курс нового юнита (1, 0): он смотрит на восток.
@@ -913,7 +916,7 @@ mod tests {
         let (mut world, id) = world_with_vehicle();
         let target = Vec2Fixed::from_ints(50, 20);
         order_move(&mut world, id, target);
-        let stats = unit_stats(UnitKind::Vehicle);
+        let stats = reference_stats(UnitKind::Vehicle);
 
         // Каждый тик скорость растёт на разгон, шаг равен скорости.
         let mut expected_speed = Fixed::ZERO;
@@ -1040,7 +1043,7 @@ mod tests {
         }
         assert_eq!(
             unit(&world, id).speed,
-            unit_stats(UnitKind::Vehicle).max_speed
+            reference_stats(UnitKind::Vehicle).max_speed
         );
 
         // Путь пропал посреди дороги (так делает новый приказ, пока его
@@ -1167,11 +1170,11 @@ mod tests {
             .spawn_kind(Vec2Fixed::new(Fixed::from_int(5), y), kind);
         let moving = world.units.get_mut(id).expect("юнит создан");
         moving.heading = Vec2Fixed::from_ints(0, 1);
-        moving.speed = unit_stats(kind).max_speed;
+        moving.speed = reference_stats(kind).max_speed;
         moving.path = vec![Vec2Fixed::from_ints(5, 5)];
         // `clone` по смыслу: сравниваются снимки до и после шага.
         let before = moving.clone();
-        move_unit(&world.map, moving, None);
+        move_unit(&world.map, moving, &reference_stats(kind), None);
         (before, moving.clone())
     }
 
@@ -1226,7 +1229,7 @@ mod tests {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         world.units.get_mut(id).expect("юнит создан").heading = Vec2Fixed::ZERO;
-        world.units.check_invariants();
+        world.units.check_invariants(&world.game_data);
     }
 
     #[test]
@@ -1235,6 +1238,6 @@ mod tests {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::from_ints(3, 4));
         world.units.get_mut(id).expect("юнит создан").speed = Fixed::ONE;
-        world.units.check_invariants();
+        world.units.check_invariants(&world.game_data);
     }
 }

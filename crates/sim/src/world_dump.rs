@@ -87,6 +87,9 @@ pub fn world_dump(world: &World) -> String {
                 kind_text(*kind),
                 point_text(*position)
             )),
+            Command::SetGameData(_) => {
+                text.push_str(&format!("  tick {}: set game data\n", scheduled.tick.raw()));
+            }
         }
     }
 
@@ -191,6 +194,9 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
             } => {
                 // Команда создания ничья: юнита, которому она
                 // принадлежала бы, ещё нет.
+            }
+            Command::SetGameData(_) => {
+                // Параметры меняются у всех, а не у этого юнита.
             }
         }
     }

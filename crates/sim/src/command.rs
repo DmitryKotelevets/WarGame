@@ -15,6 +15,7 @@
 //! это часть правил игры, и он не должен зависеть от случая.
 
 use crate::formation::{assign_places, formation_points};
+use crate::game_data::{GameData, set_game_data};
 use crate::group_request::{GroupMember, GroupRequest};
 use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
@@ -51,6 +52,13 @@ pub enum Command {
     /// применения. Он определён однозначно (первая свободная ячейка),
     /// поэтому прогон с такой командой повторяется точно.
     SpawnUnit { kind: UnitKind, position: Vec2Fixed },
+    /// «Заменить параметры юнитов и оружия»: так в мир попадает файл,
+    /// который поправили во время игры. Правила в `game_data.rs`.
+    ///
+    /// `Box` хранит параметры отдельно, а в команде лежит только адрес:
+    /// иначе каждая команда, и короткий `MoveTo` тоже, занимала бы
+    /// столько же места, сколько все параметры игры.
+    SetGameData(Box<GameData>),
 }
 
 /// Команда вместе с тиком, на котором её нужно применить.
@@ -194,6 +202,10 @@ impl CommandQueue {
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
                 }
+                Command::SetGameData(game_data) => {
+                    hasher.write_u8(3);
+                    game_data.hash_into(hasher);
+                }
             }
         }
     }
@@ -272,6 +284,8 @@ pub fn apply_commands(world: &mut World) {
             },
             Command::MoveGroup { units, target } => move_group(world, &units, target),
             Command::SpawnUnit { kind, position } => spawn_unit(world, kind, position),
+            // `*` достаёт параметры из `Box`: дальше ими владеет мир.
+            Command::SetGameData(game_data) => set_game_data(world, *game_data),
         }
     }
 }

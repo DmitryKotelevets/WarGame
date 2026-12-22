@@ -21,6 +21,7 @@ pub mod command;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod formation;
+pub mod game_data;
 pub mod group_request;
 pub mod group_search;
 pub mod hash;
@@ -55,7 +56,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 15;
+pub const SIM_VERSION: u32 = 16;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

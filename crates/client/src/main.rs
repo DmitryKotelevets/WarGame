@@ -23,6 +23,7 @@ mod console;
 mod console_command;
 mod console_history;
 mod cursor;
+mod data_file;
 mod debug_draw;
 mod ground_height;
 mod inspector;
@@ -48,14 +49,19 @@ const GAME_TITLE: &str = "RTS (working title)";
 struct Start {
     sim_world: simulation::SimWorld,
     run: Option<scenario_run::ScenarioRun>,
+    /// Файл параметров, за которым клиент следит. У прогона сценария его
+    /// нет: параметры там образцовые.
+    data_file: Option<data_file::DataFile>,
 }
 
-/// Обычная игра: карта клиента, пять пехотинцев и шесть единиц техники.
+/// Обычная игра: карта клиента, параметры из файла, пять пехотинцев и шесть единиц техники.
 fn start_game() -> Result<Start, String> {
     let map = simulation::load_map(simulation::MAP_PATH)?;
+    let (data_file, game_data) = data_file::load(data_file::DATA_PATH)?;
     Ok(Start {
-        sim_world: simulation::new_sim_world(map),
+        sim_world: simulation::new_sim_world(map, game_data),
         run: None,
+        data_file: Some(data_file),
     })
 }
 
@@ -70,6 +76,7 @@ fn start_scenario(path: &str) -> Result<Start, String> {
     Ok(Start {
         sim_world: simulation::SimWorld { world },
         run: Some(run),
+        data_file: None,
     })
 }
 
@@ -130,6 +137,10 @@ fn main() -> ExitCode {
     if let Some(run) = start.run {
         app.insert_resource(run);
     }
+    // Так же и файл параметров: он есть только в обычной игре.
+    if let Some(data_file) = start.data_file {
+        app.insert_resource(data_file);
+    }
 
     app.add_plugins(DefaultPlugins.set(window_plugin))
         // Считает FPS и складывает в DiagnosticsStore. Сам ничего не рисует.
@@ -178,12 +189,14 @@ fn main() -> ExitCode {
         )
         // Update: один раз на каждый кадр.
         // Остановка сценария снимается после клавиш времени: в том же
-        // кадре, где игрок снял паузу.
+        // кадре, где игрок снял паузу. Файл параметров проверяется перед
+        // оверлеем: итог перезагрузки виден в том же кадре.
         .add_systems(
             Update,
             (
                 simulation::controls,
                 scenario_run::release_hold,
+                data_file::watch,
                 overlay::update_text,
             )
                 .chain(),

@@ -3,8 +3,7 @@
 //! Юнит для столкновений это круг радиуса `Unit::radius`. Два юнита
 //! пересекаются, если расстояние между центрами меньше суммы радиусов
 //! (касание пересечением не считается). Система `resolve_collisions`
-//! раз в тик сдвигает каждого из пары на половину наложения прочь
-//! от другого. Объезжать друг друга юниты учатся в `avoidance.rs`;
+//! раз в тик раздвигает пару до касания. Объезжать друг друга юниты учатся в `avoidance.rs`;
 //! расталкивание это страховка на случай, когда объехать не вышло.
 //!
 //! Решения, важные для детерминизма:
@@ -13,14 +12,16 @@
 //!   потом каждый юнит сдвигается на свою сумму. Сложение целых чисел
 //!   не зависит от порядка, поэтому результат не зависит от того, какая
 //!   пара и какой юнит пары обработаны первыми.
-//! - Двое в паре получают один и тот же вектор с разным знаком, бит
-//!   в бит. Середина пары не сдвигается.
+//! - Наложение делится обратно весам (`UnitStats::weight`): пехотинец
+//!   отъезжает от машины почти на всё наложение, машина от него почти
+//!   не сдвигается. При равных весах двое получают один и тот же вектор
+//!   с разным знаком, бит в бит, и середина пары не сдвигается.
 //! - У юнитов в одной точке направления нет. Случайности тут не нужно:
 //!   юнит с меньшим номером уезжает в −x, с большим в +x.
 //!
 //! Проход за тик один. Юнит, зажатый между соседями, получает толчки
 //! с разных сторон, и после прохода наложения могут остаться: толпа
-//! расходится за несколько тиков. Массы нет: стоящий и едущий толкаются
+//! расходится за несколько тиков. Стоящий и едущий одного веса толкаются
 //! поровну.
 //!
 //! Стены: толчок, который привёл бы центр юнита из проходимой клетки
@@ -33,7 +34,7 @@
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::UNIT_RADIUS;
+use crate::unit::{UNIT_RADIUS, Unit};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::push_out_of_walls;
 use crate::world::World;
@@ -75,16 +76,16 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
                 ),
             };
 
-            let push = pair_push(
-                unit.position,
-                unit.radius,
-                neighbour.position,
-                neighbour.radius,
+            let (unit_push, neighbour_push) = pair_pushes(
+                unit,
+                world.game_data.unit_stats(unit.kind).weight,
+                neighbour,
+                world.game_data.unit_stats(neighbour.kind).weight,
             );
             let unit_slot = push_slot(unit.id.index);
             let neighbour_slot = push_slot(neighbour_id.index);
-            pushes[unit_slot] = pushes[unit_slot] - push;
-            pushes[neighbour_slot] = pushes[neighbour_slot] + push;
+            pushes[unit_slot] = pushes[unit_slot] + unit_push;
+            pushes[neighbour_slot] = pushes[neighbour_slot] + neighbour_push;
         }
     }
 
@@ -103,36 +104,45 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
     }
 }
 
-/// Толчок для второго юнита пары; первый получает его же с минусом.
-/// Если юниты не пересекаются, толчок нулевой.
-fn pair_push(
-    first_position: Vec2Fixed,
-    first_radius: Fixed,
-    second_position: Vec2Fixed,
-    second_radius: Fixed,
-) -> Vec2Fixed {
-    let offset = second_position - first_position;
+/// Толчки обоих юнитов пары: первого, потом второго. Если юниты
+/// не пересекаются, оба толчка нулевые.
+fn pair_pushes(
+    first: &Unit,
+    first_weight: Fixed,
+    second: &Unit,
+    second_weight: Fixed,
+) -> (Vec2Fixed, Vec2Fixed) {
+    let offset = second.position - first.position;
     let distance = offset.length();
-    let radius_sum = first_radius + second_radius;
+    let radius_sum = first.radius + second.radius;
     // Касание (расстояние равно сумме радиусов) это не пересечение.
     if distance >= radius_sum {
-        return Vec2Fixed::ZERO;
+        return (Vec2Fixed::ZERO, Vec2Fixed::ZERO);
     }
 
-    // Каждому достаётся половина наложения: вместе они расходятся
-    // ровно до касания (с точностью до округления к нулю).
-    let half_overlap = (radius_sum - distance) / Fixed::from_int(2);
+    // Каждому достаётся доля чужого веса в общем: чем тяжелее сосед, тем
+    // дальше отъезжаю я. Вместе они расходятся ровно до касания
+    // (с точностью до округления к нулю).
+    let overlap = radius_sum - distance;
+    let weight_sum = first_weight + second_weight;
+    let first_share = overlap * second_weight / weight_sum;
+    let second_share = overlap * first_weight / weight_sum;
 
-    match offset.normalize() {
-        // Сначала направление длины 1, потом умножение на половину
-        // наложения. Обратный порядок (как в `movement.rs`) у почти
-        // совпавших юнитов дал бы ноль: короткий вектор, умноженный
-        // на число меньше 1, округляется до нуля, и пара не разошлась бы.
-        Some(direction) => direction.scale(half_overlap),
-        // Юниты в одной точке: направления нет. Второй (с большим
-        // номером) едет в +x, первый получит −x.
-        None => Vec2Fixed::new(half_overlap, Fixed::ZERO),
-    }
+    // Направление от первого ко второму. У юнитов в одной точке его нет:
+    // второй (с большим номером) едет в +x, первый в −x.
+    let direction = match offset.normalize() {
+        Some(direction) => direction,
+        None => Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
+    };
+
+    // Сначала направление длины 1, потом умножение на долю наложения.
+    // Обратный порядок (как в `movement.rs`) у почти совпавших юнитов дал бы
+    // ноль: короткий вектор, умноженный на число меньше 1, округляется
+    // до нуля, и пара не разошлась бы.
+    (
+        Vec2Fixed::ZERO - direction.scale(first_share),
+        direction.scale(second_share),
+    )
 }
 
 /// Отменяется ли сдвиг из точки `from` в точку `to`: да, если `to`
@@ -168,7 +178,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::test_maps::map_from;
-    use crate::unit::UnitId;
+    use crate::unit::{UnitId, UnitKind};
     use proptest::prelude::*;
 
     /// Точка с координатами в четвертях единицы: `quarters(5, -2)` это
@@ -451,6 +461,85 @@ mod tests {
 
         assert_eq!(position(&world, big), quarters(38, 40));
         assert_eq!(position(&world, small), quarters(54, 40));
+    }
+
+    /// Пехотинец и машина на расстоянии 1 (наложение 1). Отдаёт, на сколько
+    /// каждый сдвинулся за один шаг: пехотинец, потом машина.
+    fn shifts_of_infantry_and_vehicle(infantry_first: bool) -> (Fixed, Fixed) {
+        let infantry_start = Vec2Fixed::from_ints(10, 10);
+        let vehicle_start = Vec2Fixed::from_ints(11, 10);
+        let mut world = World::new(0, Map::new(16, 16));
+        let infantry;
+        let vehicle;
+        if infantry_first {
+            infantry = world.units.spawn(infantry_start);
+            vehicle = world.units.spawn_kind(vehicle_start, UnitKind::Vehicle);
+        } else {
+            vehicle = world.units.spawn_kind(vehicle_start, UnitKind::Vehicle);
+            infantry = world.units.spawn(infantry_start);
+        }
+        world.step();
+        assert!(distance(&world, infantry, vehicle) >= touching_distance());
+        (
+            position(&world, infantry).x - infantry_start.x,
+            position(&world, vehicle).x - vehicle_start.x,
+        )
+    }
+
+    #[test]
+    fn vehicle_pushes_infantry_and_not_the_other_way_round() {
+        let (infantry, vehicle) = shifts_of_infantry_and_vehicle(true);
+        // Веса 1 и 20: пехотинцу 20/21 наложения, машине 1/21.
+        let tolerance = Fixed::from_ratio(1, 100_000);
+        assert!((infantry + Fixed::from_ratio(20, 21)).abs() < tolerance);
+        assert!((vehicle - Fixed::from_ratio(1, 21)).abs() < tolerance);
+    }
+
+    #[test]
+    fn weight_shares_do_not_depend_on_unit_order() {
+        assert_eq!(
+            shifts_of_infantry_and_vehicle(true),
+            shifts_of_infantry_and_vehicle(false)
+        );
+    }
+
+    #[test]
+    fn two_vehicles_share_the_overlap_equally() {
+        // Важно отношение весов, а не сам вес: две тяжёлые машины
+        // расходятся так же, как два пехотинца.
+        let mut world = World::new(0, Map::new(16, 16));
+        let a = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(10, 10), UnitKind::Vehicle);
+        let b = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(11, 10), UnitKind::Vehicle);
+
+        world.step();
+
+        assert_eq!(position(&world, a), quarters(38, 40));
+        assert_eq!(position(&world, b), quarters(46, 40));
+    }
+
+    #[test]
+    fn vehicle_drives_through_a_standing_soldier_without_losing_its_line() {
+        // Пехотинец стоит у самой точки приказа: машина занимает её,
+        // а он уступает.
+        let mut world = World::new(0, Map::new(64, 64));
+        let target = Vec2Fixed::from_ints(40, 20);
+        let soldier = world.units.spawn(target);
+        let vehicle = world
+            .units
+            .spawn_kind(Vec2Fixed::from_ints(20, 20), UnitKind::Vehicle);
+        order_move(&mut world, vehicle, target);
+
+        for _ in 0..300 {
+            world.step();
+        }
+
+        let off_target = (position(&world, vehicle) - target).length();
+        assert!(off_target <= Fixed::from_ratio(1, 4), "{off_target:?}");
+        assert!(distance(&world, soldier, vehicle) >= touching_distance());
     }
 
     proptest! {

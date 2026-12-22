@@ -1,0 +1,355 @@
+//! Параметры игры: юниты и оружие.
+//!
+//! `GameData` лежит в мире (`World::game_data`) и входит в хеш: два мира
+//! с разной скоростью танка это разные миры, даже если юниты стоят
+//! в одних и тех же точках.
+//!
+//! Числа приходят из файла `data/game.txt`. Файлов симуляция не читает:
+//! клиент читает текст, крейт `data` превращает его в `GameData`. Если
+//! файл поправили во время игры, новые числа приходят командой
+//! `SetGameData`, как любое изменение мира снаружи.
+//!
+//! Параметры хранятся по полю на вид, а не списком: видов два, они
+//! названы в `UnitKind`, и забыть один из них нельзя.
+
+use crate::fixed::Fixed;
+use crate::hash::StateHasher;
+use crate::unit::UnitKind;
+use crate::unit_stats::{Turning, UnitStats, reference_stats};
+use crate::world::World;
+
+/// Номер оружия в списке `GameData::weapons`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WeaponId(pub u32);
+
+/// Параметры оружия. Стрельбы ещё нет (шаги 7.4-7.6), пока их никто
+/// не читает.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WeaponStats {
+    /// Дальность, единиц мира.
+    pub range: Fixed,
+    /// Сколько тиков между выстрелами.
+    pub reload_ticks: u32,
+    /// Урон одного попадания.
+    pub damage: u32,
+}
+
+/// Все параметры игры.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GameData {
+    pub infantry: UnitStats,
+    pub vehicle: UnitStats,
+    /// Оружие. Юнит называет своё номером в этом списке.
+    pub weapons: Vec<WeaponStats>,
+}
+
+impl GameData {
+    /// Образцовые параметры: на них стоят тесты и эталонные хеши.
+    /// С файлом игры они не связаны и вместе с балансом не меняются.
+    pub fn reference() -> GameData {
+        GameData {
+            infantry: reference_stats(UnitKind::Infantry),
+            vehicle: reference_stats(UnitKind::Vehicle),
+            weapons: vec![
+                // Винтовка: номер 0, у пехоты.
+                WeaponStats {
+                    range: Fixed::from_int(30),
+                    reload_ticks: 30,
+                    damage: 5,
+                },
+                // Пушка: номер 1, у техники.
+                WeaponStats {
+                    range: Fixed::from_int(40),
+                    reload_ticks: 120,
+                    damage: 60,
+                },
+            ],
+        }
+    }
+
+    /// Параметры юнита вида `kind`.
+    pub fn unit_stats(&self, kind: UnitKind) -> &UnitStats {
+        match kind {
+            UnitKind::Infantry => &self.infantry,
+            UnitKind::Vehicle => &self.vehicle,
+        }
+    }
+
+    /// Годятся ли числа для симуляции. Ошибка это сообщение для человека
+    /// на английском: его увидит тот, кто правит файл.
+    pub fn check(&self) -> Result<(), String> {
+        check_unit("infantry", &self.infantry, self.weapons.len())?;
+        check_unit("vehicle", &self.vehicle, self.weapons.len())?;
+        for (number, weapon) in self.weapons.iter().enumerate() {
+            if weapon.range <= Fixed::ZERO {
+                return Err(format!("weapon {number}: range must be above 0"));
+            }
+            if weapon.reload_ticks == 0 {
+                return Err(format!("weapon {number}: reload must be above 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Записывает параметры в хеш мира.
+    pub fn hash_into(&self, hasher: &mut StateHasher) {
+        // Разбор на поля целиком: новый параметр без строки в хеше
+        // не скомпилируется (то же в `Unit::hash_into`).
+        let GameData {
+            infantry,
+            vehicle,
+            weapons,
+        } = self;
+        hash_unit_stats(infantry, hasher);
+        hash_unit_stats(vehicle, hasher);
+
+        let weapon_count = match u64::try_from(weapons.len()) {
+            Ok(count) => count,
+            Err(_) => panic!("GameData: weapon count does not fit in u64"),
+        };
+        hasher.write_u64(weapon_count);
+        for weapon in weapons {
+            let WeaponStats {
+                range,
+                reload_ticks,
+                damage,
+            } = weapon;
+            hasher.write_i64(range.raw());
+            hasher.write_u32(*reload_ticks);
+            hasher.write_u32(*damage);
+        }
+    }
+}
+
+/// Проверяет параметры одного вида; `name` это его имя для сообщения.
+fn check_unit(name: &str, stats: &UnitStats, weapon_count: usize) -> Result<(), String> {
+    // Не быстрее радиуса юнита за тик: шаг длиннее перепрыгивал бы
+    // стены и соседей. 1 единица за тик это 30 м/с.
+    if stats.max_speed <= Fixed::ZERO || stats.max_speed > Fixed::ONE {
+        return Err(format!(
+            "unit {name}: speed must be above 0 and at most 30 m/s"
+        ));
+    }
+    if stats.acceleration <= Fixed::ZERO {
+        return Err(format!("unit {name}: acceleration must be above 0"));
+    }
+    // Границы веса держат точность: доля наложения считается через
+    // отношение весов, и совсем малый вес округлился бы до нуля.
+    if stats.weight < Fixed::from_ratio(1, 10) || stats.weight > Fixed::from_int(1000) {
+        return Err(format!("unit {name}: weight must be from 0.1 to 1000"));
+    }
+    match stats.weapon {
+        None => {}
+        Some(WeaponId(number)) => {
+            // Сравнение в `u64`: в него помещаются оба числа.
+            if u64::from(number) >= weapon_count as u64 {
+                return Err(format!("unit {name}: there is no weapon {number}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Записывает в хеш параметры одного вида.
+fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
+    let UnitStats {
+        max_speed,
+        acceleration,
+        turning,
+        weight,
+        weapon,
+    } = stats;
+    hasher.write_i64(max_speed.raw());
+    hasher.write_i64(acceleration.raw());
+    match turning {
+        Turning::Instant => hasher.write_u8(0),
+        Turning::PerTick {
+            reach_cos,
+            step_cos,
+            step_sin,
+        } => {
+            hasher.write_u8(1);
+            hasher.write_i64(reach_cos.raw());
+            hasher.write_i64(step_cos.raw());
+            hasher.write_i64(step_sin.raw());
+        }
+    }
+    hasher.write_i64(weight.raw());
+    // Сначала «есть ли оружие», потом номер: иначе оружие 0 нельзя было бы
+    // отличить от безоружного.
+    match weapon {
+        None => hasher.write_u8(0),
+        Some(WeaponId(number)) => {
+            hasher.write_u8(1);
+            hasher.write_u32(*number);
+        }
+    }
+}
+
+/// Применяет команду `SetGameData`: с этого тика мир живёт по новым числам.
+pub fn set_game_data(world: &mut World, game_data: GameData) {
+    world.game_data = game_data;
+    // Предел скорости мог стать меньше. Юнит, который ехал быстрее, сразу
+    // едет с новым пределом: торможения в игре пока нет нигде.
+    for unit in world.units.iter_mut() {
+        let max_speed = world.game_data.unit_stats(unit.kind).max_speed;
+        if unit.speed > max_speed {
+            unit.speed = max_speed;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crate::map::Map;
+    use crate::tick::Tick;
+    use crate::vec2::Vec2Fixed;
+
+    /// Правка образцовых параметров для тестов: функция, которая меняет
+    /// в них одно число.
+    type Edit = fn(&mut GameData);
+
+    fn hash_of(game_data: GameData) -> crate::hash::WorldHash {
+        World::with_data(0, Map::new(8, 8), game_data).hash()
+    }
+
+    #[test]
+    fn reference_data_passes_its_own_check() {
+        assert_eq!(GameData::reference().check(), Ok(()));
+    }
+
+    #[test]
+    fn new_world_has_the_reference_data() {
+        let world = World::new(0, Map::new(8, 8));
+        assert_eq!(world.game_data, GameData::reference());
+    }
+
+    #[test]
+    fn hash_depends_on_every_parameter() {
+        // Каждая правка трогает ровно одно число образца.
+        let edits: [Edit; 13] = [
+            |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
+            |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
+            |data| data.infantry.weight = Fixed::from_int(2),
+            |data| data.infantry.weapon = None,
+            |data| data.infantry.weapon = Some(WeaponId(1)),
+            |data| data.infantry.turning = data.vehicle.turning,
+            |data| data.vehicle.max_speed = Fixed::from_ratio(1, 5),
+            |data| data.vehicle.turning = Turning::Instant,
+            |data| data.vehicle.weight = Fixed::from_int(2),
+            |data| data.weapons[0].range = Fixed::from_int(31),
+            |data| data.weapons[0].reload_ticks = 31,
+            |data| data.weapons[1].damage = 61,
+            |data| data.weapons.push(data.weapons[0]),
+        ];
+        let mut hashes = vec![hash_of(GameData::reference())];
+        for edit in edits {
+            let mut data = GameData::reference();
+            edit(&mut data);
+            hashes.push(hash_of(data));
+        }
+        for first in 0..hashes.len() {
+            for second in (first + 1)..hashes.len() {
+                assert_ne!(hashes[first], hashes[second], "правки {first} и {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_numbers_are_named() {
+        let cases: [(Edit, &str); 8] = [
+            (
+                |data| data.infantry.max_speed = Fixed::ZERO,
+                "infantry: speed",
+            ),
+            (
+                |data| data.vehicle.max_speed = Fixed::from_ratio(11, 10),
+                "vehicle: speed",
+            ),
+            (
+                |data| data.vehicle.acceleration = Fixed::ZERO,
+                "vehicle: acceleration",
+            ),
+            (|data| data.vehicle.weight = Fixed::ZERO, "vehicle: weight"),
+            (
+                |data| data.infantry.weight = Fixed::from_int(1001),
+                "infantry: weight",
+            ),
+            (
+                |data| data.infantry.weapon = Some(WeaponId(2)),
+                "no weapon 2",
+            ),
+            (
+                |data| data.weapons[1].range = Fixed::ZERO,
+                "weapon 1: range",
+            ),
+            (|data| data.weapons[0].reload_ticks = 0, "weapon 0: reload"),
+        ];
+        for (edit, expected) in cases {
+            let mut data = GameData::reference();
+            edit(&mut data);
+            let message = data.check().expect_err(expected);
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn command_changes_the_data_on_its_tick() {
+        let mut slow = GameData::reference();
+        slow.infantry.max_speed = Fixed::from_ratio(1, 8);
+
+        let mut world = World::new(0, Map::new(32, 32));
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 5));
+        let target = Vec2Fixed::from_ints(50, 5);
+        world.schedule_command(Tick::ZERO, Command::MoveTo { unit: id, target });
+        // `clone`: параметры нужны и команде, и сравнению ниже.
+        world.schedule_command(
+            Tick::from_raw(2),
+            Command::SetGameData(Box::new(slow.clone())),
+        );
+
+        world.step();
+        world.step();
+        assert_eq!(world.game_data, GameData::reference());
+        let before = world.units.get(id).expect("юнит создан").position.x;
+
+        // Тик 2: скорость срезана, и шаг этого же тика уже короткий.
+        world.step();
+        assert_eq!(world.game_data, slow);
+        let unit = world.units.get(id).expect("юнит создан");
+        assert_eq!(unit.speed, Fixed::from_ratio(1, 8));
+        assert!(unit.position.x - before <= Fixed::from_ratio(1, 8));
+        assert!(unit.position.x > before);
+    }
+
+    #[test]
+    fn queued_data_is_hashed_and_dumped() {
+        let mut quiet = World::new(0, Map::new(8, 8));
+        let mut waiting = World::new(0, Map::new(8, 8));
+        let command = Command::SetGameData(Box::new(GameData::reference()));
+        waiting.schedule_command(Tick::from_raw(3), command);
+        assert_ne!(quiet.hash(), waiting.hash());
+        assert!(crate::world_dump::world_dump(&waiting).contains("  tick 3: set game data\n"));
+
+        // Те же самые параметры мира не меняют.
+        for _ in 0..4 {
+            quiet.step();
+            waiting.step();
+        }
+        assert_eq!(quiet.hash(), waiting.hash());
+    }
+
+    // Проверка инвариантов в `step()` есть только в отладочной сборке.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "bad game data: unit vehicle: weight")]
+    fn bad_data_in_the_world_is_a_panic() {
+        let mut data = GameData::reference();
+        data.vehicle.weight = Fixed::ZERO;
+        let mut world = World::new(0, Map::new(8, 8));
+        world.schedule_command(Tick::ZERO, Command::SetGameData(Box::new(data)));
+        world.step();
+    }
+}

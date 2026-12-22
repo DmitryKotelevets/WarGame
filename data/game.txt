@@ -1,0 +1,43 @@
+# Параметры юнитов и оружия. Файл читает клиент при запуске и потом
+# следит за ним: правка видна в игре сразу после сохранения, перезапуск
+# не нужен. Ошибка в файле игру не роняет: она идёт на прежних числах,
+# а текст ошибки стоит в углу экрана.
+#
+# Сценарии и тесты этот файл не читают: у них свои, образцовые числа
+# (crates/sim/src/unit_stats.rs).
+#
+# Формат описан в crates/data/src/parse.rs. Кратко:
+#   speed         скорость, м/с, не больше 30
+#   acceleration  разгон, м/с за секунду, или instant
+#   turn          поворот, градусов в секунду, или instant
+#   weight        вес: в столкновении легкий отъезжает дальше тяжелого
+#   weapon        имя оружия или none
+#   range         дальность, м
+#   reload        время между выстрелами, с
+#   damage        урон одного попадания, целое число
+#
+# Оружие пока только хранится: стрельба появится в шагах 7.4-7.6.
+
+weapon rifle
+    range 30
+    reload 1
+    damage 5
+
+weapon cannon
+    range 40
+    reload 4
+    damage 60
+
+unit infantry
+    speed 7.5
+    acceleration instant
+    turn instant
+    weight 1
+    weapon rifle
+
+unit vehicle
+    speed 10
+    acceleration 7.5
+    turn 90
+    weight 20
+    weapon cannon
