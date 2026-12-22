@@ -25,7 +25,7 @@ use sim::map::Map;
 // и скорость. Сами прогоны не изменились: без новых полей в хеше
 // сценарии давали прежние числа. В шаге 6.8.4 изменился только
 // `hundred.txt`.
-const REFERENCE_HASHES: [(&str, u64); 9] = [
+const REFERENCE_HASHES: [(&str, u64); 10] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0xd2b1_a680_0a33_5a05),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -38,9 +38,10 @@ const REFERENCE_HASHES: [(&str, u64); 9] = [
     ("crossing.txt", 0xfd72_0487_0641_7210),
     // Карта с препятствиями и высотами из `maps/example.txt`. Посчитан
     // самой программой (macOS, ARM) в шаге 4.4, пересчитан в шаге 4.9:
-    // юнит 0 теперь обходит стену, и в шаге 6.2 (радиус в хеше).
+    // юнит 0 теперь обходит стену, в шаге 6.2 (радиус в хеше)
+    // и в шаге 6.9 (юнит срезает поворот, когда видна следующая точка).
     // Независимой сверки нет.
-    ("on_example_map.txt", 0x4f32_4602_fb3c_6ecf),
+    ("on_example_map.txt", 0xccfd_2902_4ddc_78b8),
     // Столкновения: встречная пара и десять юнитов в одну точку.
     // Посчитан самой программой (macOS, ARM) в шаге 6.2, пересчитан
     // в шаге 6.3 (избегание). Независимой сверки нет.
@@ -68,6 +69,10 @@ const REFERENCE_HASHES: [(&str, u64); 9] = [
     // (стена и край карты). Посчитан самой программой (macOS, ARM)
     // в шаге 6.6.1. Независимой сверки нет.
     ("spawn.txt", 0xea41_4f7b_7dc5_f271),
+    // Группа техники проходит через узкий проход в стене и не застревает
+    // у точки поворота. Посчитан самой программой (macOS, ARM)
+    // в шаге 6.9. Независимой сверки нет.
+    ("gap.txt", 0x3879_cffa_5793_7c40),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -240,6 +245,31 @@ fn vehicles_scenario_has_both_kinds_and_everyone_arrives() {
     for unit in world.units.iter() {
         assert!(unit.path.is_empty(), "{:?} ещё едет", unit.id);
         assert_eq!(unit.speed, sim::fixed::Fixed::ZERO);
+    }
+    assert!(world.path_queue.is_empty());
+}
+
+#[test]
+fn gap_scenario_leaves_nobody_at_the_gap() {
+    let (scenario, map) = load("gap.txt");
+    assert_eq!(scenario.units.len(), 11);
+
+    let mut world = crate::run::build_world(&scenario, map);
+    for _ in 0..scenario.ticks {
+        world.step();
+    }
+
+    for unit in world.units.iter() {
+        assert!(
+            unit.path.is_empty(),
+            "{:?} застрял в {:?}",
+            unit.id,
+            unit.position
+        );
+        // Техника за стеной, а не просто потеряла путь.
+        if unit.kind == sim::unit::UnitKind::Vehicle {
+            assert!(unit.position.y < sim::fixed::Fixed::from_int(10));
+        }
     }
     assert!(world.path_queue.is_empty());
 }

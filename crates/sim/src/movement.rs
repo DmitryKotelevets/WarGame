@@ -4,6 +4,13 @@
 //! Каждый тик юнит делает шаг к первой из них; дойдя, убирает её
 //! из пути и идёт к следующей. Сам путь
 //! в обход препятствий считает очередь запросов пути (`path_queue.rs`).
+//!
+//! Вставать ровно в промежуточную точку юнит не обязан: как только видна
+//! следующая, первая снимается (`skip_visible_points`). Иначе юнит,
+//! которого соседи столкнули мимо точки, разворачивался бы к ней назад,
+//! и толпа в узком проходе стояла бы вечно. В последнюю точку пути юнит
+//! встаёт всегда точно.
+//!
 //! Соседа на пути юнит объезжает: куда отвернуть, решает `avoidance.rs`,
 //! здесь поворот только применяется. После движения пересекающихся
 //! юнитов расталкивает `collision.rs`.
@@ -28,6 +35,7 @@ use crate::avoidance::{slot_of, steered_directions};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
+use crate::straight_way::is_straight_way_clear;
 use crate::turning::{is_on_course, turn_towards};
 use crate::unit::Unit;
 use crate::unit_stats::unit_stats;
@@ -56,18 +64,35 @@ pub fn arrival_gap() -> Fixed {
 /// `grid` должна быть построена из нынешних позиций юнитов: в `step()`
 /// она строится строкой выше, между ними мир не меняется.
 pub fn move_units(world: &mut World, grid: &SpatialGrid) {
-    // Проход 1: только чтение. Кому и куда отвернуть от соседа, решается
+    // `world.map` и `world.units` это разные поля, поэтому карту можно
+    // читать, пока юниты меняются.
+    let map = &world.map;
+
+    // Проход 1: пройденные повороты снимаются с пути. Раньше избегания,
+    // чтобы и оно, и сам шаг видели в этом тике одну и ту же цель.
+    for unit in world.units.iter_mut() {
+        skip_visible_points(map, unit);
+    }
+
+    // Проход 2: только чтение. Кому и куда отвернуть от соседа, решается
     // по позициям начала тика для всех юнитов разом. Если бы юнит решал
     // это прямо перед своим шагом, он видел бы часть соседей уже
     // сдвинутыми, и результат зависел бы от порядка обхода.
     let steered = steered_directions(&world.units, grid);
 
-    // Проход 2: каждый юнит делает свой шаг. `world.map` и `world.units`
-    // это разные поля, поэтому карту можно читать, пока юниты меняются.
-    let map = &world.map;
+    // Проход 3: каждый юнит делает свой шаг.
     for unit in world.units.iter_mut() {
         let steered_direction = steered[slot_of(unit)];
         move_unit(map, unit, steered_direction);
+    }
+}
+
+/// Снимает с пути промежуточные точки, которые юниту уже не нужны:
+/// первая уходит, если от юнита видна вторая, и так далее. Последняя
+/// точка это место юнита, она остаётся всегда.
+fn skip_visible_points(map: &Map, unit: &mut Unit) {
+    while unit.path.len() >= 2 && is_straight_way_clear(map, unit.position, unit.path[1]) {
+        unit.path.remove(0);
     }
 }
 
@@ -494,15 +519,10 @@ mod tests {
         let target = Vec2Fixed::from_ints(5, 5);
         order_move(&mut world, id, target);
 
-        // Три отрезка по 4 метра: 16 шагов каждый, всего 48.
+        // Через сами точки поворота вышло бы три отрезка по 4 метра,
+        // 48 шагов. Юнит срезает повороты, поэтому это верхняя граница.
         for step in 1..=48 {
             world.step();
-            if step < 48 {
-                assert!(
-                    !unit(&world, id).path.is_empty(),
-                    "приехал рано, шаг {step}"
-                );
-            }
             assert!(
                 stands_on_passable_ground(&world, id),
                 "шаг {step}: юнит в стене или вне карты, {:?}",
@@ -515,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_stops_exactly_at_each_turning_point() {
+    fn turning_point_is_skipped_as_soon_as_the_next_one_is_visible() {
         let mut world = world_with_a_wall();
         let id = world.units.spawn(Vec2Fixed::from_ints(5, 1));
         let target = Vec2Fixed::from_ints(5, 5);
@@ -524,31 +544,68 @@ mod tests {
         let first_turn = Vec2Fixed::from_ints(1, 1);
         let second_turn = Vec2Fixed::from_ints(1, 5);
 
-        // Путь записан в том же тике, в котором применён приказ.
-        world.step();
-        assert_eq!(unit(&world, id).path, vec![first_turn, second_turn, target]);
-        assert_eq!(unit(&world, id).destination(), Some(target));
-
-        // Шестнадцатый шаг: юнит ровно в первой точке поворота, она
-        // убрана из пути.
-        for _ in 1..16 {
+        // Юнит едет влево вдоль y = 1. Левый нижний угол стены это
+        // (2, 2). Прямая из (x, 1) в (1, 5) проходит левее него, когда
+        // x меньше 7/3. После 11 шагов x = 2,25, а в начале каждого
+        // из них было больше: первая точка ещё в пути.
+        for _ in 0..11 {
             world.step();
+            assert_eq!(unit(&world, id).path, vec![first_turn, second_turn, target]);
         }
-        assert_eq!(unit(&world, id).position, first_turn);
-        assert_eq!(unit(&world, id).path, vec![second_turn, target]);
-
-        // Следующий шаг уже идёт ко второй точке: вверх, а не дальше влево.
-        world.step();
         assert_eq!(
             unit(&world, id).position,
-            Vec2Fixed::new(Fixed::ONE, Fixed::from_ratio(5, 4))
+            Vec2Fixed::new(Fixed::from_ratio(9, 4), Fixed::ONE)
         );
 
-        for _ in 17..32 {
+        // Двенадцатый шаг: точка снята, юнит уже едет ко второй, вверх.
+        // До первой точки он не доехал.
+        world.step();
+        assert_eq!(unit(&world, id).path, vec![second_turn, target]);
+        assert!(unit(&world, id).position.y > Fixed::ONE);
+        assert!(unit(&world, id).position.x > Fixed::ONE);
+    }
+
+    #[test]
+    fn unit_pushed_past_a_turning_point_does_not_go_back() {
+        let mut world = world_with_a_wall();
+        // Соседи столкнули юнит за угол: первая точка (1, 1) позади,
+        // вторая (1, 5) видна, цель за стеной ещё не видна.
+        let start = Vec2Fixed::new(Fixed::from_ratio(3, 2), Fixed::from_ratio(5, 2));
+        let id = world.units.spawn(start);
+        let second_turn = Vec2Fixed::from_ints(1, 5);
+        let target = Vec2Fixed::from_ints(5, 5);
+        world.units.get_mut(id).expect("юнит создан").path =
+            vec![Vec2Fixed::from_ints(1, 1), second_turn, target];
+
+        world.step();
+
+        assert_eq!(unit(&world, id).path, vec![second_turn, target]);
+        assert!(unit(&world, id).position.y > start.y);
+    }
+
+    #[test]
+    fn all_visible_points_are_skipped_in_one_tick_except_the_last() {
+        // Ровная карта: последняя точка видна сразу.
+        let mut world = World::new(0, Map::new(16, 16));
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 5));
+        let last = Vec2Fixed::from_ints(9, 5);
+        world.units.get_mut(id).expect("юнит создан").path =
+            vec![Vec2Fixed::from_ints(5, 9), Vec2Fixed::from_ints(9, 9), last];
+
+        world.step();
+        assert_eq!(unit(&world, id).path, vec![last]);
+        assert_eq!(
+            unit(&world, id).position,
+            Vec2Fixed::new(Fixed::from_ratio(21, 4), Fixed::from_int(5))
+        );
+
+        // Последняя точка не снимается издалека: юнит встаёт ровно в неё.
+        for _ in 1..16 {
+            assert_eq!(unit(&world, id).path, vec![last]);
             world.step();
         }
-        assert_eq!(unit(&world, id).position, second_turn);
-        assert_eq!(unit(&world, id).path, vec![target]);
+        assert_eq!(unit(&world, id).position, last);
+        assert!(unit(&world, id).path.is_empty());
     }
 
     #[test]
@@ -883,20 +940,37 @@ mod tests {
         let corner = Vec2Fixed::from_ints(40, 20);
         let end = Vec2Fixed::from_ints(40, 40);
         world.units.get_mut(id).expect("юнит создан").path = vec![corner, end];
+        // Стена внутри угла: x от 20 до 38, y от 22 до 40. Без неё конец
+        // пути был бы виден сразу, и угол юнит срезал бы.
+        for y in 11..20 {
+            for x in 10..19 {
+                world.map.set_passable(CellCoord { x, y }, false);
+            }
+        }
 
         // До угла юнит доезжает на полной скорости.
         while unit(&world, id).path.len() == 2 {
+            assert!(unit(&world, id).position.x < corner.x);
             world.step();
         }
-        assert_eq!(unit(&world, id).position, corner);
 
-        // Следующий тик: до нового направления 90°, юнит встал.
-        world.step();
+        // Конец пути стал виден у самого угла, до него почти 90°:
+        // в том же тике юнит встал и дальше поворачивается на месте.
         let turning = unit(&world, id);
-        assert_eq!(turning.position, corner);
+        assert!(turning.position.x > Fixed::from_int(37));
+        assert_eq!(turning.position.y, corner.y);
         assert_eq!(turning.speed, Fixed::ZERO);
+        world.step();
+        assert_eq!(unit(&world, id).position, turning.position);
+        assert_eq!(unit(&world, id).speed, Fixed::ZERO);
 
-        steps_until_arrival(&mut world, id, 300);
+        let mut steps = 0;
+        while !unit(&world, id).path.is_empty() {
+            world.step();
+            steps += 1;
+            assert!(steps <= 300, "юнит не доехал за 300 шагов");
+            assert!(stands_on_passable_ground(&world, id), "техника в стене");
+        }
         assert_eq!(unit(&world, id).position, end);
     }
 

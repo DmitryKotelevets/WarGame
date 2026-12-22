@@ -35,6 +35,7 @@ pub mod rng;
 pub mod spatial_grid;
 pub mod spawn;
 pub mod step;
+pub mod straight_way;
 pub mod tick;
 pub mod turning;
 pub mod unit;
@@ -47,7 +48,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 9;
+pub const SIM_VERSION: u32 = 10;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
