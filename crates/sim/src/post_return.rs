@@ -12,8 +12,10 @@
 //! - поста нет: едет по приказу или ждёт путь.
 //!
 //! Два случая, когда юнит не возвращается:
-//! - Рядом кто-то едет по приказу. Вернись юнит сразу, он снова встал бы
-//!   на дороге той же колонны, и в толпе прибавлялось бы застрявших.
+//! - Рядом кто-то свой едет по приказу. Вернись юнит сразу, он снова встал
+//!   бы на дороге той же колонны, и в толпе прибавлялось бы застрявших.
+//!   Враг не повод ждать: дорогу ему не уступают (`enemy_hold.rs`),
+//!   а в бою он рядом почти всегда, и юнит не вернулся бы никогда.
 //! - Пост занят другим. Выталкивать его незачем: они сталкивали бы друг
 //!   друга вечно. Пост не забывается, и юнит вернётся, когда место
 //!   освободится.
@@ -43,8 +45,8 @@ fn free_distance() -> Fixed {
     Fixed::from_ratio(19, 10)
 }
 
-/// В каком радиусе от юнита и от поста никто не должен ехать по приказу,
-/// чтобы юнит тронулся обратно. Подобрано замером: без этого правила
+/// В каком радиусе от юнита и от поста никто из своих не должен ехать
+/// по приказу, чтобы юнит тронулся обратно. Подобрано замером: без этого правила
 /// в толпе застревает больше юнитов, а между 4 и 8 разница мала.
 fn quiet_distance() -> Fixed {
     Fixed::from_int(6)
@@ -114,8 +116,8 @@ fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Option<Decision
         return None;
     }
     if is_taken(units, grid, unit, post)
-        || is_busy_around(units, grid, post)
-        || is_busy_around(units, grid, unit.position)
+        || is_busy_around(units, grid, unit, post)
+        || is_busy_around(units, grid, unit, unit.position)
     {
         return None;
     }
@@ -133,12 +135,12 @@ fn is_taken(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, post: Vec2Fixed)
     false
 }
 
-/// Едет ли кто-то по приказу рядом с точкой. Другие возвращающиеся
-/// не считаются: иначе сбитые ждали бы друг друга.
-fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, centre: Vec2Fixed) -> bool {
+/// Едет ли рядом с точкой по приказу кто-то одной стороны с `unit`. Другие
+/// возвращающиеся не считаются: иначе сбитые ждали бы друг друга.
+fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, centre: Vec2Fixed) -> bool {
     for id in grid.units_in_radius(centre, quiet_distance()) {
         let neighbour = living(units, id);
-        if !neighbour.path.is_empty() && neighbour.post.is_none() {
+        if neighbour.side == unit.side && !neighbour.path.is_empty() && neighbour.post.is_none() {
             return true;
         }
     }
@@ -162,7 +164,7 @@ mod tests {
     use crate::path_queue::PathRequest;
     use crate::place_swap::swap_places;
     use crate::test_maps::map_from;
-    use crate::unit::{Unit, UnitId, UnitKind};
+    use crate::unit::{Side, Unit, UnitId, UnitKind};
     use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
 
@@ -267,6 +269,19 @@ mod tests {
             go_back(&mut world);
             assert_eq!(unit(&world, id).path.is_empty(), waits, "{driver_at:?}");
         }
+    }
+
+    #[test]
+    fn passing_enemy_is_no_reason_to_wait() {
+        let mut world = flat_world();
+        let id = spawn_displaced(&mut world, point(20, 20), point(20, 24));
+        let driver = spawn_ordered(&mut world, point(20, 29), point(50, 50));
+        let unit_of_driver = world.units.get_mut(driver).expect("юнит только что создан");
+        unit_of_driver.side = Side::Second;
+
+        go_back(&mut world);
+
+        assert_eq!(unit(&world, id).path, vec![point(20, 20)]);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod avoidance;
 mod body_and_walls_tests;
 pub mod collision;
 pub mod command;
+pub mod enemy_hold;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod formation;
@@ -56,7 +57,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 17;
+pub const SIM_VERSION: u32 = 18;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

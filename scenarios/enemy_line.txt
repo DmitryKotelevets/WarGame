@@ -1,0 +1,47 @@
+# Группа техники едет на сомкнутую шеренгу врага (шаг 7.2.2).
+# Стоящий враг дорогу не уступает: машины упираются в шеренгу и стоят
+# перед ней, ни одна не проходит насквозь, ни один пехотинец не сдвинут.
+# До шага 7.2.2 машины раздвигали шеренгу и уезжали дальше.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/enemy_line.txt
+# В окне: cargo run -p client -- scenarios/enemy_line.txt
+
+seed 1
+ticks 900
+map maps/flat_64.txt
+
+# Пехота врага, шеренга через 3 м: юниты 0-20.
+unit 70 34 infantry second
+unit 70 37 infantry second
+unit 70 40 infantry second
+unit 70 43 infantry second
+unit 70 46 infantry second
+unit 70 49 infantry second
+unit 70 52 infantry second
+unit 70 55 infantry second
+unit 70 58 infantry second
+unit 70 61 infantry second
+unit 70 64 infantry second
+unit 70 67 infantry second
+unit 70 70 infantry second
+unit 70 73 infantry second
+unit 70 76 infantry second
+unit 70 79 infantry second
+unit 70 82 infantry second
+unit 70 85 infantry second
+unit 70 88 infantry second
+unit 70 91 infantry second
+unit 70 94 infantry second
+
+# Своя техника: юниты 21-28.
+unit 40 59 vehicle
+unit 43 59 vehicle
+unit 40 62 vehicle
+unit 43 62 vehicle
+unit 40 65 vehicle
+unit 43 65 vehicle
+unit 40 68 vehicle
+unit 43 68 vehicle
+
+at 0 group 95 64 21-28

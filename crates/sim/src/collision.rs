@@ -22,7 +22,9 @@
 //! Проход за тик один. Юнит, зажатый между соседями, получает толчки
 //! с разных сторон, и после прохода наложения могут остаться: толпа
 //! расходится за несколько тиков. Стоящий и едущий одного веса толкаются
-//! поровну.
+//! поровну, если они свои.
+//!
+//! Стоящий враг едущему не уступает вовсе: правила в `enemy_hold.rs`.
 //!
 //! Стены: толчок, который привёл бы центр юнита из проходимой клетки
 //! в непроходимую, отменяется целиком. После толчков корпус каждого
@@ -31,6 +33,7 @@
 //! последнее, что меняет позицию за тик, поэтому после шага корпус
 //! в стене не бывает.
 
+use crate::enemy_hold::{cancel_pushes_into_enemies, is_enemy_holding, is_standing};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
@@ -56,8 +59,11 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
     }
 
     // Сумма толчков каждого юнита, по номеру его ячейки. У свободных
-    // ячеек и у юнитов без соседей остаётся ноль.
-    let mut pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
+    // ячеек и у юнитов без соседей остаётся ноль. Толчки от пар, где
+    // стоящий враг держит едущего, складываются отдельно: остальные
+    // толчки могут быть отменены, эти нет.
+    let mut hold_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
+    let mut other_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
 
     // Проход 1: только чтение. Позиции у всех пар старые.
     for unit in world.units.iter() {
@@ -84,18 +90,34 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
             );
             let unit_slot = push_slot(unit.id.index);
             let neighbour_slot = push_slot(neighbour_id.index);
+            let pushes = if is_enemy_holding(unit, neighbour) {
+                &mut hold_pushes
+            } else {
+                &mut other_pushes
+            };
             pushes[unit_slot] = pushes[unit_slot] + unit_push;
             pushes[neighbour_slot] = pushes[neighbour_slot] + neighbour_push;
         }
     }
 
-    // Проход 2: каждый юнит сдвигается на свою сумму толчков, потом
+    // Проход 2: тоже только чтение юнитов. Свои не вдавливают едущего
+    // в стоящего врага.
+    cancel_pushes_into_enemies(
+        &world.units,
+        grid,
+        max_radius,
+        &hold_pushes,
+        &mut other_pushes,
+    );
+
+    // Проход 3: каждый юнит сдвигается на свою сумму толчков, потом
     // прочь от стен.
     // `world.map` и `world.units` это разные поля, поэтому карту можно
     // читать, пока юниты меняются.
     let map = &world.map;
     for unit in world.units.iter_mut() {
-        let push = pushes[push_slot(unit.id.index)];
+        let slot = push_slot(unit.id.index);
+        let push = hold_pushes[slot] + other_pushes[slot];
         let pushed_to = unit.position + push;
         if !push_is_blocked(map, unit.position, pushed_to) {
             unit.position = pushed_to;
@@ -120,13 +142,25 @@ fn pair_pushes(
         return (Vec2Fixed::ZERO, Vec2Fixed::ZERO);
     }
 
-    // Каждому достаётся доля чужого веса в общем: чем тяжелее сосед, тем
-    // дальше отъезжаю я. Вместе они расходятся ровно до касания
-    // (с точностью до округления к нулю).
+    // Вместе они расходятся ровно до касания (с точностью до округления
+    // к нулю).
     let overlap = radius_sum - distance;
-    let weight_sum = first_weight + second_weight;
-    let first_share = overlap * second_weight / weight_sum;
-    let second_share = overlap * first_weight / weight_sum;
+    let (first_share, second_share) = if is_enemy_holding(first, second) {
+        // Стоящий враг не двигается, едущий отъезжает на всё наложение.
+        if is_standing(first) {
+            (Fixed::ZERO, overlap)
+        } else {
+            (overlap, Fixed::ZERO)
+        }
+    } else {
+        // Каждому достаётся доля чужого веса в общем: чем тяжелее сосед,
+        // тем дальше отъезжаю я.
+        let weight_sum = first_weight + second_weight;
+        (
+            overlap * second_weight / weight_sum,
+            overlap * first_weight / weight_sum,
+        )
+    };
 
     // Направление от первого ко второму. У юнитов в одной точке его нет:
     // второй (с большим номером) едет в +x, первый в −x.

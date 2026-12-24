@@ -1,0 +1,458 @@
+//! Стоящий враг не уступает дорогу: его нельзя ни сдвинуть, ни обойти
+//! сквозь сомкнутый строй.
+//!
+//! Своих юнит расталкивает (`collision.rs`), и для своих это удобно:
+//! толпа не запирает сама себя. С врагом так нельзя: любой отряд проезжал
+//! бы сквозь строй противника, раздвигая его. Правил два:
+//!
+//! 1. В паре врагов, где один едет, а другой стоит, едущий отъезжает
+//!    на всё наложение, стоящий не двигается. Вес не важен.
+//! 2. Остальные толчки едущего (от своих и от едущих врагов) отменяются
+//!    целиком, если вдавили бы его глубже в стоящего врага. Без этого
+//!    строй не сдвигается, но протекает: задние вдавливают передних
+//!    в щели между стоящими. Так же отменяется толчок в стену.
+//!
+//! Стоит тот, у кого путь пуст, в том числе ждущий путь в очереди.
+//! Возвращающийся на пост едет. Если оба врага стоят или оба едут,
+//! наложение делится по весу, как у своих: иначе двое, оказавшиеся
+//! в одной точке, не разошлись бы.
+//!
+//! Для детерминизма: оба правила смотрят только на позиции до толчков,
+//! поэтому результат не зависит от порядка обхода.
+
+use crate::avoidance::slot_of;
+use crate::fixed::Fixed;
+use crate::spatial_grid::SpatialGrid;
+use crate::unit::Unit;
+use crate::unit_store::UnitStore;
+use crate::vec2::Vec2Fixed;
+
+/// Стоит ли юнит: ехать ему сейчас некуда.
+pub fn is_standing(unit: &Unit) -> bool {
+    unit.path.is_empty()
+}
+
+/// Действует ли на пару правило 1: это враги, один стоит, другой едет.
+pub fn is_enemy_holding(first: &Unit, second: &Unit) -> bool {
+    first.side != second.side && is_standing(first) != is_standing(second)
+}
+
+/// Правило 2: обнуляет в `other_pushes` толчки, которые вдавили бы
+/// едущего глубже в стоящего врага.
+///
+/// `hold_pushes` это толчки по правилу 1, они остаются всегда. Оба списка
+/// идут по номеру ячейки юнита. `grid` построена из нынешних позиций,
+/// `max_radius` это наибольший радиус юнита в мире.
+pub fn cancel_pushes_into_enemies(
+    units: &UnitStore,
+    grid: &SpatialGrid,
+    max_radius: Fixed,
+    hold_pushes: &[Vec2Fixed],
+    other_pushes: &mut [Vec2Fixed],
+) {
+    for unit in units.iter() {
+        let slot = slot_of(unit);
+        if is_standing(unit) || other_pushes[slot] == Vec2Fixed::ZERO {
+            continue;
+        }
+        // Где юнит окажется без остальных толчков и с ними.
+        let without = unit.position + hold_pushes[slot];
+        let with = without + other_pushes[slot];
+        if is_pushed_into_enemy(units, grid, max_radius, unit, without, with) {
+            other_pushes[slot] = Vec2Fixed::ZERO;
+        }
+    }
+}
+
+/// Есть ли стоящий враг, в которого юнит в точке `with` вдавлен глубже,
+/// чем в точке `without`.
+fn is_pushed_into_enemy(
+    units: &UnitStore,
+    grid: &SpatialGrid,
+    max_radius: Fixed,
+    unit: &Unit,
+    without: Vec2Fixed,
+    with: Vec2Fixed,
+) -> bool {
+    for id in grid.units_in_radius(with, unit.radius + max_radius) {
+        let other = match units.get(id) {
+            Some(other) => other,
+            None => panic!(
+                "cancel_pushes_into_enemies: grid holds {id:?}, the store does not: \
+                 the grid is stale"
+            ),
+        };
+        if other.side == unit.side || !is_standing(other) {
+            continue;
+        }
+        let distance = (with - other.position).length();
+        // Толчок вдоль врага или прочь от него не мешает, даже если
+        // наложение ещё осталось.
+        if distance < unit.radius + other.radius && distance < (without - other.position).length() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collision::resolve_collisions;
+    use crate::command::Command;
+    use crate::map::Map;
+    use crate::path_queue::PathRequest;
+    use crate::unit::{Side, UnitId, UnitKind};
+    use crate::world::World;
+    use proptest::prelude::*;
+
+    /// Точка в четвертях единицы: `quarters(5, -2)` это (1,25; -0,5).
+    fn quarters(x: i32, y: i32) -> Vec2Fixed {
+        Vec2Fixed::new(Fixed::from_ratio(x, 4), Fixed::from_ratio(y, 4))
+    }
+
+    fn unit(world: &World, id: UnitId) -> &Unit {
+        world.units.get(id).expect("юнит никто не удалял")
+    }
+
+    fn position(world: &World, id: UnitId) -> Vec2Fixed {
+        unit(world, id).position
+    }
+
+    /// Юнит, который едет по приказу далеко в +x.
+    fn spawn_moving(world: &mut World, at: Vec2Fixed, kind: UnitKind, side: Side) -> UnitId {
+        let id = world.create_unit(at, kind, side);
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.path = vec![Vec2Fixed::from_ints(60, 10)];
+        unit.post = None;
+        id
+    }
+
+    /// Один вызов столкновений, без остального шага.
+    fn collide(world: &mut World) {
+        let grid = SpatialGrid::build(&world.map, &world.units);
+        resolve_collisions(world, &grid);
+    }
+
+    fn flat_world() -> World {
+        World::new(0, Map::new(64, 64))
+    }
+
+    #[test]
+    fn moving_vehicle_takes_the_whole_overlap_from_a_standing_soldier() {
+        for soldier_first in [true, false] {
+            let mut world = flat_world();
+            let soldier;
+            let vehicle;
+            if soldier_first {
+                soldier = world.create_unit(quarters(44, 40), UnitKind::Infantry, Side::Second);
+                vehicle =
+                    spawn_moving(&mut world, quarters(40, 40), UnitKind::Vehicle, Side::First);
+            } else {
+                vehicle =
+                    spawn_moving(&mut world, quarters(40, 40), UnitKind::Vehicle, Side::First);
+                soldier = world.create_unit(quarters(44, 40), UnitKind::Infantry, Side::Second);
+            }
+
+            collide(&mut world);
+
+            // Расстояние было 1, до касания не хватает ещё единицы.
+            assert_eq!(position(&world, soldier), quarters(44, 40));
+            assert_eq!(position(&world, vehicle), quarters(36, 40));
+        }
+    }
+
+    #[test]
+    fn other_pairs_still_share_the_overlap() {
+        // Едет ли первый, едет ли второй, стороны. Наложение 1 пополам.
+        for (first_moves, second_moves, second_side) in [
+            (true, true, Side::Second),
+            (false, false, Side::Second),
+            (true, false, Side::First),
+            (false, true, Side::First),
+        ] {
+            let mut world = flat_world();
+            let mut ids = Vec::new();
+            for (moves, x, side) in [
+                (first_moves, 40, Side::First),
+                (second_moves, 44, second_side),
+            ] {
+                let at = quarters(x, 40);
+                ids.push(if moves {
+                    spawn_moving(&mut world, at, UnitKind::Infantry, side)
+                } else {
+                    world.create_unit(at, UnitKind::Infantry, side)
+                });
+            }
+
+            collide(&mut world);
+
+            let case = (first_moves, second_moves, second_side);
+            assert_eq!(position(&world, ids[0]), quarters(38, 40), "{case:?}");
+            assert_eq!(position(&world, ids[1]), quarters(46, 40), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn unit_waiting_for_a_path_holds_its_ground() {
+        let mut world = flat_world();
+        let waiting = world.create_unit(quarters(44, 40), UnitKind::Infantry, Side::Second);
+        world
+            .units
+            .get_mut(waiting)
+            .expect("юнит только что создан")
+            .post = None;
+        world.path_queue.add(PathRequest {
+            unit: waiting,
+            target: quarters(80, 40),
+            after: Vec::new(),
+        });
+        spawn_moving(&mut world, quarters(40, 40), UnitKind::Vehicle, Side::First);
+
+        collide(&mut world);
+
+        assert_eq!(position(&world, waiting), quarters(44, 40));
+    }
+
+    #[test]
+    fn unit_returning_to_its_post_does_not_hold() {
+        let mut world = flat_world();
+        let returning = world.create_unit(quarters(44, 40), UnitKind::Infantry, Side::Second);
+        let unit = world
+            .units
+            .get_mut(returning)
+            .expect("юнит только что создан");
+        let post = quarters(80, 40);
+        unit.post = Some(post);
+        unit.path = vec![post];
+        let mover = spawn_moving(
+            &mut world,
+            quarters(40, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+
+        collide(&mut world);
+
+        assert_eq!(position(&world, mover), quarters(38, 40));
+        assert_eq!(position(&world, returning), quarters(46, 40));
+    }
+
+    #[test]
+    fn friend_cannot_push_a_unit_into_a_standing_enemy() {
+        // Враг ровно в касании справа, свой налезает слева на 1.
+        let mut world = flat_world();
+        let enemy = world.create_unit(quarters(48, 40), UnitKind::Infantry, Side::Second);
+        let mover = spawn_moving(
+            &mut world,
+            quarters(40, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+        let friend = spawn_moving(
+            &mut world,
+            quarters(36, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+
+        collide(&mut world);
+
+        assert_eq!(position(&world, enemy), quarters(48, 40));
+        assert_eq!(position(&world, mover), quarters(40, 40));
+        // Свою половину толчка сосед получил: он от врага отъезжает.
+        assert_eq!(position(&world, friend), quarters(34, 40));
+    }
+
+    #[test]
+    fn friend_can_push_a_unit_away_from_a_standing_enemy() {
+        // Враг и свой оба справа: один наложен на 1/2, другой на 1.
+        let mut world = flat_world();
+        world.create_unit(quarters(46, 40), UnitKind::Infantry, Side::Second);
+        let mover = spawn_moving(
+            &mut world,
+            quarters(40, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+        spawn_moving(
+            &mut world,
+            quarters(44, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+
+        collide(&mut world);
+
+        // 1/2 от врага и ещё 1/2 от своего.
+        assert_eq!(position(&world, mover), quarters(36, 40));
+    }
+
+    #[test]
+    fn push_is_cancelled_only_between_a_moving_unit_and_a_standing_enemy() {
+        // Как в тесте выше: слева свой налезает на 1, справа сосед ровно
+        // в касании. Но враг едет, или сосед свой, или стоит сам юнит.
+        for (unit_moves, neighbour_moves, neighbour_side) in [
+            (true, true, Side::Second),
+            (true, false, Side::First),
+            (false, false, Side::Second),
+        ] {
+            let mut world = flat_world();
+            let mut ids = Vec::new();
+            for (moves, x, side) in [
+                (unit_moves, 40, Side::First),
+                (neighbour_moves, 48, neighbour_side),
+                (unit_moves, 36, Side::First),
+            ] {
+                let at = quarters(x, 40);
+                ids.push(if moves {
+                    spawn_moving(&mut world, at, UnitKind::Infantry, side)
+                } else {
+                    world.create_unit(at, UnitKind::Infantry, side)
+                });
+            }
+
+            collide(&mut world);
+
+            let case = (unit_moves, neighbour_moves, neighbour_side);
+            assert_eq!(position(&world, ids[0]), quarters(42, 40), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn friend_can_push_a_squeezed_unit_out_from_between_two_enemies() {
+        // Враги слева и справа в 1,5: их толчки гасят друг друга,
+        // и наложение остаётся. Свой снизу толкает вверх, наружу.
+        let mut world = flat_world();
+        world.create_unit(quarters(34, 40), UnitKind::Infantry, Side::Second);
+        world.create_unit(quarters(46, 40), UnitKind::Infantry, Side::Second);
+        let squeezed = spawn_moving(
+            &mut world,
+            quarters(40, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+        spawn_moving(
+            &mut world,
+            quarters(40, 36),
+            UnitKind::Infantry,
+            Side::First,
+        );
+
+        collide(&mut world);
+
+        assert_eq!(position(&world, squeezed), quarters(40, 42));
+    }
+
+    #[test]
+    fn push_from_the_holding_enemy_counts_when_looking_for_the_next_one() {
+        // Стоящий враг слева отодвигает юнита на 1/2 вправо, свой толкает
+        // туда же ещё на 1/2. До второго врага 2,75: каждый толчок
+        // по отдельности до него не доводит, вместе они бы вдавили.
+        let mut world = flat_world();
+        world.create_unit(quarters(34, 40), UnitKind::Infantry, Side::Second);
+        world.create_unit(quarters(51, 40), UnitKind::Infantry, Side::Second);
+        let mover = spawn_moving(
+            &mut world,
+            quarters(40, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+        spawn_moving(
+            &mut world,
+            quarters(36, 40),
+            UnitKind::Infantry,
+            Side::First,
+        );
+
+        collide(&mut world);
+
+        // Остался только толчок от врага.
+        assert_eq!(position(&world, mover), quarters(42, 40));
+    }
+
+    #[test]
+    fn nobody_gets_through_a_standing_line() {
+        for attacker in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let mut world = flat_world();
+            // Шеренга с шагом строя, 2,5 м: 31 пехотинец на 75 м,
+            // за 1200 тиков её не обогнуть.
+            let mut line = Vec::new();
+            for number in 0..31 {
+                let at = quarters(240, 106 + number * 10);
+                line.push((world.create_unit(at, UnitKind::Infantry, Side::Second), at));
+            }
+            let mut group = Vec::new();
+            for number in 0..25 {
+                let at = quarters(200 - (number / 5) * 10, 236 + (number % 5) * 10);
+                group.push(world.create_unit(at, attacker, Side::First));
+            }
+            world.schedule_command(
+                world.tick,
+                Command::MoveGroup {
+                    // Копия списка: команда забирает его себе, а тесту
+                    // он нужен и после приказа.
+                    units: group.clone(),
+                    target: quarters(400, 256),
+                },
+            );
+
+            for _ in 0..1200 {
+                world.step();
+            }
+
+            for (id, at) in &line {
+                assert_eq!(position(&world, *id), *at, "{attacker:?}");
+            }
+            let mut nearest = Fixed::ZERO;
+            for id in &group {
+                let x = position(&world, *id).x;
+                assert!(x < Fixed::from_int(60), "{attacker:?} прошёл: {x:?}");
+                if x > nearest {
+                    nearest = x;
+                }
+            }
+            // Группа доехала и упёрлась, а не застряла по дороге.
+            assert!(nearest > Fixed::from_int(57), "{attacker:?}: {nearest:?}");
+        }
+    }
+
+    proptest! {
+        /// Те же юниты двух сторон, созданные в обратном порядке,
+        /// оказываются в тех же точках.
+        #[test]
+        fn result_does_not_depend_on_unit_order(
+            // Точки разные (ключи `btree_map` не повторяются): у двоих в одной точке
+            // сторона разъезда зависит от номера, так задумано.
+            points in prop::collection::btree_map(
+                (0i32..32, 0i32..32), (any::<bool>(), any::<bool>(), any::<bool>()), 1..16,
+            ),
+        ) {
+            let members: Vec<_> = points.into_iter().collect();
+            let build = |order: &[usize]| {
+                let mut world = flat_world();
+                let mut ids = vec![None; members.len()];
+                for &number in order {
+                    let ((x, y), (moves, is_vehicle, is_second)) = members[number];
+                    let kind = if is_vehicle { UnitKind::Vehicle } else { UnitKind::Infantry };
+                    let side = if is_second { Side::Second } else { Side::First };
+                    let at = quarters(80 + x, 80 + y);
+                    ids[number] = Some(if moves {
+                        spawn_moving(&mut world, at, kind, side)
+                    } else {
+                        world.create_unit(at, kind, side)
+                    });
+                }
+                collide(&mut world);
+                let mut positions = Vec::new();
+                for id in ids {
+                    positions.push(position(&world, id.expect("номер каждого юнита записан")));
+                }
+                positions
+            };
+            let forward: Vec<usize> = (0..members.len()).collect();
+            let backward: Vec<usize> = (0..members.len()).rev().collect();
+            prop_assert_eq!(build(&forward), build(&backward));
+        }
+    }
+}

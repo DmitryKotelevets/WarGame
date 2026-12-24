@@ -36,7 +36,9 @@ use sim::map::Map;
 // на образцовых параметрах из кода, правка `data/game.txt` чисел не меняет.
 // В шаге 7.2.1 в хеш вошли сторона и здоровье юнита и наибольшее здоровье
 // вида. Прогоны не изменились: без этих полей в хеше все числа прежние.
-const REFERENCE_HASHES: [(&str, u64); 12] = [
+// В шаге 7.2.2 изменились правила для врагов. Прежние числа остались: во всех
+// прежних сценариях сторона одна.
+const REFERENCE_HASHES: [(&str, u64); 13] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0xa137_0572_6ed7_58f4),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -98,6 +100,9 @@ const REFERENCE_HASHES: [(&str, u64); 12] = [
     // Посчитан самой программой (macOS, ARM) в шаге 6.13. Независимой
     // сверки нет.
     ("through.txt", 0x5fef_633d_86d2_1646),
+    // Техника упирается в шеренгу врага и сквозь неё не проходит. Посчитан
+    // самой программой (macOS, ARM) в шаге 7.2.2. Независимой сверки нет.
+    ("enemy_line.txt", 0x582f_28c7_dac4_3580),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -375,6 +380,29 @@ fn through_scenario_leaves_the_formation_as_it_was() {
     for unit in world.units.iter() {
         assert!(unit.path.is_empty(), "{:?} ещё едет", unit.id);
     }
+}
+
+#[test]
+fn enemy_line_scenario_lets_nobody_through() {
+    let (scenario, map) = load("enemy_line.txt");
+    let mut world = crate::run::build_world(&scenario, map);
+    for _ in 0..scenario.ticks {
+        world.step();
+    }
+
+    let line_x = sim::fixed::Fixed::from_int(70);
+    let mut nearest = sim::fixed::Fixed::ZERO;
+    for (unit, start) in world.units.iter().zip(&scenario.units) {
+        match unit.side {
+            sim::unit::Side::Second => assert_eq!(unit.position, start.position),
+            sim::unit::Side::First => {
+                assert!(unit.position.x < line_x, "{:?} прошёл насквозь", unit.id);
+                nearest = nearest.max(unit.position.x);
+            }
+        }
+    }
+    // Машины доехали до шеренги, а не застряли по дороге.
+    assert!(nearest > sim::fixed::Fixed::from_int(67), "{nearest:?}");
 }
 
 /// Сколько пехотинцев стоит дальше 1/2 м от точки, где их поставил

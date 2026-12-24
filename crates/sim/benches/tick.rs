@@ -21,6 +21,8 @@
 //!   карте. Худший случай для избегания.
 //! - `crowd`: 300 юнитов созданы командами в одной точке. Худший случай
 //!   для сетки соседей и расталкивания.
+//! - `enemy_press`: 150 юнитов упёрлись в 150 стоящих врагов и давят.
+//!   Худший случай для правил `enemy_hold.rs`.
 //!
 //! Замер делает крейт `criterion`: запускает код много раз и считает
 //! статистику. Случаи, кроме первого, меняют мир, поэтому мир строится
@@ -194,6 +196,29 @@ fn crowd_world() -> World {
             },
         );
     }
+    world
+}
+
+/// 150 врагов стоят шестью плотными рядами по 25, 150 юнитов едут сквозь
+/// них на другую сторону карты и упираются.
+fn enemy_press_world() -> World {
+    let mut world = World::new(SEED, flat_map());
+    let west = spawn_block(&mut world, 20, 40, 10, 15);
+    for row in 0..6 {
+        for column in 0..25 {
+            // Через 2 м: корпуса вплотную, щелей нет.
+            let position = Vec2Fixed::from_ints(64 + row * 2, 37 + column * 2);
+            world.create_unit(position, UnitKind::Infantry, Side::Second);
+        }
+    }
+    assert_eq!(world.units.len(), UNIT_COUNT);
+    world.schedule_command(
+        Tick::ZERO,
+        Command::MoveGroup {
+            units: west,
+            target: Vec2Fixed::from_ints(105, 61),
+        },
+    );
     world
 }
 
@@ -376,6 +401,30 @@ fn bench_crowd(criterion: &mut Criterion) {
     group.finish();
 }
 
+fn bench_enemy_press(criterion: &mut Criterion) {
+    let after = print_profile("enemy_press", enemy_press_world(), STREAMS_TICKS);
+    // Справка, а не замер: сколько пар налезло друг на друга в давке.
+    println!(
+        "enemy_press: {} overlapping pairs after {STREAMS_TICKS} ticks",
+        overlapping_pairs(&after)
+    );
+
+    let mut group = criterion.benchmark_group("tick_300");
+    group.throughput(Throughput::Elements(u64::from(STREAMS_TICKS)));
+    group.sample_size(20);
+    group.bench_function("enemy_press", |bencher| {
+        bencher.iter_batched(
+            enemy_press_world,
+            |mut world| {
+                run_ticks(&mut world, STREAMS_TICKS);
+                world
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
 // Макросы criterion: первый собирает функции замера в группу `benches`,
 // второй пишет функцию `main`, которая эту группу запускает.
 criterion_group!(
@@ -384,6 +433,7 @@ criterion_group!(
     bench_order_search,
     bench_order_march,
     bench_streams,
-    bench_crowd
+    bench_crowd,
+    bench_enemy_press
 );
 criterion_main!(benches);
