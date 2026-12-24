@@ -138,6 +138,9 @@ fn check_unit(name: &str, stats: &UnitStats, weapon_count: usize) -> Result<(), 
     if stats.weight < Fixed::from_ratio(1, 10) || stats.weight > Fixed::from_int(1000) {
         return Err(format!("unit {name}: weight must be from 0.1 to 1000"));
     }
+    if stats.max_health == 0 {
+        return Err(format!("unit {name}: health must be above 0"));
+    }
     match stats.weapon {
         None => {}
         Some(WeaponId(number)) => {
@@ -158,6 +161,7 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         turning,
         weight,
         weapon,
+        max_health,
     } = stats;
     hasher.write_i64(max_speed.raw());
     hasher.write_i64(acceleration.raw());
@@ -184,17 +188,28 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
             hasher.write_u32(*number);
         }
     }
+    hasher.write_u32(*max_health);
 }
 
 /// Применяет команду `SetGameData`: с этого тика мир живёт по новым числам.
 pub fn set_game_data(world: &mut World, game_data: GameData) {
-    world.game_data = game_data;
+    // `replace` кладёт в мир новые параметры и отдаёт прежние: по ним
+    // видно, кто был цел.
+    let old_data = std::mem::replace(&mut world.game_data, game_data);
     // Предел скорости мог стать меньше. Юнит, который ехал быстрее, сразу
     // едет с новым пределом: торможения в игре пока нет нигде.
     for unit in world.units.iter_mut() {
         let max_speed = world.game_data.unit_stats(unit.kind).max_speed;
         if unit.speed > max_speed {
             unit.speed = max_speed;
+        }
+
+        // Целый юнит остаётся целым и при новом пределе здоровья, раненый
+        // от правки файла не лечится, но выше предела не остаётся.
+        let old_max_health = old_data.unit_stats(unit.kind).max_health;
+        let max_health = world.game_data.unit_stats(unit.kind).max_health;
+        if unit.health == old_max_health || unit.health > max_health {
+            unit.health = max_health;
         }
     }
 }
@@ -229,7 +244,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 13] = [
+        let edits: [Edit; 15] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -239,6 +254,8 @@ mod tests {
             |data| data.vehicle.max_speed = Fixed::from_ratio(1, 5),
             |data| data.vehicle.turning = Turning::Instant,
             |data| data.vehicle.weight = Fixed::from_int(2),
+            |data| data.infantry.max_health = 41,
+            |data| data.vehicle.max_health = 41,
             |data| data.weapons[0].range = Fixed::from_int(31),
             |data| data.weapons[0].reload_ticks = 31,
             |data| data.weapons[1].damage = 61,
@@ -259,7 +276,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 8] = [
+        let cases: [(Edit, &str); 10] = [
             (
                 |data| data.infantry.max_speed = Fixed::ZERO,
                 "infantry: speed",
@@ -286,6 +303,8 @@ mod tests {
                 "weapon 1: range",
             ),
             (|data| data.weapons[0].reload_ticks = 0, "weapon 0: reload"),
+            (|data| data.infantry.max_health = 0, "infantry: health"),
+            (|data| data.vehicle.max_health = 0, "vehicle: health"),
         ];
         for (edit, expected) in cases {
             let mut data = GameData::reference();
@@ -322,6 +341,32 @@ mod tests {
         assert_eq!(unit.speed, Fixed::from_ratio(1, 8));
         assert!(unit.position.x - before <= Fixed::from_ratio(1, 8));
         assert!(unit.position.x > before);
+    }
+
+    /// Здоровье пехотинца, у которого было `before`, после замены
+    /// наибольшего здоровья с образцовых 40 на `new_max`.
+    fn health_after_new_max(before: u32, new_max: u32) -> u32 {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(5, 5));
+        world.units.get_mut(id).expect("юнит создан").health = before;
+
+        let mut data = GameData::reference();
+        assert_eq!(data.infantry.max_health, 40);
+        data.infantry.max_health = new_max;
+        world.schedule_command(Tick::ZERO, Command::SetGameData(Box::new(data)));
+        world.step();
+        world.units.get(id).expect("юнит создан").health
+    }
+
+    #[test]
+    fn new_max_health_keeps_whole_units_whole_and_does_not_heal_the_wounded() {
+        // Целый остаётся целым в обе стороны.
+        assert_eq!(health_after_new_max(40, 100), 100);
+        assert_eq!(health_after_new_max(40, 25), 25);
+        // Раненый не лечится, но и выше предела не остаётся.
+        assert_eq!(health_after_new_max(30, 100), 30);
+        assert_eq!(health_after_new_max(30, 25), 25);
+        assert_eq!(health_after_new_max(10, 25), 10);
     }
 
     #[test]

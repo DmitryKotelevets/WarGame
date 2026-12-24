@@ -169,6 +169,32 @@ mod tests {
         check_invariants(&world);
     }
 
+    /// Проверяет мир с одним пехотинцем, у которого здоровье `health`.
+    fn check_infantry_with_health(health: u32) {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        world.units.get_mut(id).expect("юнит создан").health = health;
+        check_invariants(&world);
+    }
+
+    #[test]
+    fn health_from_one_to_the_maximum_passes() {
+        check_infantry_with_health(1);
+        check_infantry_with_health(40);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit health is out of range")]
+    fn unit_with_zero_health_fails_the_check() {
+        check_infantry_with_health(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: unit health is out of range")]
+    fn unit_healthier_than_its_kind_fails_the_check() {
+        check_infantry_with_health(41);
+    }
+
     #[test]
     #[should_panic(expected = "invariant violated: command for a past tick is still queued")]
     fn check_passes_the_world_tick_to_the_queue() {

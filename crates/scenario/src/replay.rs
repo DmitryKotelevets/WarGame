@@ -8,19 +8,19 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 16                # sim::SIM_VERSION на момент записи
-//! hash 0e8e7cbccdcd94bd     # хеш мира после последнего тика
+//! version 17                # sim::SIM_VERSION на момент записи
+//! hash a13705726ed758f4     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
-//! unit 3 4 infantry
+//! unit 3 4 infantry first
 //! at 2 move 0 10 -20
 //! at 5 group 40 30 0 2 3 4
-//! at 7 spawn 20 30 vehicle
+//! at 7 spawn 20 30 vehicle second
 //! ```
 //!
-//! Вид юнита в строке `unit` пишется всегда, хотя сценарий разрешает
-//! его опускать. Групповой приказ пишется одной строкой, номера юнитов
+//! Вид и сторона юнита пишутся всегда, хотя сценарий разрешает
+//! их опускать. Групповой приказ пишется одной строкой, номера юнитов
 //! по одному: диапазоны `A-B` сценария это удобство для человека, а реплей пишет
 //! ровно то, что было приказано.
 //!
@@ -32,7 +32,7 @@
 //! и то же, и второй разбор тех же строк был бы повторением. Строки
 //! `unit` остаются в реплее: это юниты, стоящие до первого тика. Юниты,
 //! созданные по ходу прогона, записаны строками `at <tick> spawn`,
-//! тоже всегда с видом.
+//! тоже всегда с видом и стороной.
 //!
 //! Записывать пока можно только прогон сценария: приказы игрока из клиента
 //! в реплей ещё не попадают. Крейт `scenario` клиенту виден, так что
@@ -81,10 +81,11 @@ pub fn write_replay(replay: &Replay) -> String {
     for unit in &replay.scenario.units {
         let x = whole_coordinate(unit.position.x);
         let y = whole_coordinate(unit.position.y);
-        // Вид пишется всегда, и для пехоты тоже: реплей не полагается
-        // на правило сценария «без слова это пехота».
+        // Вид и сторона пишутся всегда: реплей не полагается на правило
+        // сценария «без слова это пехота первой стороны».
         let kind = sim::world_dump::kind_text(unit.kind);
-        text.push_str(&format!("unit {x} {y} {kind}\n"));
+        let side = sim::world_dump::side_text(unit.side);
+        text.push_str(&format!("unit {x} {y} {kind} {side}\n"));
     }
 
     // Приказы идут в том же порядке, что в сценарии: приказы одного тика
@@ -108,12 +109,17 @@ pub fn write_replay(replay: &Replay) -> String {
                 }
                 text.push_str(&format!("at {tick} group {x} {y} {}\n", numbers.join(" ")));
             }
-            ScenarioAction::Spawn { position, kind } => {
+            ScenarioAction::Spawn {
+                position,
+                kind,
+                side,
+            } => {
                 let x = whole_coordinate(position.x);
                 let y = whole_coordinate(position.y);
-                // Вид пишется всегда, как в строке `unit`.
+                // Вид и сторона пишутся всегда, как в строке `unit`.
                 let kind = sim::world_dump::kind_text(*kind);
-                text.push_str(&format!("at {tick} spawn {x} {y} {kind}\n"));
+                let side = sim::world_dump::side_text(*side);
+                text.push_str(&format!("at {tick} spawn {x} {y} {kind} {side}\n"));
             }
         }
     }
@@ -267,7 +273,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0x0e8e_7cbc_cdcd_94bd;
+    const TWO_UNITS_HASH: u64 = 0xa137_0572_6ed7_58f4;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
     /// оба сценария репозитория.
@@ -307,13 +313,13 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 16\n\
-             hash 0e8e7cbccdcd94bd\n\
+            "version 17\n\
+             hash a13705726ed758f4\n\
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
-             unit 3 4 infantry\n\
-             unit -5 6 infantry\n\
+             unit 3 4 infantry first\n\
+             unit -5 6 infantry first\n\
              at 2 move 0 10 -20\n\
              at 100 move 1 -30 40\n"
         );
@@ -331,7 +337,7 @@ mod tests {
     fn written_replay_names_the_kind_of_every_unit() {
         let text = write_replay(&record(mixed_kinds(), &flat_map()));
         assert!(
-            text.contains("\nunit 10 10 vehicle\nunit 20 10 infantry\n"),
+            text.contains("\nunit 10 10 vehicle first\nunit 20 10 infantry first\n"),
             "{text}"
         );
     }
@@ -344,6 +350,23 @@ mod tests {
         assert_eq!(parsed.scenario.units[0].kind, sim::unit::UnitKind::Vehicle);
         let summary = check_replay(&parsed, &flat_map()).expect("хеш сходится");
         assert_eq!(summary.hash, replay.hash);
+    }
+
+    #[test]
+    fn replay_keeps_the_side_of_every_unit() {
+        let scenario = parse_scenario(
+            "seed 7\nticks 9\nmap maps/flat_64.txt\nunit 10 10 vehicle second\n\
+             at 2 spawn 20 10 infantry second\n",
+        )
+        .expect("сценарий правильный");
+        let replay = record(scenario, &flat_map());
+        let text = write_replay(&replay);
+        assert!(text.contains("\nunit 10 10 vehicle second\n"), "{text}");
+        assert!(
+            text.contains("\nat 2 spawn 20 10 infantry second\n"),
+            "{text}"
+        );
+        assert_eq!(parse_replay(&text), Ok(replay));
     }
 
     #[test]
@@ -397,7 +420,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("0e8e7cbccdcd94bd"), "{message}");
+        assert!(message.contains("a13705726ed758f4"), "{message}");
     }
 
     #[test]
@@ -480,7 +503,7 @@ mod tests {
         // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
         for word in [
             "2bf63f77",
-            "0e8e7cbccdcd94bd0",
+            "a13705726ed758f40",
             "2bf63f77e1c6a86g",
             "+bf63f77e1c6a86d",
         ] {
@@ -557,7 +580,7 @@ mod tests {
         let text = write_replay(&record(with_group(), &flat_map()));
         assert!(
             text.ends_with(
-                "unit 16 10 infantry\n\
+                "unit 16 10 infantry first\n\
                  at 1 move 0 5 5\n\
                  at 1 group 40 -30 2 0 1\n"
             ),
@@ -589,7 +612,7 @@ mod tests {
         let text = write_replay(&record(with_spawns(), &flat_map()));
         assert!(
             text.ends_with(
-                "at 0 move 0 30 30\nat 4 spawn 20 20 infantry\nat 4 spawn 20 20 vehicle\n"
+                "at 0 move 0 30 30\nat 4 spawn 20 20 infantry first\nat 4 spawn 20 20 vehicle first\n"
             ),
             "{text}"
         );

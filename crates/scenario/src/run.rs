@@ -48,7 +48,7 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
     // это индекс в этом списке.
     let mut unit_ids = Vec::new();
     for unit in &scenario.units {
-        unit_ids.push(world.units.spawn_kind(unit.position, unit.kind));
+        unit_ids.push(world.create_unit(unit.position, unit.kind, unit.side));
     }
 
     // Все приказы ставятся в очередь заранее, до первого шага. Что номер
@@ -72,8 +72,13 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
                     target: *target,
                 }
             }
-            ScenarioAction::Spawn { position, kind } => Command::SpawnUnit {
+            ScenarioAction::Spawn {
+                position,
+                kind,
+                side,
+            } => Command::SpawnUnit {
                 kind: *kind,
+                side: *side,
                 position: *position,
             },
         };
@@ -113,7 +118,7 @@ mod tests {
     use super::*;
     use crate::parse::{ScenarioOrder, ScenarioUnit, parse_scenario};
     use sim::map::CellCoord;
-    use sim::unit::UnitKind;
+    use sim::unit::{Side, UnitKind};
     use sim::vec2::Vec2Fixed;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`: на ней посчитан
@@ -132,10 +137,12 @@ mod tests {
                 ScenarioUnit {
                     position: Vec2Fixed::from_ints(3, 4),
                     kind: UnitKind::Infantry,
+                    side: Side::First,
                 },
                 ScenarioUnit {
                     position: Vec2Fixed::from_ints(-5, 6),
                     kind: UnitKind::Infantry,
+                    side: Side::First,
                 },
             ],
             orders: vec![
@@ -244,7 +251,7 @@ mod tests {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
         let summary = run_scenario(&reference_scenario(), &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0x0e8e_7cbc_cdcd_94bd));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xa137_0572_6ed7_58f4));
     }
 
     #[test]
@@ -346,7 +353,7 @@ mod tests {
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario, &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0x0e8e_7cbc_cdcd_94bd));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xa137_0572_6ed7_58f4));
     }
 
     /// Три юнита в ряд и приказы: одиночный, групповой, одиночный,
@@ -460,6 +467,7 @@ mod tests {
                     5,
                     Command::SpawnUnit {
                         kind: UnitKind::Vehicle,
+                        side: Side::First,
                         position: Vec2Fixed::from_ints(30, 20),
                     }
                 ),
@@ -467,10 +475,31 @@ mod tests {
                     5,
                     Command::SpawnUnit {
                         kind: UnitKind::Infantry,
+                        side: Side::First,
                         position: Vec2Fixed::from_ints(40, 20),
                     }
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn units_of_the_built_world_have_the_sides_of_the_scenario() {
+        let scenario = parse_scenario(
+            "seed 3\nticks 2\nmap maps/flat_64.txt\nunit 10 10 vehicle second\nunit 20 10\n\
+             at 0 spawn 30 10 infantry second\n",
+        )
+        .expect("сценарий правильный");
+        let mut world = build_world(&scenario, flat_map());
+        world.step();
+
+        let mut found = Vec::new();
+        for unit in world.units.iter() {
+            found.push((unit.side, unit.health));
+        }
+        assert_eq!(
+            found,
+            vec![(Side::Second, 300), (Side::First, 40), (Side::Second, 40)]
         );
     }
 
@@ -503,6 +532,7 @@ mod tests {
             sim::tick::Tick::from_raw(5),
             Command::SpawnUnit {
                 kind: UnitKind::Vehicle,
+                side: Side::First,
                 position: Vec2Fixed::from_ints(30, 20),
             },
         );

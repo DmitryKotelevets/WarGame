@@ -6,6 +6,10 @@
 //! клик, и выделяется юнит под курсором. В обоих случаях новое выделение
 //! заменяет старое; пустая рамка и клик мимо его снимают.
 //!
+//! Рамка берёт только своих: ею собирают отряд для приказа. Клик выделяет
+//! и чужого, чтобы посмотреть его в инспекторе; приказать ему нельзя
+//! (`orders.rs`).
+//!
 //! Рамка живёт на экране, а не в мире. Она сравнивает прямоугольник
 //! в пикселях окна с экранными точками центров кубов: куб в рамке, если
 //! внутри неё его центр. Клик ищет куб лучом (`selection::unit_under_ray`).
@@ -25,6 +29,7 @@ use crate::camera::CameraRig;
 use crate::cursor::CursorGround;
 use crate::inspector::PointerOverUi;
 use crate::selection::{Selection, unit_under_ray};
+use crate::unit_shapes::EnemyShape;
 use crate::unit_view::UnitView;
 
 /// Сдвиг курсора в логических пикселях, после которого нажатие считается
@@ -113,7 +118,8 @@ pub fn select_with_mouse(
     cameras: Query<(&Camera, &Transform), With<CameraRig>>,
     cursor_ground: Res<CursorGround>,
     pointer_over_ui: Res<PointerOverUi>,
-    views: Query<(&UnitView, &Transform)>,
+    // `Has` отвечает «есть ли у сущности такая метка», не требуя её.
+    views: Query<(&UnitView, &Transform, Has<EnemyShape>)>,
     mut drag: ResMut<SelectionDrag>,
     mut selection: ResMut<Selection>,
 ) {
@@ -165,7 +171,10 @@ pub fn select_with_mouse(
             .expect("select_with_mouse: there must be exactly one camera");
 
         let mut cubes: Vec<(UnitId, Vec2)> = Vec::new();
-        for (view, transform) in &views {
+        for (view, transform, is_enemy) in &views {
+            if is_enemy {
+                continue;
+            }
             // Куб за спиной камеры на экране не виден и в рамку не попадает.
             if let Some(point) = screen_point(camera, camera_transform, transform.translation) {
                 cubes.push((view.id, point));
@@ -181,7 +190,7 @@ pub fn select_with_mouse(
         };
 
         let mut cubes: Vec<(UnitId, Vec3)> = Vec::new();
-        for (view, transform) in &views {
+        for (view, transform, _) in &views {
             cubes.push((view.id, transform.translation));
         }
 
@@ -456,6 +465,41 @@ mod tests {
         assert_eq!(selected(&app), vec![unit(2)]);
         release(&mut app, MouseButton::Left);
         assert_eq!(selected(&app), vec![unit(0), unit(1)]);
+    }
+
+    /// Делает куб юнита `index` чужим.
+    fn make_enemy(app: &mut App, index: u32) {
+        let mut views = app.world_mut().query::<(Entity, &UnitView)>();
+        let mut found = None;
+        for (entity, view) in views.iter(app.world()) {
+            if view.id == unit(index) {
+                found = Some(entity);
+            }
+        }
+        let entity = found.expect("куб есть");
+        app.world_mut().entity_mut(entity).insert(EnemyShape);
+    }
+
+    #[test]
+    fn box_skips_enemies() {
+        let mut app = test_app();
+        make_enemy(&mut app, 0);
+        let margin = Vec2::new(30.0, 30.0);
+        move_cursor(&mut app, Some(cube_on_screen(0) - margin));
+        press(&mut app, MouseButton::Left);
+        move_cursor(&mut app, Some(cube_on_screen(1) + margin));
+        release(&mut app, MouseButton::Left);
+        assert_eq!(selected(&app), vec![unit(1)]);
+    }
+
+    #[test]
+    fn click_selects_an_enemy() {
+        let mut app = test_app();
+        make_enemy(&mut app, 1);
+        move_cursor(&mut app, Some(cube_on_screen(1)));
+        press(&mut app, MouseButton::Left);
+        release(&mut app, MouseButton::Left);
+        assert_eq!(selected(&app), vec![unit(1)]);
     }
 
     #[test]

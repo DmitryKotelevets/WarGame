@@ -8,6 +8,7 @@
 //! map maps/example.txt  # файл карты, ровно один раз
 //! unit 3 4              # юнит в точке (3, 4), пехотинец
 //! unit 8 4 vehicle      # техника в точке (8, 4)
+//! unit 9 4 vehicle second # то же, но второй стороны
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
 //! at 5 group 40 30 0 2-4 # на тике 5 юниты 0, 2, 3, 4 получают один
 //!                        # групповой приказ «идите в (40, 30)»
@@ -23,8 +24,12 @@
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
 //! до появления видов.
 //!
+//! После вида может стоять сторона: `first` или `second`. Без слова юнит
+//! первой стороны, по той же причине. Сторона без вида не пишется: слово
+//! после координат всегда вид.
+//!
 //! Строка `spawn` создаёт юнит по ходу прогона командой симуляции
-//! (`sim::spawn`); вид необязателен, как в строке `unit`. Точка в стене
+//! (`sim::spawn`); вид и сторона необязательны, как в строке `unit`. Точка в стене
 //! или вне карты не ошибка сценария: такую команду симуляция пропустит.
 //! Номера такой юнит не получает, и приказать ему из сценария нельзя:
 //! приказы `move` и `group` называют только юнитов из строк `unit`.
@@ -47,14 +52,15 @@
 //! `run.rs`.
 
 use sim::tick::Tick;
-use sim::unit::UnitKind;
+use sim::unit::{Side, UnitKind};
 use sim::vec2::Vec2Fixed;
 
-/// Юнит из строки `unit`: где стоит в начале и какого он вида.
+/// Юнит из строки `unit`: где стоит в начале, какого он вида и чей.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ScenarioUnit {
     pub position: Vec2Fixed,
     pub kind: UnitKind,
+    pub side: Side,
 }
 
 /// Приказ из строки `at`: когда и что.
@@ -82,9 +88,13 @@ pub enum ScenarioAction {
         units: Vec<usize>,
         target: Vec2Fixed,
     },
-    /// Строка `at <tick> spawn <x> <y> [infantry|vehicle]`: «создать
+    /// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`: «создать
     /// юнит», станет `Command::SpawnUnit`.
-    Spawn { position: Vec2Fixed, kind: UnitKind },
+    Spawn {
+        position: Vec2Fixed,
+        kind: UnitKind,
+        side: Side,
+    },
 }
 
 /// Разобранный сценарий.
@@ -160,25 +170,18 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                 map_path = Some(words[1].to_string());
             }
             "unit" => {
-                if words.len() != 3 && words.len() != 4 {
+                if words.len() < 3 || words.len() > 5 {
                     return Err(format!(
-                        "line {line_number}: expected 'unit <x> <y> [infantry|vehicle]'"
+                        "line {line_number}: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
                     ));
                 }
                 let x = parse_coordinate(words[1], line_number)?;
                 let y = parse_coordinate(words[2], line_number)?;
-                // Вид это необязательное третье слово. Без него юнит
-                // пехотинец: это правило формата, оно записано в начале
-                // файла, и по нему читаются сценарии, написанные
-                // до появления видов.
-                let kind = if words.len() == 4 {
-                    parse_unit_kind(words[3], line_number)?
-                } else {
-                    UnitKind::Infantry
-                };
+                let (kind, side) = parse_kind_and_side(&words[3..], line_number)?;
                 units.push(ScenarioUnit {
                     position: Vec2Fixed::from_ints(x, y),
                     kind,
+                    side,
                 });
             }
             "at" => {
@@ -256,6 +259,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
             ScenarioAction::Spawn {
                 position: _,
                 kind: _,
+                side: _,
             } => {
                 // Команда создания ни на какой юнит не ссылается.
             }
@@ -316,31 +320,55 @@ fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder
     })
 }
 
-/// Строка `at <tick> spawn <x> <y> [infantry|vehicle]`, уже разбитая
+/// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`, уже разбитая
 /// на слова.
 fn parse_spawn_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
-    if words.len() != 5 && words.len() != 6 {
+    if words.len() < 5 || words.len() > 7 {
         return Err(format!(
-            "line {line_number}: expected 'at <tick> spawn <x> <y> [infantry|vehicle]'"
+            "line {line_number}: expected 'at <tick> spawn <x> <y> [infantry|vehicle [first|second]]'"
         ));
     }
     let tick = parse_u32(words[1], line_number)?;
     let x = parse_coordinate(words[3], line_number)?;
     let y = parse_coordinate(words[4], line_number)?;
-    // Без слова это пехотинец: то же правило, что у строки `unit`.
-    let kind = if words.len() == 6 {
-        parse_unit_kind(words[5], line_number)?
-    } else {
-        UnitKind::Infantry
-    };
+    let (kind, side) = parse_kind_and_side(&words[5..], line_number)?;
 
     Ok(ScenarioOrder {
         tick: Tick::from_raw(tick),
         action: ScenarioAction::Spawn {
             position: Vec2Fixed::from_ints(x, y),
             kind,
+            side,
         },
     })
+}
+
+/// Вид и сторона из слов после координат; `words` это ноль, одно или два
+/// слова. Без слов юнит пехотинец первой стороны: это правило формата,
+/// оно записано в начале файла, и по нему читаются сценарии, написанные
+/// до появления видов и сторон.
+fn parse_kind_and_side(words: &[&str], line_number: usize) -> Result<(UnitKind, Side), String> {
+    let kind = match words.first() {
+        Some(word) => parse_unit_kind(word, line_number)?,
+        None => UnitKind::Infantry,
+    };
+    let side = match words.get(1) {
+        Some(word) => parse_side(word, line_number)?,
+        None => Side::First,
+    };
+    Ok((kind, side))
+}
+
+/// Сторона из одного слова. Слова те же, что печатает дамп мира
+/// (`sim::world_dump::side_text`) и пишет реплей.
+fn parse_side(word: &str, line_number: usize) -> Result<Side, String> {
+    match word {
+        "first" => Ok(Side::First),
+        "second" => Ok(Side::Second),
+        unknown => Err(format!(
+            "line {line_number}: unknown side '{unknown}', expected 'first' or 'second'"
+        )),
+    }
 }
 
 /// Вид юнита из одного слова. Слова те же, что печатает дамп мира
@@ -421,6 +449,7 @@ mod tests {
         ScenarioUnit {
             position: Vec2Fixed::from_ints(x, y),
             kind: UnitKind::Infantry,
+            side: Side::First,
         }
     }
 
@@ -476,9 +505,50 @@ mod tests {
                 ScenarioUnit {
                     position: Vec2Fixed::from_ints(5, 6),
                     kind: UnitKind::Vehicle,
+                    side: Side::First,
                 },
                 infantry(-7, 8),
             ]
+        );
+    }
+
+    #[test]
+    fn side_is_an_optional_word_after_the_kind() {
+        let scenario = parse_scenario(
+            "seed 1\nticks 9\nmap a.txt\nunit 1 1 vehicle\nunit 5 6 vehicle second\n\
+             unit 7 8 infantry first\nat 2 spawn 3 4 infantry second\n",
+        )
+        .expect("сценарий правильный");
+        let mut sides = Vec::new();
+        for unit in &scenario.units {
+            sides.push(unit.side);
+        }
+        assert_eq!(sides, vec![Side::First, Side::Second, Side::First]);
+        assert_eq!(
+            scenario.orders[0].action,
+            ScenarioAction::Spawn {
+                position: Vec2Fixed::from_ints(3, 4),
+                kind: UnitKind::Infantry,
+                side: Side::Second,
+            }
+        );
+    }
+
+    #[test]
+    fn side_errors_name_the_line() {
+        let head = "seed 1\nticks 1\n";
+        // Сторона без вида: слово стоит на месте вида.
+        assert_eq!(
+            error_of(&format!("{head}unit 3 4 second")),
+            "line 3: unknown unit kind 'second', expected 'infantry' or 'vehicle'"
+        );
+        assert_eq!(
+            error_of(&format!("{head}unit 3 4 vehicle second 5")),
+            "line 3: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
+        );
+        assert_eq!(
+            error_of(&format!("{head}at 1 spawn 3 4 vehicle third")),
+            "line 3: unknown side 'third', expected 'first' or 'second'"
         );
     }
 
@@ -496,7 +566,7 @@ mod tests {
         );
         assert_eq!(
             error_of(&format!("{head}unit 3 4 vehicle 5")),
-            "line 3: expected 'unit <x> <y> [infantry|vehicle]'"
+            "line 3: unknown side '5', expected 'first' or 'second'"
         );
         // Вид стоит после координат, а не перед ними.
         assert_eq!(
@@ -611,7 +681,7 @@ mod tests {
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 3"),
-            "line 3: expected 'unit <x> <y> [infantry|vehicle]'"
+            "line 3: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 0 0\nat 2 move 0 10"),
@@ -823,6 +893,7 @@ mod tests {
                 action: ScenarioAction::Spawn {
                     position: Vec2Fixed::from_ints(10, 20),
                     kind: UnitKind::Vehicle,
+                    side: Side::First,
                 },
             }
         );
@@ -834,6 +905,7 @@ mod tests {
                 action: ScenarioAction::Spawn {
                     position: Vec2Fixed::from_ints(-3, -4),
                     kind: UnitKind::Infantry,
+                    side: Side::First,
                 },
             }
         );
@@ -842,6 +914,7 @@ mod tests {
             ScenarioAction::Spawn {
                 position: Vec2Fixed::from_ints(1, 2),
                 kind: UnitKind::Infantry,
+                side: Side::First,
             }
         );
     }
@@ -875,12 +948,13 @@ mod tests {
     #[test]
     fn spawn_line_errors_name_the_line() {
         let head = "seed 1\nticks 9\nmap a.txt\n";
-        let expected = "line 4: expected 'at <tick> spawn <x> <y> [infantry|vehicle]'";
+        let expected =
+            "line 4: expected 'at <tick> spawn <x> <y> [infantry|vehicle [first|second]]'";
         // Мало слов и много слов.
         assert_eq!(error_of(&format!("{head}at 1 spawn 5\n")), expected);
         assert_eq!(error_of(&format!("{head}at 1 spawn\n")), expected);
         assert_eq!(
-            error_of(&format!("{head}at 1 spawn 5 6 vehicle extra\n")),
+            error_of(&format!("{head}at 1 spawn 5 6 vehicle first extra\n")),
             expected
         );
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Параметры вида юнитов: скорость, разгон, поворот, вес, оружие.
+//! Параметры вида юнитов: скорость, разгон, поворот, вес, оружие, здоровье.
 //!
 //! Здесь описано, какие параметры бывают, и записан один их набор,
 //! **образцовый** (`reference_stats`). На образцовых числах стоят тесты,
@@ -54,6 +54,8 @@ pub struct UnitStats {
     /// Оружие из списка `GameData::weapons`. `None`: юнит безоружен.
     /// Стрельбы пока нет, читать поле начнёт шаг 7.4.
     pub weapon: Option<WeaponId>,
+    /// Здоровье целого юнита. Больше нуля.
+    pub max_health: u32,
 }
 
 /// Образцовые параметры вида `kind`. Для тестов и для
@@ -68,6 +70,8 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             turning: Turning::Instant,
             weight: Fixed::ONE,
             weapon: Some(WeaponId(0)),
+            // Меньше урона пушки (60): одно попадание убивает.
+            max_health: 40,
         },
         UnitKind::Vehicle => UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
@@ -84,6 +88,8 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // наложения, машину он почти не сдвигает.
             weight: Fixed::from_int(20),
             weapon: Some(WeaponId(1)),
+            // Пять попаданий пушки.
+            max_health: 300,
         },
     }
 }

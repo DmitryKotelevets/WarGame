@@ -30,6 +30,7 @@ mod inspector;
 mod order_marker;
 mod orders;
 mod overlay;
+mod player;
 mod scenario_run;
 mod scene;
 mod selection;

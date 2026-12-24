@@ -7,12 +7,13 @@
 //!
 //! ```text
 //! help
-//! spawn [infantry|vehicle] [count]
+//! spawn [infantry|vehicle] [count] [enemy]
 //! ```
 //!
 //! `spawn` создаёт юнитов в точке под курсором: игрок координат не знает,
 //! а показать мышью быстрее. Вид по умолчанию пехота, как в сценарии;
-//! число по умолчанию 1.
+//! число по умолчанию 1. Слово `enemy` в конце создаёт юнитов противника,
+//! без него они игрока.
 //!
 //! Консоль сама мир не меняет. Она ставит `Command::SpawnUnit` в очередь,
 //! как приказ мышью (`orders.rs`): юниты появятся на ближайшем тике,
@@ -30,11 +31,12 @@
 
 use bevy::prelude::*;
 use sim::command::Command;
-use sim::unit::UnitKind;
+use sim::unit::{Side, UnitKind};
 use sim::world_dump::kind_text;
 
 use crate::inspector::point_text;
 use crate::orders::sim_point;
+use crate::player::{ENEMY_SIDE, PLAYER_SIDE};
 use crate::terrain::GroundRect;
 
 /// Сколько юнитов самое большее создаёт одна команда. Все они встают
@@ -42,15 +44,20 @@ use crate::terrain::GroundRect;
 pub const MAX_SPAWN_COUNT: u32 = 100;
 
 /// Ответ на команду `help`.
-const HELP_TEXT: &str = "commands: help | spawn [infantry|vehicle] [count] (at the cursor)";
+const HELP_TEXT: &str = "commands: help | spawn [infantry|vehicle] [count] [enemy] (at the cursor)";
 
 /// Разобранная строка консоли.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConsoleCommand {
     /// Показать список команд.
     Help,
-    /// Создать `count` юнитов вида `kind` в точке под курсором.
-    Spawn { kind: UnitKind, count: u32 },
+    /// Создать `count` юнитов вида `kind` стороны `side` в точке
+    /// под курсором.
+    Spawn {
+        kind: UnitKind,
+        count: u32,
+        side: Side,
+    },
 }
 
 /// Что консоль отвечает на строку.
@@ -88,10 +95,16 @@ pub fn parse_line(line: &str) -> Result<ConsoleCommand, String> {
 }
 
 /// Разбирает слова после `spawn`: необязательный вид, потом необязательное
-/// число.
+/// число, потом необязательное `enemy`.
 fn parse_spawn(arguments: &[&str]) -> Result<ConsoleCommand, String> {
     let mut kind = UnitKind::Infantry;
-    let mut rest = arguments;
+    // `enemy` снимается с конца первым: дальше разбор прежний.
+    // Образец `[before @ .., "enemy"]` значит «последнее слово `enemy`,
+    // а всё до него назвать `before`».
+    let (side, mut rest) = match arguments {
+        [before @ .., "enemy"] => (ENEMY_SIDE, before),
+        _ => (PLAYER_SIDE, arguments),
+    };
 
     // Первое слово это вид, если оно не начинается с цифры. Иначе вида
     // нет, и слово это число.
@@ -120,7 +133,7 @@ fn parse_spawn(arguments: &[&str]) -> Result<ConsoleCommand, String> {
         },
         [_, extra, ..] => {
             return Err(format!(
-                "unexpected word '{extra}', expected 'spawn [infantry|vehicle] [count]'"
+                "unexpected word '{extra}', expected 'spawn [infantry|vehicle] [count] [enemy]'"
             ));
         }
     };
@@ -128,7 +141,7 @@ fn parse_spawn(arguments: &[&str]) -> Result<ConsoleCommand, String> {
         return Err(format!("count must be from 1 to {MAX_SPAWN_COUNT}"));
     }
 
-    Ok(ConsoleCommand::Spawn { kind, count })
+    Ok(ConsoleCommand::Spawn { kind, count, side })
 }
 
 /// Выполняет строку консоли и возвращает ответ для журнала.
@@ -156,8 +169,8 @@ pub fn run_line(
             text: HELP_TEXT.to_string(),
             queued: false,
         },
-        ConsoleCommand::Spawn { kind, count } => {
-            run_spawn(kind, count, world, cursor_point, ground)
+        ConsoleCommand::Spawn { kind, count, side } => {
+            run_spawn(kind, count, side, world, cursor_point, ground)
         }
     }
 }
@@ -174,6 +187,7 @@ fn cannot_spawn(reason: &str) -> ConsoleReply {
 fn run_spawn(
     kind: UnitKind,
     count: u32,
+    side: Side,
     world: &mut sim::world::World,
     cursor_point: Option<Vec3>,
     ground: &GroundRect,
@@ -202,12 +216,21 @@ fn run_spawn(
     // они ждут в очереди, пока время не пойдёт.
     let tick = world.tick;
     for _ in 0..count {
-        world.schedule_command(tick, Command::SpawnUnit { kind, position });
+        world.schedule_command(
+            tick,
+            Command::SpawnUnit {
+                kind,
+                side,
+                position,
+            },
+        );
     }
 
+    // Своих ответ не помечает: это обычный случай.
+    let owner = if side == PLAYER_SIDE { "" } else { "enemy " };
     ConsoleReply {
         text: format!(
-            "queued {count} {} at {}",
+            "queued {count} {owner}{} at {}",
             kind_text(kind),
             point_text(position)
         ),
@@ -235,7 +258,11 @@ mod tests {
     }
 
     fn spawn(kind: UnitKind, count: u32) -> Result<ConsoleCommand, String> {
-        Ok(ConsoleCommand::Spawn { kind, count })
+        Ok(ConsoleCommand::Spawn {
+            kind,
+            count,
+            side: PLAYER_SIDE,
+        })
     }
 
     #[test]
@@ -246,6 +273,48 @@ mod tests {
         assert_eq!(parse_line("spawn 5"), spawn(UnitKind::Infantry, 5));
         assert_eq!(parse_line("spawn vehicle 5"), spawn(UnitKind::Vehicle, 5));
         assert_eq!(parse_line("spawn 100"), spawn(UnitKind::Infantry, 100));
+    }
+
+    #[test]
+    fn enemy_is_the_last_word_of_any_spawn_line() {
+        for (line, kind, count) in [
+            ("spawn enemy", UnitKind::Infantry, 1),
+            ("spawn vehicle enemy", UnitKind::Vehicle, 1),
+            ("spawn 5 enemy", UnitKind::Infantry, 5),
+            ("spawn vehicle 3 enemy", UnitKind::Vehicle, 3),
+        ] {
+            assert_eq!(
+                parse_line(line),
+                Ok(ConsoleCommand::Spawn {
+                    kind,
+                    count,
+                    side: ENEMY_SIDE,
+                }),
+                "{line}"
+            );
+        }
+        // Не в конце это не сторона, а непонятный вид.
+        assert_eq!(
+            parse_error("spawn enemy vehicle"),
+            "unknown unit kind 'enemy', expected 'infantry' or 'vehicle'"
+        );
+    }
+
+    #[test]
+    fn spawned_enemies_belong_to_the_other_side() {
+        let (mut world, ground) = empty_world();
+        let reply = run_line(
+            "spawn vehicle 3 enemy",
+            &mut world,
+            cursor_at(10.0, 20.0),
+            &ground,
+        );
+        assert_eq!(reply.text, "queued 3 enemy vehicle at 10.00, 20.00");
+        world.step();
+        assert_eq!(world.units.len(), 3);
+        for unit in world.units.iter() {
+            assert_eq!(unit.side, ENEMY_SIDE);
+        }
     }
 
     #[test]
@@ -289,12 +358,12 @@ mod tests {
         assert_eq!(parse_error("spawn 101"), "count must be from 1 to 100");
         assert_eq!(
             parse_error("spawn vehicle 5 6"),
-            "unexpected word '6', expected 'spawn [infantry|vehicle] [count]'"
+            "unexpected word '6', expected 'spawn [infantry|vehicle] [count] [enemy]'"
         );
         // Вид после числа: порядок слов другой.
         assert_eq!(
             parse_error("spawn 5 vehicle"),
-            "unexpected word 'vehicle', expected 'spawn [infantry|vehicle] [count]'"
+            "unexpected word 'vehicle', expected 'spawn [infantry|vehicle] [count] [enemy]'"
         );
         // Команды пишутся строчными буквами.
         assert_eq!(parse_error("Spawn"), "unknown command 'Spawn', try 'help'");
@@ -329,6 +398,7 @@ mod tests {
                 entry.command,
                 Command::SpawnUnit {
                     kind: UnitKind::Vehicle,
+                    side: PLAYER_SIDE,
                     position: Vec2Fixed::new(
                         sim::fixed::Fixed::from_ratio(21, 2),
                         sim::fixed::Fixed::from_int(20),

@@ -21,7 +21,7 @@ use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::spawn::spawn_unit;
 use crate::tick::Tick;
-use crate::unit::{UNIT_RADIUS, UnitId, UnitKind};
+use crate::unit::{Side, UNIT_RADIUS, UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::push_out_of_walls;
 use crate::world::World;
@@ -45,13 +45,17 @@ pub enum Command {
         units: Vec<UnitId>,
         target: Vec2Fixed,
     },
-    /// «Создать юнит» вида `kind` в точке `position`. Правила (плохая
+    /// «Создать юнит» вида `kind` стороны `side` в точке `position`. Правила (плохая
     /// точка, занятая точка) описаны в `spawn.rs`.
     ///
     /// Номера нового юнита в команде нет: его выдаёт хранилище в момент
     /// применения. Он определён однозначно (первая свободная ячейка),
     /// поэтому прогон с такой командой повторяется точно.
-    SpawnUnit { kind: UnitKind, position: Vec2Fixed },
+    SpawnUnit {
+        kind: UnitKind,
+        side: Side,
+        position: Vec2Fixed,
+    },
     /// «Заменить параметры юнитов и оружия»: так в мир попадает файл,
     /// который поправили во время игры. Правила в `game_data.rs`.
     ///
@@ -191,13 +195,18 @@ impl CommandQueue {
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
                 }
-                Command::SpawnUnit { kind, position } => {
+                Command::SpawnUnit {
+                    kind,
+                    side,
+                    position,
+                } => {
                     hasher.write_u8(2);
                     // Номера видов те же, что в `Unit::hash_into`.
                     match kind {
                         UnitKind::Infantry => hasher.write_u8(0),
                         UnitKind::Vehicle => hasher.write_u8(1),
                     }
+                    side.hash_into(hasher);
                     let Vec2Fixed { x, y } = *position;
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
@@ -283,7 +292,11 @@ pub fn apply_commands(world: &mut World) {
                 }
             },
             Command::MoveGroup { units, target } => move_group(world, &units, target),
-            Command::SpawnUnit { kind, position } => spawn_unit(world, kind, position),
+            Command::SpawnUnit {
+                kind,
+                side,
+                position,
+            } => spawn_unit(world, kind, side, position),
             // `*` достаёт параметры из `Box`: дальше ими владеет мир.
             Command::SetGameData(game_data) => set_game_data(world, *game_data),
         }

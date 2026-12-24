@@ -25,6 +25,7 @@
 //! пробел это пауза, точка это один шаг на паузе, `=` и `-` меняют
 //! скорость.
 
+use crate::player::PLAYER_SIDE;
 use crate::scenario_run::ScenarioRun;
 use bevy::prelude::*;
 use sim::game_data::GameData;
@@ -100,7 +101,7 @@ pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
 }
 
 /// Мир в начале игры: карта, пять пехотинцев и шесть единиц техники,
-/// все стоят без приказов.
+/// все стоят без приказов. Все они игрока, противника создаёт консоль.
 ///
 /// Пехота создаётся первой и получает номера с 0 по 4, техника идёт
 /// за ней: тесты приказов (`orders.rs`) берут юниты по этим номерам
@@ -113,10 +114,10 @@ pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
 pub fn new_sim_world(map: Map, game_data: GameData) -> SimWorld {
     let mut world = sim::world::World::with_data(SEED, map, game_data);
     for position in start_positions() {
-        world.units.spawn(position);
+        world.create_unit(position, UnitKind::Infantry, PLAYER_SIDE);
     }
     for position in vehicle_start_positions() {
-        world.units.spawn_kind(position, UnitKind::Vehicle);
+        world.create_unit(position, UnitKind::Vehicle, PLAYER_SIDE);
     }
     SimWorld { world }
 }

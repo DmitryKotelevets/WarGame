@@ -24,8 +24,9 @@ use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, egui};
 use sim::unit::UnitId;
-use sim::unit_store::UnitStore;
 use sim::vec2::Vec2Fixed;
+use sim::world::World as SimulationWorld;
+use sim::world_dump::side_text;
 
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
@@ -64,13 +65,13 @@ pub fn point_text(point: Vec2Fixed) -> String {
 /// Юнит из выделения, которого нет в мире, это паника. Гибели юнитов
 /// ещё нет (шаг 7.7); когда появится, выделение нужно будет чистить,
 /// и до тех пор такой случай означает ошибку, а не норму.
-pub fn inspector_lines(selected: &[UnitId], units: &UnitStore) -> Vec<String> {
+pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<String> {
     // `first` даёт первый элемент среза или `None`, если срез пуст.
     let first = match selected.first() {
         Some(first) => *first,
         None => return Vec::new(),
     };
-    let unit = match units.get(first) {
+    let unit = match world.units.get(first) {
         Some(unit) => unit,
         None => panic!("inspector_lines: selected unit {first:?} is not in the world"),
     };
@@ -93,6 +94,12 @@ pub fn inspector_lines(selected: &[UnitId], units: &UnitStore) -> Vec<String> {
         format!("Position: {}", point_text(unit.position)),
         target_line,
         state_line.to_string(),
+        format!("Side: {}", side_text(unit.side)),
+        format!(
+            "Health: {} / {}",
+            unit.health,
+            world.game_data.unit_stats(unit.kind).max_health
+        ),
     ]
 }
 
@@ -118,7 +125,7 @@ pub fn show(
     selection: Res<Selection>,
     sim_world: Res<SimWorld>,
 ) -> Result {
-    let lines = inspector_lines(&selection.units, &sim_world.world.units);
+    let lines = inspector_lines(&selection.units, &sim_world.world);
     if lines.is_empty() {
         return Ok(());
     }
@@ -161,28 +168,44 @@ mod tests {
     #[test]
     fn nothing_selected_gives_no_lines() {
         let (world, _) = world_with_three_units();
-        assert_eq!(inspector_lines(&[], &world.units), Vec::<String>::new());
+        assert_eq!(inspector_lines(&[], &world), Vec::<String>::new());
     }
 
     #[test]
     fn standing_unit_shows_its_id_and_position() {
         let (world, ids) = world_with_three_units();
         assert_eq!(
-            inspector_lines(&[ids[0]], &world.units),
+            inspector_lines(&[ids[0]], &world),
             vec![
                 "Selected: 1",
                 "Unit: index 0, generation 0",
                 "Position: 3.00, 4.00",
                 "Target: none",
                 "State: standing",
+                "Side: first",
+                "Health: 40 / 40",
             ]
         );
     }
 
     #[test]
+    fn wounded_enemy_shows_its_side_and_health() {
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
+        let id = world.create_unit(
+            Vec2Fixed::from_ints(3, 4),
+            sim::unit::UnitKind::Vehicle,
+            crate::player::ENEMY_SIDE,
+        );
+        world.units.get_mut(id).expect("юнит создан").health = 120;
+        let lines = inspector_lines(&[id], &world);
+        assert_eq!(lines[5], "Side: second");
+        assert_eq!(lines[6], "Health: 120 / 300");
+    }
+
+    #[test]
     fn negative_and_fractional_coordinates_are_printed_with_two_digits() {
         let (world, ids) = world_with_three_units();
-        let lines = inspector_lines(&[ids[1]], &world.units);
+        let lines = inspector_lines(&[ids[1]], &world);
         assert_eq!(lines[1], "Unit: index 1, generation 0");
         assert_eq!(lines[2], "Position: -4.25, 12.50");
     }
@@ -207,7 +230,7 @@ mod tests {
         );
         world.step();
 
-        let lines = inspector_lines(&[ids[0]], &world.units);
+        let lines = inspector_lines(&[ids[0]], &world);
         assert_eq!(lines[3], "Target: 15.00, 10.00");
         assert_eq!(lines[4], "State: moving");
         // За шаг юнит сдвинулся с места.
@@ -217,7 +240,7 @@ mod tests {
     #[test]
     fn several_selected_show_the_count_and_the_first_unit() {
         let (world, ids) = world_with_three_units();
-        let lines = inspector_lines(&[ids[2], ids[0], ids[1]], &world.units);
+        let lines = inspector_lines(&[ids[2], ids[0], ids[1]], &world);
         assert_eq!(lines[0], "Selected: 3");
         assert_eq!(lines[1], "Unit: index 2, generation 0");
         assert_eq!(lines[2], "Position: 0.00, -7.00");
@@ -231,7 +254,7 @@ mod tests {
             index: 99,
             generation: 0,
         };
-        inspector_lines(&[stranger], &world.units);
+        inspector_lines(&[stranger], &world);
     }
 
     #[test]

@@ -12,14 +12,14 @@
 //!   из консоли, реплея или сети, и ронять мир из-за неё нельзя.
 //! - Точка, занятая другим юнитом, разрешена. Наложение в том же тике
 //!   начинает разводить `collision::resolve_collisions`.
-//! - Новый юнит стоит: курс (1, 0), скорость 0, пути нет.
+//! - Новый юнит стоит: курс (1, 0), скорость 0, пути нет, здоровье полное.
 
-use crate::unit::UnitKind;
+use crate::unit::{Side, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
 /// Применяет команду «создать юнит». Вызывается из `apply_commands`.
-pub fn spawn_unit(world: &mut World, kind: UnitKind, position: Vec2Fixed) {
+pub fn spawn_unit(world: &mut World, kind: UnitKind, side: Side, position: Vec2Fixed) {
     let cell = match world.map.cell_at(position) {
         Some(cell) => cell,
         // Точка вне карты: команда пропускается.
@@ -31,16 +31,17 @@ pub fn spawn_unit(world: &mut World, kind: UnitKind, position: Vec2Fixed) {
     }
     // Идентификатор нового юнита здесь не нужен: кто поставил команду,
     // найдёт юнит в мире после тика.
-    world.units.spawn_kind(position, kind);
+    world.create_unit(position, kind, side);
 }
 
 #[cfg(test)]
 mod tests {
     use crate::command::Command;
     use crate::fixed::Fixed;
+    use crate::game_data::GameData;
     use crate::map::{CellCoord, Map};
     use crate::tick::Tick;
-    use crate::unit::{Unit, UnitId, UnitKind};
+    use crate::unit::{Side, Unit, UnitId, UnitKind};
     use crate::vec2::Vec2Fixed;
     use crate::world::World;
 
@@ -50,7 +51,14 @@ mod tests {
 
     /// Ставит команду создания на тик `tick`.
     fn order_spawn(world: &mut World, tick: u32, kind: UnitKind, position: Vec2Fixed) {
-        world.schedule_command(Tick::from_raw(tick), Command::SpawnUnit { kind, position });
+        world.schedule_command(
+            Tick::from_raw(tick),
+            Command::SpawnUnit {
+                kind,
+                side: Side::First,
+                position,
+            },
+        );
     }
 
     /// Все юниты мира по порядку номеров.
@@ -61,6 +69,51 @@ mod tests {
     /// Мир на ровной карте 16 на 16 клеток (32 на 32 единицы).
     fn flat_world() -> World {
         World::new(7, Map::new(16, 16))
+    }
+
+    #[test]
+    fn unit_gets_the_side_of_the_command_and_full_health_from_the_world_data() {
+        // Числа не образцовые: видно, что здоровье взято из мира.
+        let mut data = GameData::reference();
+        data.infantry.max_health = 7;
+        data.vehicle.max_health = 70;
+        let mut world = World::with_data(7, Map::new(16, 16), data);
+        for (kind, side, x) in [
+            (UnitKind::Infantry, Side::First, 4),
+            (UnitKind::Vehicle, Side::Second, 12),
+        ] {
+            world.schedule_command(
+                Tick::ZERO,
+                Command::SpawnUnit {
+                    kind,
+                    side,
+                    position: point(x, 4),
+                },
+            );
+        }
+        world.step();
+
+        let units = units(&world);
+        assert_eq!((units[0].side, units[0].health), (Side::First, 7));
+        assert_eq!((units[1].side, units[1].health), (Side::Second, 70));
+    }
+
+    #[test]
+    fn queued_side_is_in_the_hash() {
+        let mut hashes = Vec::new();
+        for side in [Side::First, Side::Second] {
+            let mut world = flat_world();
+            world.schedule_command(
+                Tick::from_raw(5),
+                Command::SpawnUnit {
+                    kind: UnitKind::Infantry,
+                    side,
+                    position: point(4, 4),
+                },
+            );
+            hashes.push(world.hash());
+        }
+        assert_ne!(hashes[0], hashes[1]);
     }
 
     #[test]

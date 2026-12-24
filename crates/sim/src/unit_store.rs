@@ -18,7 +18,8 @@
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::hash::StateHasher;
-use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitKind};
+use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind};
+use crate::unit_stats::reference_stats;
 use crate::vec2::Vec2Fixed;
 
 /// Одна ячейка хранилища.
@@ -58,14 +59,30 @@ impl UnitStore {
     /// Создаёт пехотинца в точке `position` и возвращает его
     /// идентификатор. Короткая запись для `spawn_kind`: пехота это вид
     /// по умолчанию, она ведёт себя как юнит до появления видов.
+    /// Только для тестов и замеров, как и `spawn_kind`.
     pub fn spawn(&mut self, position: Vec2Fixed) -> UnitId {
         self.spawn_kind(position, UnitKind::Infantry)
     }
 
-    /// Создаёт юнит вида `kind` в точке `position` и возвращает его
-    /// идентификатор. Радиус у нового юнита `UNIT_RADIUS`, курс (1, 0),
-    /// скорость ноль.
+    /// Создаёт юнит вида `kind` первой стороны с образцовым здоровьем.
+    ///
+    /// Только для тестов и замеров, где сторона не важна, а параметры
+    /// образцовые. Хранилище параметров мира не видит, поэтому игра
+    /// и сценарии создают юнитов через `World::create_unit`.
     pub fn spawn_kind(&mut self, position: Vec2Fixed, kind: UnitKind) -> UnitId {
+        let health = reference_stats(kind).max_health;
+        self.spawn_unit(position, kind, Side::First, health)
+    }
+
+    /// Создаёт юнит и возвращает его идентификатор. Радиус у нового юнита
+    /// `UNIT_RADIUS`, курс (1, 0), скорость ноль.
+    pub fn spawn_unit(
+        &mut self,
+        position: Vec2Fixed,
+        kind: UnitKind,
+        side: Side,
+        health: u32,
+    ) -> UnitId {
         // Ищем свободную ячейку с наименьшим номером.
         let mut free_index = None;
         for (index, slot) in self.slots.iter().enumerate() {
@@ -104,6 +121,8 @@ impl UnitStore {
             path: Vec::new(),
             group_order: None,
             post: Some(position),
+            side,
+            health,
         });
         id
     }
@@ -231,7 +250,7 @@ impl UnitStore {
     /// шага. Нарушение это паника с названием правила. Функция живёт
     /// здесь, потому что ячейки закрыты; вызывает её `check_invariants`
     /// из `invariants.rs`. Хранилище она только читает. `game_data` это
-    /// параметры мира: предел скорости вида записан там.
+    /// параметры мира: пределы скорости и здоровья вида записаны там.
     pub fn check_invariants(&self, game_data: &GameData) {
         let UnitStore { slots } = self;
 
@@ -295,6 +314,15 @@ impl UnitStore {
                             "invariant violated: unit speed is out of range \
                              (slot {index}, unit id {:?}, speed {:?}, max {max_speed:?})",
                             unit.id, unit.speed
+                        );
+                    }
+                    // Правило 8: здоровье от 1 до наибольшего для вида.
+                    let max_health = game_data.unit_stats(unit.kind).max_health;
+                    if unit.health == 0 || unit.health > max_health {
+                        panic!(
+                            "invariant violated: unit health is out of range \
+                             (slot {index}, unit id {:?}, health {}, max {max_health})",
+                            unit.id, unit.health
                         );
                     }
                 }

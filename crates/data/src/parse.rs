@@ -15,6 +15,7 @@
 //!     turn 90            # градусов в секунду, или instant
 //!     weight 20
 //!     weapon cannon      # имя оружия, или none
+//!     health 300         # здоровье целого юнита, целое
 //! ```
 //!
 //! Отступы для красоты, порядок записей и параметров не важен. Всё после
@@ -219,22 +220,13 @@ fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
     check_field_names(record, &["range", "reload", "damage"])?;
     let range = parse_thousandths(field(record, "range")?)?;
     let reload = parse_thousandths(field(record, "reload")?)?;
-    let damage = field(record, "damage")?;
 
     Ok(WeaponStats {
         range: Fixed::from_ratio(range, 1000),
         // Секунды в тики с округлением вверх: оружие не стреляет чаще, чем
         // написано, и ненулевое время не превращается в ноль тиков.
         reload_ticks: (reload.unsigned_abs() * sim::TICKS_PER_SECOND).div_ceil(1000),
-        damage: match damage.value.parse::<u32>() {
-            Ok(damage) => damage,
-            Err(_) => {
-                return Err(format!(
-                    "line {}: '{}' is not a whole number from 0 up",
-                    damage.line_number, damage.value
-                ));
-            }
-        },
+        damage: parse_whole(field(record, "damage")?)?,
     })
 }
 
@@ -242,7 +234,14 @@ fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
 fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, String> {
     check_field_names(
         record,
-        &["speed", "acceleration", "turn", "weight", "weapon"],
+        &[
+            "speed",
+            "acceleration",
+            "turn",
+            "weight",
+            "weapon",
+            "health",
+        ],
     )?;
 
     // м/с в единицы за тик: 7.5 это 7500 тысячных, 7500 / 30000 = 1/4.
@@ -304,6 +303,7 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
         turning,
         weight: Fixed::from_ratio(weight, 1000),
         weapon,
+        max_health: parse_whole(field(record, "health")?)?,
     })
 }
 
@@ -330,6 +330,17 @@ fn field<'a, 'b>(record: &'b Record<'a>, name: &str) -> Result<&'b Field<'a>, St
         None => Err(format!(
             "line {}: '{}' has no '{name}'",
             record.line_number, record.name
+        )),
+    }
+}
+
+/// Целое число от нуля: урон и здоровье.
+fn parse_whole(field: &Field) -> Result<u32, String> {
+    match field.value.parse::<u32>() {
+        Ok(number) => Ok(number),
+        Err(_) => Err(format!(
+            "line {}: '{}' is not a whole number from 0 up",
+            field.line_number, field.value
         )),
     }
 }
@@ -389,12 +400,14 @@ acceleration instant
 turn instant
 weight 1
 weapon none
+health 40
 unit vehicle
 speed 15
 acceleration 7.5
 turn 90
 weight 20.5
 weapon gun
+health 300
 ";
 
     /// Ошибка разбора `SMALL`, в котором `from` заменено на `to`.
@@ -424,12 +437,14 @@ weapon gun
                 turning: Turning::Instant,
                 weight: Fixed::ONE,
                 weapon: None,
+                max_health: 40,
             }
         );
         assert_eq!(data.vehicle.max_speed, Fixed::from_ratio(1, 2));
         assert_eq!(data.vehicle.acceleration, Fixed::from_ratio(1, 120));
         assert_eq!(data.vehicle.weight, Fixed::from_ratio(41, 2));
         assert_eq!(data.vehicle.weapon, Some(WeaponId(0)));
+        assert_eq!(data.vehicle.max_health, 300);
         assert_eq!(
             data.weapons,
             vec![WeaponStats {
@@ -453,20 +468,23 @@ weapon gun
     #[test]
     fn errors_name_the_line_and_the_reason() {
         let cases = [
-            ("speed 15", "speed fast", "line 12: 'fast' is not a number"),
-            ("speed 15", "speed -15", "line 12: '-15' is not a number"),
-            ("speed 15", "speed +15", "line 12: '+15' is not a number"),
-            ("speed 15", "speed 1.2345", "line 12: '1.2345' is not"),
-            ("speed 15", "speed 15.", "line 12: '15.' is not a number"),
-            ("speed 15", "speed 100001", "line 12: '100001' is not"),
-            ("speed 15", "speed", "line 12: expected two words"),
-            ("speed 15", "speed 15 m", "line 12: expected two words"),
-            ("speed 15", "sped 15", "line 12: unknown parameter 'sped'"),
-            ("speed 15\n", "", "line 11: 'vehicle' has no 'speed'"),
-            ("turn 90", "speed 9", "line 14: 'speed' is given twice"),
-            ("turn 90", "turn 1", "line 14: turn must be from 5 to 900"),
-            ("turn 90", "turn 901", "line 14: turn must be from 5 to 900"),
+            ("speed 15", "speed fast", "line 13: 'fast' is not a number"),
+            ("speed 15", "speed -15", "line 13: '-15' is not a number"),
+            ("speed 15", "speed +15", "line 13: '+15' is not a number"),
+            ("speed 15", "speed 1.2345", "line 13: '1.2345' is not"),
+            ("speed 15", "speed 15.", "line 13: '15.' is not a number"),
+            ("speed 15", "speed 100001", "line 13: '100001' is not"),
+            ("speed 15", "speed", "line 13: expected two words"),
+            ("speed 15", "speed 15 m", "line 13: expected two words"),
+            ("speed 15", "sped 15", "line 13: unknown parameter 'sped'"),
+            ("speed 15\n", "", "line 12: 'vehicle' has no 'speed'"),
+            ("turn 90", "speed 9", "line 15: 'speed' is given twice"),
+            ("turn 90", "turn 1", "line 15: turn must be from 5 to 900"),
+            ("turn 90", "turn 901", "line 15: turn must be from 5 to 900"),
             ("damage 3", "damage 3.5", "line 4: '3.5' is not a whole"),
+            ("health 300", "health 3.5", "line 18: '3.5' is not a whole"),
+            ("health 300\n", "", "line 12: 'vehicle' has no 'health'"),
+            ("health 300", "health 0", "unit vehicle: health must be"),
             (
                 "weapon none",
                 "weapon bow",
@@ -476,12 +494,12 @@ weapon gun
             (
                 "unit vehicle",
                 "unit tank",
-                "line 11: unknown unit kind 'tank'",
+                "line 12: unknown unit kind 'tank'",
             ),
             (
                 "unit vehicle",
                 "unit infantry",
-                "line 11: 'infantry' is described twice, first on line 5",
+                "line 12: 'infantry' is described twice, first on line 5",
             ),
             (
                 "weapon gun\nrange",

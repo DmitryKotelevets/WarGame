@@ -18,7 +18,9 @@ use crate::map::Map;
 use crate::path_queue::PathQueue;
 use crate::rng::Rng;
 use crate::tick::Tick;
+use crate::unit::{Side, UnitId, UnitKind};
 use crate::unit_store::UnitStore;
+use crate::vec2::Vec2Fixed;
 
 /// Всё состояние симуляции.
 pub struct World {
@@ -74,6 +76,16 @@ impl World {
             next_group_order: 0,
             game_data,
         }
+    }
+
+    /// Создаёт целого юнита: здоровье берётся из параметров этого мира.
+    ///
+    /// Во время игры сюда ведёт только команда `SpawnUnit`. Напрямую метод
+    /// зовут до первого тика: стартовая расстановка клиента и строки
+    /// `unit` сценария.
+    pub fn create_unit(&mut self, position: Vec2Fixed, kind: UnitKind, side: Side) -> UnitId {
+        let health = self.game_data.unit_stats(kind).max_health;
+        self.units.spawn_unit(position, kind, side, health)
     }
 
     /// Ставит команду на тик `tick`. Это единственный вход в симуляцию
@@ -135,8 +147,6 @@ mod tests {
     // Явное имя: в `proptest::prelude` есть свой `Rng` (см. `rng.rs`).
     use crate::map::CellCoord;
     use crate::rng::Rng;
-    use crate::unit::UnitId;
-    use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
 
     #[test]
@@ -330,7 +340,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x00ba_95a9_9fca_3b1e));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x236c_b944_d1a8_5271));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -375,6 +385,21 @@ mod tests {
         assert_ne!(first, id);
         other_unit.schedule_command(Tick::from_raw(10), move_to(first, 1, 2));
         assert_ne!(other_unit.hash(), with_command);
+    }
+
+    #[test]
+    fn hash_depends_on_side_and_health() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let whole = world.hash();
+
+        world.units.get_mut(id).expect("юнит создан").health -= 1;
+        let wounded = world.hash();
+        assert_ne!(wounded, whole);
+
+        world.units.get_mut(id).expect("юнит создан").side = Side::Second;
+        assert_ne!(world.hash(), wounded);
+        assert_ne!(world.hash(), whole);
     }
 
     #[test]
@@ -457,7 +482,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x0e8e_7cbc_cdcd_94bd));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xa137_0572_6ed7_58f4));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

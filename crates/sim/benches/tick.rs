@@ -38,7 +38,7 @@ use sim::command::Command;
 use sim::map::Map;
 use sim::map_text::parse_map;
 use sim::tick::Tick;
-use sim::unit::{UnitId, UnitKind};
+use sim::unit::{Side, UnitId, UnitKind};
 use sim::vec2::Vec2Fixed;
 use sim::world::World;
 use std::time::{Duration, Instant};
@@ -189,6 +189,7 @@ fn crowd_world() -> World {
             Tick::ZERO,
             Command::SpawnUnit {
                 kind,
+                side: Side::First,
                 position: Vec2Fixed::from_ints(64, 64),
             },
         );

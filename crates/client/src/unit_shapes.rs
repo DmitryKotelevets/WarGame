@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use sim::map::Map;
 use sim::unit::{Unit, UnitId, UnitKind};
 
+use crate::player::PLAYER_SIDE;
 use crate::simulation::SimWorld;
 use crate::unit_pose::{
     INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
@@ -26,8 +27,18 @@ use crate::unit_pose::{
 };
 use crate::unit_view::{UnitFacing, UnitView};
 
+/// Метка на форме чужого юнита. Рамка выделения таких пропускает.
+///
+/// Метка, а не поле в `UnitView`: сторона юнита не меняется, и записать
+/// её достаточно один раз, при создании формы.
+#[derive(Component)]
+pub struct EnemyShape;
+
 /// Цвет формы: тёплый светлый, хорошо виден на зелёной земле.
 const SHAPE_COLOR: Color = Color::srgb(0.85, 0.75, 0.45);
+
+/// Цвет формы противника: красный, не спутать ни с землёй, ни со своими.
+const ENEMY_COLOR: Color = Color::srgb(0.8, 0.25, 0.2);
 
 /// Цвет «носа»: тёмный, заметен на светлой форме.
 const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
@@ -40,6 +51,7 @@ pub struct UnitShapes {
     pub vehicle_mesh: Handle<Mesh>,
     pub nose_mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
+    pub enemy_material: Handle<StandardMaterial>,
     pub nose_material: Handle<StandardMaterial>,
 }
 
@@ -62,6 +74,7 @@ pub fn new_unit_shapes(
         vehicle_mesh,
         nose_mesh,
         material: materials.add(SHAPE_COLOR),
+        enemy_material: materials.add(ENEMY_COLOR),
         nose_material: materials.add(NOSE_COLOR),
     }
 }
@@ -75,7 +88,13 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
         UnitKind::Infantry => shapes.infantry_mesh.clone(),
         UnitKind::Vehicle => shapes.vehicle_mesh.clone(),
     };
-    commands.spawn((
+    let is_enemy = unit.side != PLAYER_SIDE;
+    let material = if is_enemy {
+        shapes.enemy_material.clone()
+    } else {
+        shapes.material.clone()
+    };
+    let mut shape = commands.spawn((
         UnitView {
             id: unit.id,
             // Юнит ниоткуда не приехал: прошлая поза равна нынешней.
@@ -87,7 +106,7 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             current: pose.rotation,
         },
         Mesh3d(mesh),
-        MeshMaterial3d(shapes.material.clone()),
+        MeshMaterial3d(material),
         Transform::from_translation(pose.centre).with_rotation(pose.rotation),
         // «Нос» это дочерняя сущность: её место задано относительно
         // формы, и Bevy сам двигает и поворачивает её вместе с формой.
@@ -97,6 +116,9 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             Transform::from_translation(nose_offset(unit.kind)),
         )],
     ));
+    if is_enemy {
+        shape.insert(EnemyShape);
+    }
 }
 
 /// Создаёт формы юнитам, появившимся в мире после запуска. Работает
@@ -149,6 +171,7 @@ mod tests {
             Tick::from_raw(tick),
             Command::SpawnUnit {
                 kind,
+                side: PLAYER_SIDE,
                 position: Vec2Fixed::from_ints(x, y),
             },
         );
@@ -257,6 +280,37 @@ mod tests {
             app.update();
         }
         assert_eq!(shown_units(&mut app), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn enemy_shape_has_its_own_material_and_mark() {
+        let mut world = world_with_one_unit();
+        let enemy = world.create_unit(
+            Vec2Fixed::from_ints(10, 10),
+            UnitKind::Vehicle,
+            crate::player::ENEMY_SIDE,
+        );
+        let mut app = test_app(world);
+        let own_material = app.world().resource::<UnitShapes>().material.clone();
+        let enemy_material = app.world().resource::<UnitShapes>().enemy_material.clone();
+
+        let mut query = app.world_mut().query::<(
+            &UnitView,
+            &MeshMaterial3d<StandardMaterial>,
+            Has<EnemyShape>,
+        )>();
+        let mut checked = 0;
+        for (view, material, is_enemy) in query.iter(app.world()) {
+            let expected = if view.id == enemy {
+                &enemy_material
+            } else {
+                &own_material
+            };
+            assert_eq!(&material.0, expected);
+            assert_eq!(is_enemy, view.id == enemy);
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
     }
 
     #[test]

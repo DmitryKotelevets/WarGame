@@ -12,6 +12,7 @@
 #   turn          поворот, градусов в секунду, или instant
 #   weight        вес: в столкновении легкий отъезжает дальше тяжелого
 #   weapon        имя оружия или none
+#   health        здоровье целого юнита, целое число
 #   range         дальность, м
 #   reload        время между выстрелами, с
 #   damage        урон одного попадания, целое число
@@ -34,6 +35,7 @@ unit infantry
     turn instant
     weight 1
     weapon rifle
+    health 40
 
 unit vehicle
     speed 10
@@ -41,3 +43,4 @@ unit vehicle
     turn 90
     weight 20
     weapon cannon
+    health 300

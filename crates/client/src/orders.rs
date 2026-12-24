@@ -26,11 +26,14 @@ use sim::command::Command;
 // У Bevy есть свой `Fixed`, поэтому число симуляции получает другое имя,
 // как в `unit_view.rs`.
 use sim::fixed::{FRACTION_BITS, Fixed as SimFixed};
+use sim::unit::UnitId;
+use sim::unit_store::UnitStore;
 use sim::vec2::Vec2Fixed;
 
 use crate::cursor::CursorGround;
 use crate::inspector::PointerOverUi;
 use crate::order_marker::OrderMarker;
+use crate::player::PLAYER_SIDE;
 use crate::scenario_run::ScenarioRun;
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
@@ -59,6 +62,26 @@ pub fn f32_to_fixed(value: f32) -> SimFixed {
 /// № 31. Высота отбрасывается: симуляция плоская.
 pub fn sim_point(point: Vec3) -> Vec2Fixed {
     Vec2Fixed::new(f32_to_fixed(point.x), f32_to_fixed(-point.z))
+}
+
+/// Юниты из выделения, которым игрок вправе приказывать, в том же порядке.
+///
+/// Симуляция не проверяет, чей приказ пришёл, поэтому чужих отсеивает
+/// клиент. В выделение чужой попадает кликом.
+fn own_units(selected: &[UnitId], units: &UnitStore) -> Vec<UnitId> {
+    let mut own = Vec::new();
+    for id in selected {
+        match units.get(*id) {
+            Some(unit) => {
+                if unit.side == PLAYER_SIDE {
+                    own.push(*id);
+                }
+            }
+            // Юнита уже нет: приказ ему симуляция всё равно пропустила бы.
+            None => continue,
+        }
+    }
+    own
 }
 
 /// Правый клик: приказ выделенным юнитам ехать в точку под курсором.
@@ -94,7 +117,8 @@ pub fn order_move(
         // Точка за краем карты.
         return;
     }
-    if selection.units.is_empty() {
+    let units = own_units(&selection.units, &sim_world.world.units);
+    if units.is_empty() {
         // Приказывать некому. Маркер без приказа врал бы, что кто-то
         // поехал.
         return;
@@ -104,21 +128,17 @@ pub fn order_move(
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе
     // команда ждёт в очереди, пока время не пойдёт.
     let tick = sim_world.world.tick;
-    let command = if selection.units.len() == 1 {
+    let command = if units.len() == 1 {
         // Один юнит едет ровно в точку клика.
         Command::MoveTo {
-            unit: selection.units[0],
+            unit: units[0],
             target,
         }
     } else {
         // Группа: один приказ на всех. Список попадает в очередь команд
         // и в хеш мира как есть, поэтому список выделения упорядочен
-        // (`selection_drag::units_in_rect`). `clone`: приказ забирает
-        // список себе, а выделение остаётся у игрока.
-        Command::MoveGroup {
-            units: selection.units.clone(),
-            target,
-        }
+        // (`selection_drag::units_in_rect`).
+        Command::MoveGroup { units, target }
     };
     sim_world.world.schedule_command(tick, command);
 
@@ -138,7 +158,7 @@ pub fn order_move(
 mod tests {
     use super::*;
     use crate::unit_view::{fixed_to_f32, world_position};
-    use sim::unit::{Unit, UnitId};
+    use sim::unit::Unit;
 
     #[test]
     fn f32_becomes_the_same_number_in_fixed() {
@@ -406,6 +426,20 @@ mod tests {
         for index in [1, 3, 4] {
             assert_eq!(after[index], before[index]);
         }
+    }
+
+    #[test]
+    fn selected_enemy_gets_no_order() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1]]);
+        let mut sim_world = app.world_mut().resource_mut::<SimWorld>();
+        let unit = sim_world.world.units.get_mut(ids[1]).expect("юнит есть");
+        unit.side = crate::player::ENEMY_SIDE;
+
+        frame_with_button(&mut app, MouseButton::Right);
+        assert!(queued_commands(&app).is_empty());
+        // И маркера приказа нет.
+        assert!(app.world().resource::<OrderMarker>().point.is_none());
     }
 
     #[test]
