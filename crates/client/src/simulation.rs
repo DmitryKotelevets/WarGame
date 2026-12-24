@@ -15,7 +15,8 @@
 //! `step()`, а не что он сделает.
 //!
 //! Карту мир получает из файла: его читает `load_map`, а рисует модуль
-//! `terrain`. Мир начинается с пяти пехотинцев и шести единиц техники;
+//! `terrain`. Мир начинается с отряда игрока (пять пехотинцев и шесть
+//! единиц техники) и отряда противника напротив (десять и четыре);
 //! все стоят. Новых юнитов игрок создаёт из консоли (`console.rs`). Если
 //! клиент запущен с файлом
 //! сценария, мир вместо этого строится по сценарию (`scenario_run.rs`).
@@ -25,7 +26,7 @@
 //! пробел это пауза, точка это один шаг на паузе, `=` и `-` меняют
 //! скорость.
 
-use crate::player::PLAYER_SIDE;
+use crate::player::{ENEMY_SIDE, PLAYER_SIDE};
 use crate::scenario_run::ScenarioRun;
 use bevy::prelude::*;
 use sim::game_data::GameData;
@@ -100,11 +101,39 @@ pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
     ]
 }
 
-/// Мир в начале игры: карта, пять пехотинцев и шесть единиц техники,
-/// все стоят без приказов. Все они игрока, противника создаёт консоль.
+/// Места десяти пехотинцев противника: шеренга напротив отряда игрока,
+/// дальше от камеры. Шаг 3 м: сквозь такую шеренгу проехать нельзя
+/// (`sim::enemy_hold`), а обогнуть её можно с любого края.
+pub fn enemy_start_positions() -> [Vec2Fixed; 10] {
+    [
+        Vec2Fixed::from_ints(43, 78),
+        Vec2Fixed::from_ints(46, 78),
+        Vec2Fixed::from_ints(49, 78),
+        Vec2Fixed::from_ints(52, 78),
+        Vec2Fixed::from_ints(55, 78),
+        Vec2Fixed::from_ints(58, 78),
+        Vec2Fixed::from_ints(61, 78),
+        Vec2Fixed::from_ints(64, 78),
+        Vec2Fixed::from_ints(67, 78),
+        Vec2Fixed::from_ints(70, 78),
+    ]
+}
+
+/// Места четырёх машин противника: ряд за его пехотой.
+pub fn enemy_vehicle_start_positions() -> [Vec2Fixed; 4] {
+    [
+        Vec2Fixed::from_ints(54, 83),
+        Vec2Fixed::from_ints(58, 83),
+        Vec2Fixed::from_ints(62, 83),
+        Vec2Fixed::from_ints(66, 83),
+    ]
+}
+
+/// Мир в начале игры: карта, отряд игрока и отряд противника, все стоят
+/// без приказов. Противник сам пока ничего не делает (до шага 7.11).
 ///
-/// Пехота создаётся первой и получает номера с 0 по 4, техника идёт
-/// за ней: тесты приказов (`orders.rs`) берут юниты по этим номерам
+/// Пехота игрока создаётся первой и получает номера с 0 по 4, его
+/// техника идёт за ней, противник последним: тесты приказов (`orders.rs`) берут юниты по этим номерам
 /// и рассчитаны на пехоту.
 ///
 /// `game_data` это параметры юнитов и оружия из файла (`data_file.rs`).
@@ -118,6 +147,12 @@ pub fn new_sim_world(map: Map, game_data: GameData) -> SimWorld {
     }
     for position in vehicle_start_positions() {
         world.create_unit(position, UnitKind::Vehicle, PLAYER_SIDE);
+    }
+    for position in enemy_start_positions() {
+        world.create_unit(position, UnitKind::Infantry, ENEMY_SIDE);
+    }
+    for position in enemy_vehicle_start_positions() {
+        world.create_unit(position, UnitKind::Vehicle, ENEMY_SIDE);
     }
     SimWorld { world }
 }
@@ -238,21 +273,24 @@ mod tests {
     }
 
     #[test]
-    fn new_world_has_eleven_standing_units_in_different_places() {
+    fn new_world_has_both_sides_standing_in_different_places() {
         let mut sim_world = new_sim_world(flat_map(), GameData::reference());
         assert_eq!(sim_world.world.tick, Tick::ZERO);
         assert_eq!(sim_world.world.commands.len(), 0);
 
         let units: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
-        assert_eq!(units.len(), 11);
+        assert_eq!(units.len(), 25);
         for (index, unit) in units.iter().enumerate() {
             assert_eq!(unit.destination(), None);
-            // Пехота первой: номера с 0 по 4. Дальше техника.
-            let expected_kind = if index < 5 {
-                UnitKind::Infantry
-            } else {
-                UnitKind::Vehicle
+            // Игрок: пехота с номерами 0-4, техника 5-10. Потом противник:
+            // пехота 11-20, техника 21-24.
+            let (expected_kind, expected_side) = match index {
+                0..=4 => (UnitKind::Infantry, PLAYER_SIDE),
+                5..=10 => (UnitKind::Vehicle, PLAYER_SIDE),
+                11..=20 => (UnitKind::Infantry, ENEMY_SIDE),
+                _ => (UnitKind::Vehicle, ENEMY_SIDE),
             };
+            assert_eq!(unit.side, expected_side, "юнит {index}");
             assert_eq!(unit.kind, expected_kind, "юнит {index}");
             assert_eq!(unit.id.index as usize, index);
             for other in &units[index + 1..] {
@@ -285,7 +323,9 @@ mod tests {
         let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
         let mut positions = start_positions().to_vec();
         positions.extend(vehicle_start_positions());
-        assert_eq!(positions.len(), 11);
+        positions.extend(enemy_start_positions());
+        positions.extend(enemy_vehicle_start_positions());
+        assert_eq!(positions.len(), 25);
         for position in positions {
             let cell = map.cell_at(position).expect("юнит стоит внутри карты");
             assert!(map.is_passable(cell), "{cell:?}");
@@ -298,7 +338,9 @@ mod tests {
         // и на длину корпуса вокруг.
         let text = include_str!("../../../maps/field_big.txt");
         let map = sim::map_text::parse_map(text).expect("файл карты из репозитория правильный");
-        for position in vehicle_start_positions() {
+        let mut positions = vehicle_start_positions().to_vec();
+        positions.extend(enemy_vehicle_start_positions());
+        for position in positions {
             let centre = crate::unit_view::world_position(position);
             for (dx, dz) in [(0.0, 0.0), (2.6, 0.0), (-2.6, 0.0), (0.0, 2.6), (0.0, -2.6)] {
                 let height =
