@@ -21,8 +21,12 @@
 //!   карте. Худший случай для избегания.
 //! - `crowd`: 300 юнитов созданы командами в одной точке. Худший случай
 //!   для сетки соседей и расталкивания.
-//! - `enemy_press`: 150 юнитов упёрлись в 150 стоящих врагов и давят.
+//! - `enemy_press`: 150 юнитов упёрлись в 150 стоящих врагов, давят
+//!   и через три секунды начинают останавливаться.
 //!   Худший случай для правил `enemy_hold.rs`.
+//!
+//! - `attack_move`: 300 юнитов двух сторон идут с атакой навстречу друг
+//!   другу и встают на дальности. Каждый каждый тик ищет ближайшего врага.
 //!
 //! Замер делает крейт `criterion`: запускает код много раз и считает
 //! статистику. Случаи, кроме первого, меняют мир, поэтому мир строится
@@ -40,7 +44,7 @@ use sim::command::Command;
 use sim::map::Map;
 use sim::map_text::parse_map;
 use sim::tick::Tick;
-use sim::unit::{Side, UnitId, UnitKind};
+use sim::unit::{Side, UnitId, UnitKind, UnitState};
 use sim::vec2::Vec2Fixed;
 use sim::world::World;
 use std::time::{Duration, Instant};
@@ -219,6 +223,28 @@ fn enemy_press_world() -> World {
             target: Vec2Fixed::from_ints(105, 61),
         },
     );
+    world
+}
+
+/// Два отряда по 150 разных сторон идут с атакой туда, где стоит другой.
+fn attack_move_world() -> World {
+    let mut world = World::new(SEED, flat_map());
+    let west = spawn_block(&mut world, 20, 40, 10, 15);
+    let east = spawn_block(&mut world, 80, 40, 10, 15);
+    assert_eq!(west.len() + east.len(), UNIT_COUNT);
+    for id in &east {
+        let unit = world.units.get_mut(*id).expect("the unit was just created");
+        unit.side = Side::Second;
+    }
+    for (units, x) in [(west, 93), (east, 33)] {
+        world.schedule_command(
+            Tick::ZERO,
+            Command::AttackMove {
+                units,
+                target: Vec2Fixed::from_ints(x, 61),
+            },
+        );
+    }
     world
 }
 
@@ -425,6 +451,34 @@ fn bench_enemy_press(criterion: &mut Criterion) {
     group.finish();
 }
 
+fn bench_attack_move(criterion: &mut Criterion) {
+    let after = print_profile("attack_move", attack_move_world(), STREAMS_TICKS);
+    // Справка, а не замер: все ли заняли позиции.
+    let mut attacking = 0;
+    for unit in after.units.iter() {
+        if matches!(unit.state, UnitState::Attacking { .. }) {
+            attacking += 1;
+        }
+    }
+    println!("attack_move: {attacking} of {UNIT_COUNT} units attack after {STREAMS_TICKS} ticks");
+    assert!(attacking > 0, "the two sides must have met");
+
+    let mut group = criterion.benchmark_group("tick_300");
+    group.throughput(Throughput::Elements(u64::from(STREAMS_TICKS)));
+    group.sample_size(20);
+    group.bench_function("attack_move", |bencher| {
+        bencher.iter_batched(
+            attack_move_world,
+            |mut world| {
+                run_ticks(&mut world, STREAMS_TICKS);
+                world
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
 // Макросы criterion: первый собирает функции замера в группу `benches`,
 // второй пишет функцию `main`, которая эту группу запускает.
 criterion_group!(
@@ -434,6 +488,7 @@ criterion_group!(
     bench_order_march,
     bench_streams,
     bench_crowd,
-    bench_enemy_press
+    bench_enemy_press,
+    bench_attack_move
 );
 criterion_main!(benches);

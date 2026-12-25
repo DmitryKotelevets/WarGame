@@ -42,7 +42,7 @@ use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
 use crate::turning::{is_on_course, turn_towards};
-use crate::unit::{UNIT_RADIUS, Unit};
+use crate::unit::{UNIT_RADIUS, Unit, UnitState};
 use crate::unit_stats::UnitStats;
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::{body_fits, wall_overlap};
@@ -243,7 +243,15 @@ fn arrive(unit: &mut Unit, target: Vec2Fixed) {
     if unit.path.is_empty() {
         // Это была конечная точка: юнит стоит, и теперь его место здесь.
         unit.speed = Fixed::ZERO;
-        unit.post = Some(target);
+        match unit.state {
+            UnitState::Standing { .. }
+            | UnitState::Moving
+            | UnitState::Returning { .. }
+            | UnitState::AttackMoving => unit.state = UnitState::Standing { post: target },
+            // Доехал туда, где цель была: где она теперь, посмотрит
+            // `attack.rs` в следующем тике.
+            UnitState::Attacking { .. } => {}
+        }
     }
 }
 
@@ -632,8 +640,11 @@ mod tests {
         let id = world.units.spawn(start);
         let second_turn = Vec2Fixed::from_ints(1, 5);
         let target = Vec2Fixed::from_ints(5, 5);
-        world.units.get_mut(id).expect("юнит создан").path =
-            vec![Vec2Fixed::from_ints(1, 1), second_turn, target];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .drive_along(vec![Vec2Fixed::from_ints(1, 1), second_turn, target]);
 
         world.step();
 
@@ -647,8 +658,15 @@ mod tests {
         let mut world = World::new(0, Map::new(16, 16));
         let id = world.units.spawn(Vec2Fixed::from_ints(5, 5));
         let last = Vec2Fixed::from_ints(9, 5);
-        world.units.get_mut(id).expect("юнит создан").path =
-            vec![Vec2Fixed::from_ints(5, 9), Vec2Fixed::from_ints(9, 9), last];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .drive_along(vec![
+                Vec2Fixed::from_ints(5, 9),
+                Vec2Fixed::from_ints(9, 9),
+                last,
+            ]);
 
         world.step();
         assert_eq!(unit(&world, id).path, vec![last]);
@@ -795,6 +813,12 @@ mod tests {
                         let leg = (*point - leg_start).length();
                         max_steps += (leg / unit_speed_per_tick()).floor_to_int() + 2;
                         leg_start = *point;
+                    }
+                    // Из стены юнит выезжает не туда, откуда путь считался
+                    // свободным для корпуса, и может проскользить по углу.
+                    // Замер на 300 000 случаев: опоздание до 3 тиков.
+                    if !world.map.is_passable(start_cell) {
+                        max_steps += 5;
                     }
                     for _ in 0..max_steps {
                         world.step();
@@ -999,7 +1023,11 @@ mod tests {
         // Путь записан напрямую: на восток и под прямым углом на север.
         let corner = Vec2Fixed::from_ints(40, 20);
         let end = Vec2Fixed::from_ints(40, 40);
-        world.units.get_mut(id).expect("юнит создан").path = vec![corner, end];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .drive_along(vec![corner, end]);
         // Стена внутри угла: x от 20 до 38, y от 22 до 40. Без неё конец
         // пути был бы виден сразу, и угол юнит срезал бы.
         for y in 11..20 {
@@ -1048,7 +1076,11 @@ mod tests {
 
         // Путь пропал посреди дороги (так делает новый приказ, пока его
         // путь не найден): юнит стоит, скорость сброшена.
-        world.units.get_mut(id).expect("юнит создан").path.clear();
+        let vehicle = world.units.get_mut(id).expect("юнит создан");
+        vehicle.path.clear();
+        vehicle.state = UnitState::Standing {
+            post: vehicle.position,
+        };
         world.step();
         assert_eq!(unit(&world, id).speed, Fixed::ZERO);
     }
@@ -1073,7 +1105,7 @@ mod tests {
             vehicle.heading = Vec2Fixed::from_ints(26, -15)
                 .normalize()
                 .expect("вектор не нулевой");
-            vehicle.path = vec![Vec2Fixed::new(Fixed::from_int(40), height)];
+            vehicle.drive_along(vec![Vec2Fixed::new(Fixed::from_int(40), height)]);
         }
 
         for _ in 0..300 {
@@ -1105,8 +1137,11 @@ mod tests {
             UnitKind::Vehicle,
         );
         // Путь записан напрямую: тест про шаг, а не про поиск пути.
-        world.units.get_mut(mover).expect("юнит создан").path =
-            vec![Vec2Fixed::new(Fixed::from_int(30), y)];
+        world
+            .units
+            .get_mut(mover)
+            .expect("юнит создан")
+            .drive_along(vec![Vec2Fixed::new(Fixed::from_int(30), y)]);
         (world, mover)
     }
 
@@ -1171,7 +1206,7 @@ mod tests {
         let moving = world.units.get_mut(id).expect("юнит создан");
         moving.heading = Vec2Fixed::from_ints(0, 1);
         moving.speed = reference_stats(kind).max_speed;
-        moving.path = vec![Vec2Fixed::from_ints(5, 5)];
+        moving.drive_along(vec![Vec2Fixed::from_ints(5, 5)]);
         // `clone` по смыслу: сравниваются снимки до и после шага.
         let before = moving.clone();
         move_unit(&world.map, moving, &reference_stats(kind), None);

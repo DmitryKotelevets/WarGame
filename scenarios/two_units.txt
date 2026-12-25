@@ -1,6 +1,6 @@
 # Два юнита, два приказа. Повторяет тест `reference_hash_with_commands`
 # из crates/sim/src/world.rs, поэтому хеш этого прогона известен заранее:
-# a13705726ed758f4.
+# ed9af92775932972.
 #
 # Запуск: cargo run -p tools -- run scenarios/two_units.txt
 

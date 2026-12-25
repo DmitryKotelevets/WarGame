@@ -4,12 +4,9 @@
 //! (`collision.rs`). Без возврата строй расползался бы от каждой
 //! проезжающей колонны и оставался таким навсегда.
 //!
-//! Пост (`Unit::post`) это точка, где юнит должен стоять: где он появился
-//! или куда приехал. Пока юнит едет по приказу, поста нет. Отсюда три
-//! состояния без отдельного поля:
-//! - пост есть, путь пуст: стоит;
-//! - пост есть, путь не пуст: возвращается;
-//! - поста нет: едет по приказу или ждёт путь.
+//! Пост это точка, где юнит должен стоять: где он появился или куда
+//! приехал. Он лежит в состояниях `Standing` и `Returning`
+//! (`unit::UnitState`); у едущего по приказу поста нет.
 //!
 //! Два случая, когда юнит не возвращается:
 //! - Рядом кто-то свой едет по приказу. Вернись юнит сразу, он снова встал
@@ -26,7 +23,7 @@
 
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::{Unit, UnitId};
+use crate::unit::{Unit, UnitId, UnitState};
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -56,8 +53,8 @@ fn quiet_distance() -> Fixed {
 enum Decision {
     /// Ехать обратно на пост, в эту точку.
     GoBack(Vec2Fixed),
-    /// Прекратить возвращение: пост заняли.
-    Stop,
+    /// Прекратить возвращение: пост заняли. Пост не забывается.
+    Stop(Vec2Fixed),
 }
 
 /// Система: отправляет сбитых с места юнитов обратно и останавливает тех,
@@ -90,27 +87,33 @@ pub fn return_to_posts(world: &mut World, grid: &SpatialGrid) {
         match decision {
             // Прямой путь из одной точки. Если до неё не доехать прямо,
             // обход запросит `lost_point.rs`.
-            Decision::GoBack(post) => unit.path = vec![post],
-            Decision::Stop => unit.path.clear(),
+            Decision::GoBack(post) => {
+                unit.path = vec![post];
+                unit.state = UnitState::Returning { post };
+            }
+            Decision::Stop(post) => {
+                unit.path.clear();
+                unit.state = UnitState::Standing { post };
+            }
         }
     }
 }
 
 /// Решение для одного юнита; `None`: оставить всё как есть.
 fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Option<Decision> {
-    // Поста нет: юнит едет по приказу.
-    let post = unit.post?;
-
-    let is_returning = !unit.path.is_empty();
-    if is_returning {
-        // Уже едет: останавливает его только занятый пост. Проезжающих
-        // он больше не ждёт, иначе дёргался бы на полдороге.
-        return if is_taken(units, grid, unit, post) {
-            Some(Decision::Stop)
-        } else {
-            None
-        };
-    }
+    let post = match unit.state {
+        UnitState::Standing { post } => post,
+        UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => return None,
+        UnitState::Returning { post } => {
+            // Уже едет: останавливает его только занятый пост. Проезжающих
+            // он больше не ждёт, иначе дёргался бы на полдороге.
+            return if is_taken(units, grid, unit, post) {
+                Some(Decision::Stop(post))
+            } else {
+                None
+            };
+        }
+    };
 
     if (unit.position - post).length() <= displaced_distance() {
         return None;
@@ -140,7 +143,14 @@ fn is_taken(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, post: Vec2Fixed)
 fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, centre: Vec2Fixed) -> bool {
     for id in grid.units_in_radius(centre, quiet_distance()) {
         let neighbour = living(units, id);
-        if neighbour.side == unit.side && !neighbour.path.is_empty() && neighbour.post.is_none() {
+        let is_on_the_way = match neighbour.state {
+            // Ждущий путь пока стоит и никого не толкает.
+            UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => {
+                !neighbour.path.is_empty()
+            }
+            UnitState::Standing { .. } | UnitState::Returning { .. } => false,
+        };
+        if neighbour.side == unit.side && is_on_the_way {
             return true;
         }
     }
@@ -196,8 +206,7 @@ mod tests {
     fn spawn_ordered(world: &mut World, position: Vec2Fixed, target: Vec2Fixed) -> UnitId {
         let id = world.units.spawn(position);
         let unit = world.units.get_mut(id).expect("юнит только что создан");
-        unit.path = vec![target];
-        unit.post = None;
+        unit.drive_along(vec![target]);
         id
     }
 
@@ -220,7 +229,12 @@ mod tests {
 
             assert_eq!(unit(&world, id).position, point(20, 20), "{kind:?}");
             assert!(unit(&world, id).path.is_empty());
-            assert_eq!(unit(&world, id).post, Some(point(20, 20)));
+            assert_eq!(
+                unit(&world, id).state,
+                UnitState::Standing {
+                    post: point(20, 20)
+                }
+            );
         }
     }
 
@@ -252,7 +266,12 @@ mod tests {
         place_at(&mut world, other, point(20, 20));
         go_back(&mut world);
         assert!(unit(&world, id).path.is_empty());
-        assert_eq!(unit(&world, id).post, Some(point(20, 20)));
+        assert_eq!(
+            unit(&world, id).state,
+            UnitState::Standing {
+                post: point(20, 20)
+            }
+        );
     }
 
     #[test]
@@ -329,7 +348,10 @@ mod tests {
             let position = point(10 + number * 6, 10);
             ids.push(world.units.spawn(position));
             // Пост нового юнита это точка, где он появился.
-            assert_eq!(unit(&world, ids[number as usize]).post, Some(position));
+            assert_eq!(
+                unit(&world, ids[number as usize]).state,
+                UnitState::Standing { post: position }
+            );
         }
         let single = Command::MoveTo {
             unit: ids[0],
@@ -343,17 +365,27 @@ mod tests {
         world.schedule_command(world.tick, group);
         world.step();
         for id in &ids {
-            assert_eq!(unit(&world, *id).post, None);
+            assert_eq!(unit(&world, *id).state, UnitState::Moving);
         }
 
         for _ in 0..300 {
             world.step();
         }
-        assert_eq!(unit(&world, ids[0]).post, Some(point(10, 20)));
+        assert_eq!(
+            unit(&world, ids[0]).state,
+            UnitState::Standing {
+                post: point(10, 20)
+            }
+        );
         for id in &ids {
             let unit = unit(&world, *id);
             assert!(unit.path.is_empty());
-            assert_eq!(unit.post, Some(unit.position));
+            assert_eq!(
+                unit.state,
+                UnitState::Standing {
+                    post: unit.position
+                }
+            );
         }
     }
 
@@ -373,8 +405,66 @@ mod tests {
         // Стоявший уезжает на новое место: старый пост ему больше
         // не нужен, иначе он вернулся бы.
         assert_eq!(unit(&world, stander).path, vec![point(20, 10)]);
-        assert_eq!(unit(&world, stander).post, None);
-        assert_eq!(unit(&world, mover).post, None);
+        assert_eq!(unit(&world, stander).state, UnitState::Moving);
+        assert_eq!(unit(&world, mover).state, UnitState::Moving);
+    }
+
+    #[test]
+    fn unit_without_a_way_to_its_target_stands_and_keeps_its_place() {
+        // Приказ за глухую стену: пути нет.
+        let map = map_from(&["....#....", "....#....", "....#....", "....#...."]);
+        let mut world = World::new(0, map);
+        let id = world.units.spawn(point(4, 4));
+        let order = Command::MoveTo {
+            unit: id,
+            target: point(14, 4),
+        };
+        world.schedule_command(world.tick, order);
+        world.step();
+        let here = UnitState::Standing { post: point(4, 4) };
+        assert_eq!(unit(&world, id).state, here);
+
+        // Место у него есть, значит, сбитый вернётся.
+        place_at(&mut world, id, point(4, 2));
+        for _ in 0..50 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).position, point(4, 4));
+        assert_eq!(unit(&world, id).state, here);
+    }
+
+    #[test]
+    fn state_goes_from_returning_to_standing() {
+        let mut world = flat_world();
+        let id = spawn_displaced(&mut world, point(20, 20), point(20, 23));
+        let post = point(20, 20);
+        world.step();
+        assert_eq!(unit(&world, id).state, UnitState::Returning { post });
+        for _ in 0..50 {
+            world.step();
+        }
+        assert_eq!(unit(&world, id).state, UnitState::Standing { post });
+    }
+
+    #[test]
+    fn returning_unit_that_waits_for_a_detour_keeps_its_post() {
+        let mut world = flat_world();
+        let id = spawn_displaced(&mut world, point(20, 20), point(20, 25));
+        let post = point(20, 20);
+        go_back(&mut world);
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит никто не удалял")
+            .path
+            .clear();
+        world.path_queue.add(PathRequest {
+            unit: id,
+            target: post,
+            after: Vec::new(),
+        });
+        go_back(&mut world);
+        assert_eq!(unit(&world, id).state, UnitState::Returning { post });
     }
 
     #[test]
@@ -406,16 +496,39 @@ mod tests {
     }
 
     #[test]
-    fn hash_depends_on_the_post() {
-        let world_with = |post: Option<Vec2Fixed>| {
+    fn hash_depends_on_the_state_and_on_the_post() {
+        let world_with = |state: UnitState| {
             let mut world = flat_world();
             let id = world.units.spawn(point(10, 10));
             let unit = world.units.get_mut(id).expect("юнит только что создан");
-            unit.post = post;
+            unit.state = state;
             world.hash()
         };
-        assert_ne!(world_with(None), world_with(Some(point(0, 0))));
-        assert_ne!(world_with(Some(point(1, 2))), world_with(Some(point(2, 1))));
+        let attacking = |index, generation, goal| UnitState::Attacking {
+            target: UnitId { index, generation },
+            goal,
+        };
+        // Все разные: состояние и то, что внутри него.
+        let hashes = [
+            world_with(UnitState::Moving),
+            world_with(UnitState::Standing { post: point(0, 0) }),
+            world_with(UnitState::Standing { post: point(1, 2) }),
+            world_with(UnitState::Standing { post: point(2, 1) }),
+            world_with(UnitState::Returning { post: point(0, 0) }),
+            world_with(UnitState::Returning { post: point(1, 2) }),
+            world_with(UnitState::AttackMoving),
+            world_with(attacking(0, 0, None)),
+            world_with(attacking(1, 0, None)),
+            world_with(attacking(0, 1, None)),
+            world_with(attacking(0, 0, Some(point(0, 0)))),
+            world_with(attacking(0, 0, Some(point(1, 2)))),
+            world_with(attacking(0, 0, Some(point(2, 1)))),
+        ];
+        for first in 0..hashes.len() {
+            for second in (first + 1)..hashes.len() {
+                assert_ne!(hashes[first], hashes[second], "{first} и {second}");
+            }
+        }
     }
 
     proptest! {

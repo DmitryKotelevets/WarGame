@@ -238,7 +238,7 @@ fn main() -> ExitCode {
                 inspector::track_pointer_over_ui,
                 selection_drag::select_with_mouse,
                 selection_drag::show_box,
-                orders::order_move,
+                orders::give_orders,
                 order_marker::draw,
                 order_marker::age,
             )

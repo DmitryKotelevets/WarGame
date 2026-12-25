@@ -19,6 +19,7 @@ use sim::hash::WorldHash;
 use sim::invariants::check_invariants;
 use sim::map::Map;
 use sim::tick::Tick;
+use sim::unit::UnitId;
 use sim::world::World;
 
 /// Чем закончился прогон.
@@ -60,18 +61,18 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
                 unit: unit_ids[*unit],
                 target: *target,
             },
-            ScenarioAction::MoveGroup { units, target } => {
-                // Номера юнитов сценария в настоящие идентификаторы,
-                // в порядке строки.
-                let mut group_ids = Vec::new();
-                for unit in units {
-                    group_ids.push(unit_ids[*unit]);
-                }
-                Command::MoveGroup {
-                    units: group_ids,
-                    target: *target,
-                }
-            }
+            ScenarioAction::MoveGroup { units, target } => Command::MoveGroup {
+                units: ids_of(units, &unit_ids),
+                target: *target,
+            },
+            ScenarioAction::Attack { units, target } => Command::Attack {
+                units: ids_of(units, &unit_ids),
+                target: unit_ids[*target],
+            },
+            ScenarioAction::AttackMove { units, target } => Command::AttackMove {
+                units: ids_of(units, &unit_ids),
+                target: *target,
+            },
             ScenarioAction::Spawn {
                 position,
                 kind,
@@ -86,6 +87,15 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
     }
 
     world
+}
+
+/// Номера юнитов сценария в настоящие идентификаторы, в том же порядке.
+fn ids_of(numbers: &[usize], unit_ids: &[UnitId]) -> Vec<UnitId> {
+    let mut ids = Vec::new();
+    for number in numbers {
+        ids.push(unit_ids[*number]);
+    }
+    ids
 }
 
 /// Прогоняет сценарий от начала до конца на карте `map`.
@@ -251,7 +261,7 @@ mod tests {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
         let summary = run_scenario(&reference_scenario(), &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0xa137_0572_6ed7_58f4));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xed9a_f927_7593_2972));
     }
 
     #[test]
@@ -353,7 +363,7 @@ mod tests {
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario, &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0xa137_0572_6ed7_58f4));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xed9a_f927_7593_2972));
     }
 
     /// Три юнита в ряд и приказы: одиночный, групповой, одиночный,

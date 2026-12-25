@@ -33,7 +33,7 @@
 //! последнее, что меняет позицию за тик, поэтому после шага корпус
 //! в стене не бывает.
 
-use crate::enemy_hold::{cancel_pushes_into_enemies, is_enemy_holding, is_standing};
+use crate::enemy_hold::{cancel_pushes_into_enemies, is_enemy_holding, is_push_kept, is_standing};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
@@ -59,10 +59,10 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
     }
 
     // Сумма толчков каждого юнита, по номеру его ячейки. У свободных
-    // ячеек и у юнитов без соседей остаётся ноль. Толчки от пар, где
-    // стоящий враг держит едущего, складываются отдельно: остальные
-    // толчки могут быть отменены, эти нет.
-    let mut hold_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
+    // ячеек и у юнитов без соседей остаётся ноль. Толчки от пар
+    // со стоящим врагом складываются отдельно: остальные толчки могут
+    // быть отменены, эти нет.
+    let mut kept_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
     let mut other_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
 
     // Проход 1: только чтение. Позиции у всех пар старые.
@@ -90,8 +90,8 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
             );
             let unit_slot = push_slot(unit.id.index);
             let neighbour_slot = push_slot(neighbour_id.index);
-            let pushes = if is_enemy_holding(unit, neighbour) {
-                &mut hold_pushes
+            let pushes = if is_push_kept(unit, neighbour) {
+                &mut kept_pushes
             } else {
                 &mut other_pushes
             };
@@ -100,13 +100,13 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
         }
     }
 
-    // Проход 2: тоже только чтение юнитов. Свои не вдавливают едущего
+    // Проход 2: тоже только чтение юнитов. Свои не вдавливают юнита
     // в стоящего врага.
     cancel_pushes_into_enemies(
         &world.units,
         grid,
         max_radius,
-        &hold_pushes,
+        &kept_pushes,
         &mut other_pushes,
     );
 
@@ -117,7 +117,7 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
     let map = &world.map;
     for unit in world.units.iter_mut() {
         let slot = push_slot(unit.id.index);
-        let push = hold_pushes[slot] + other_pushes[slot];
+        let push = kept_pushes[slot] + other_pushes[slot];
         let pushed_to = unit.position + push;
         if !push_is_blocked(map, unit.position, pushed_to) {
             unit.position = pushed_to;
@@ -152,6 +152,12 @@ fn pair_pushes(
         } else {
             (overlap, Fixed::ZERO)
         }
+    } else if first.side != second.side && is_standing(first) && is_standing(second) {
+        // Два стоящих врага расходятся поровну, вес не важен: иначе
+        // машина, вставшая вплотную к пехоте врага, отодвигала бы её
+        // и всё-таки сдвигала строй.
+        let half = overlap / Fixed::from_int(2);
+        (half, half)
     } else {
         // Каждому достаётся доля чужого веса в общем: чем тяжелее сосед,
         // тем дальше отъезжаю я.

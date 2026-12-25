@@ -1,5 +1,8 @@
-//! Приказы игрока: правый клик по земле отправляет выделенные юниты
-//! в эту точку.
+//! Приказы игрока выделенным юнитам, все правой кнопкой мыши:
+//! - по земле: ехать в эту точку;
+//! - по врагу: атаковать его (`Command::Attack`);
+//! - по земле с зажатым Ctrl: идти туда с атакой (`Command::AttackMove`).
+//!   Привычная для этого клавиша A занята: она двигает камеру.
 //!
 //! Клиент сам мир не меняет. Он ставит команду через
 //! `World::schedule_command`, тем же путём, каким команды придут от ИИ
@@ -35,9 +38,10 @@ use crate::inspector::PointerOverUi;
 use crate::order_marker::OrderMarker;
 use crate::player::PLAYER_SIDE;
 use crate::scenario_run::ScenarioRun;
-use crate::selection::Selection;
+use crate::selection::{Selection, unit_under_ray};
 use crate::simulation::SimWorld;
 use crate::terrain::GroundRect;
+use crate::unit_view::{UnitView, world_position};
 
 /// Число клиента как число симуляции. Обратная к `unit_view::fixed_to_f32`.
 ///
@@ -84,15 +88,41 @@ fn own_units(selected: &[UnitId], units: &UnitStore) -> Vec<UnitId> {
     own
 }
 
-/// Правый клик: приказ выделенным юнитам ехать в точку под курсором.
+/// Юниты, в которых можно попасть курсором, и где они нарисованы. Это же
+/// имя типа избавляет подпись системы от длинной вложенной записи.
+type DrawnUnits<'world, 'state> = Query<'world, 'state, (&'static UnitView, &'static Transform)>;
+
+/// Враг под курсором. Из нескольких юнитов на луче считается ближний
+/// к камере: если это свой, врага под курсором нет.
+fn enemy_under_cursor(
+    ray: Option<Ray3d>,
+    drawn_units: &DrawnUnits,
+    units: &UnitStore,
+) -> Option<(UnitId, Vec3)> {
+    let mut cubes: Vec<(UnitId, Vec3)> = Vec::new();
+    for (view, transform) in drawn_units {
+        cubes.push((view.id, transform.translation));
+    }
+    let id = unit_under_ray(ray?, &cubes)?;
+    if units.get(id)?.side == PLAYER_SIDE {
+        return None;
+    }
+    // Маркер ложится на землю под врагом, а не в точку за ним.
+    Some((id, world_position(units.get(id)?.position)))
+}
+
+/// Правый клик: приказ выделенным юнитам, какой именно, сказано в начале
+/// файла.
 /// Работает каждый кадр после `cursor::track` и выделения мышью.
-// У системы восемь параметров, а clippy считает подозрительными функции
+// У системы десять параметров, а clippy считает подозрительными функции
 // длиннее семи. Параметры системы Bevy это список того, что она читает
 // и пишет, поэтому проверка здесь выключена, как
 // у `selection_drag::select_with_mouse`.
 #[allow(clippy::too_many_arguments)]
-pub fn order_move(
+pub fn give_orders(
     buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    drawn_units: DrawnUnits,
     cursor_ground: Res<CursorGround>,
     pointer_over_ui: Res<PointerOverUi>,
     ground: Res<GroundRect>,
@@ -108,15 +138,6 @@ pub fn order_move(
         // Кликнули по отладочному окну, а не по земле под ним.
         return;
     }
-    let point = match cursor_ground.point {
-        Some(point) => point,
-        // Курсор не над землёй: показывать некуда.
-        None => return,
-    };
-    if !crate::terrain::contains(&ground, point) {
-        // Точка за краем карты.
-        return;
-    }
     let units = own_units(&selection.units, &sim_world.world.units);
     if units.is_empty() {
         // Приказывать некому. Маркер без приказа врал бы, что кто-то
@@ -124,22 +145,34 @@ pub fn order_move(
         return;
     }
 
-    let target = sim_point(point);
+    let enemy = enemy_under_cursor(cursor_ground.ray, &drawn_units, &sim_world.world.units);
+    let (command, point) = match enemy {
+        Some((target, point)) => (Command::Attack { units, target }, point),
+        None => {
+            let point = match cursor_ground.point {
+                Some(point) => point,
+                // Курсор не над землёй: показывать некуда.
+                None => return,
+            };
+            if !crate::terrain::contains(&ground, point) {
+                // Точка за краем карты.
+                return;
+            }
+            let with_attack = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+            (ground_command(units, sim_point(point), with_attack), point)
+        }
+    };
+    let is_attack = match &command {
+        Command::Attack { .. } | Command::AttackMove { .. } => true,
+        Command::MoveTo { .. }
+        | Command::MoveGroup { .. }
+        | Command::SpawnUnit { .. }
+        | Command::SetGameData(_) => false,
+    };
+
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе
     // команда ждёт в очереди, пока время не пойдёт.
     let tick = sim_world.world.tick;
-    let command = if units.len() == 1 {
-        // Один юнит едет ровно в точку клика.
-        Command::MoveTo {
-            unit: units[0],
-            target,
-        }
-    } else {
-        // Группа: один приказ на всех. Список попадает в очередь команд
-        // и в хеш мира как есть, поэтому список выделения упорядочен
-        // (`selection_drag::units_in_rect`).
-        Command::MoveGroup { units, target }
-    };
     sim_world.world.schedule_command(tick, command);
 
     // Прогон сценария с этого момента расходится с прогоном без окна:
@@ -152,12 +185,31 @@ pub fn order_move(
     // Симуляция применит команды только на ближайшем тике.
     order_marker.point = Some(point);
     order_marker.age = 0.0;
+    order_marker.is_attack = is_attack;
+}
+
+/// Приказ для клика по земле. Список юнитов не пуст.
+fn ground_command(units: Vec<UnitId>, target: Vec2Fixed, with_attack: bool) -> Command {
+    if with_attack {
+        Command::AttackMove { units, target }
+    } else if units.len() == 1 {
+        // Один юнит едет ровно в точку клика.
+        Command::MoveTo {
+            unit: units[0],
+            target,
+        }
+    } else {
+        // Группа: один приказ на всех. Список попадает в очередь команд
+        // и в хеш мира как есть, поэтому список выделения упорядочен
+        // (`selection_drag::units_in_rect`).
+        Command::MoveGroup { units, target }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit_view::{fixed_to_f32, world_position};
+    use crate::unit_view::fixed_to_f32;
     use sim::unit::Unit;
 
     #[test]
@@ -244,19 +296,20 @@ mod tests {
         SimWorld { world }
     }
 
-    /// Приложение Bevy без окна: мир из пяти юнитов и система `order_move`.
+    /// Приложение Bevy без окна: мир из пяти юнитов и система `give_orders`.
     /// Точку под курсором и выделение тест задаёт сам.
     fn test_app(point: Option<Vec3>, selected: Vec<UnitId>) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(CursorGround { ray: None, point })
             .insert_resource(Selection { units: selected })
             .insert_resource(test_world())
             .insert_resource(crate::terrain::ground_rect(&test_map()))
             .init_resource::<OrderMarker>()
             .init_resource::<PointerOverUi>()
-            .add_systems(Update, order_move);
+            .add_systems(Update, give_orders);
         app
     }
 
@@ -377,6 +430,92 @@ mod tests {
                 target: click_target(),
             }]
         );
+    }
+
+    /// Куб юнита `id`, стоящий на месте.
+    fn view_at(id: UnitId, at: Vec3) -> UnitView {
+        UnitView {
+            id,
+            previous: at,
+            current: at,
+        }
+    }
+
+    /// Делает юнита `id` врагом, ставит его куб в `at` и направляет луч
+    /// курсора на куб сверху.
+    fn put_enemy_under_the_cursor(app: &mut App, id: UnitId, at: Vec3) {
+        let mut sim_world = app.world_mut().resource_mut::<SimWorld>();
+        let unit = sim_world.world.units.get_mut(id).expect("юнит есть");
+        unit.side = crate::player::ENEMY_SIDE;
+        app.world_mut()
+            .spawn((view_at(id, at), Transform::from_translation(at)));
+        let above = at + Vec3::Y * 50.0;
+        app.world_mut().resource_mut::<CursorGround>().ray = Some(Ray3d::new(above, Dir3::NEG_Y));
+    }
+
+    #[test]
+    fn right_click_on_an_enemy_orders_an_attack() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1], ids[3]]);
+        put_enemy_under_the_cursor(&mut app, ids[4], Vec3::new(8.0, 1.0, -3.0));
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(
+            queued_commands(&app),
+            vec![Command::Attack {
+                units: vec![ids[1], ids[3]],
+                target: ids[4],
+            }]
+        );
+        let marker = app.world().resource::<OrderMarker>();
+        assert!(marker.is_attack);
+        // Юнит 4 стоит в (32, 32): маркер там.
+        assert_eq!(
+            marker.point,
+            Some(world_position(Vec2Fixed::from_ints(32, 32)))
+        );
+    }
+
+    #[test]
+    fn right_click_on_a_friend_in_front_of_an_enemy_is_a_plain_move() {
+        let ids = unit_ids();
+        let mut app = test_app(Some(CLICK), vec![ids[1]]);
+        let at = Vec3::new(8.0, 1.0, -3.0);
+        put_enemy_under_the_cursor(&mut app, ids[4], at);
+        let friend = view_at(ids[2], at);
+        let above = Transform::from_translation(at + Vec3::Y * 10.0);
+        app.world_mut().spawn((friend, above));
+        frame_with_button(&mut app, MouseButton::Right);
+        assert_eq!(
+            queued_commands(&app),
+            vec![Command::MoveTo {
+                unit: ids[1],
+                target: click_target(),
+            }]
+        );
+        assert!(!app.world().resource::<OrderMarker>().is_attack);
+    }
+
+    #[test]
+    fn right_click_on_the_ground_with_ctrl_is_an_attack_move() {
+        for key in [KeyCode::ControlLeft, KeyCode::ControlRight] {
+            for selected in [vec![0], vec![1, 3]] {
+                let ids = unit_ids();
+                let units: Vec<UnitId> = selected.iter().map(|number| ids[*number]).collect();
+                let mut app = test_app(Some(CLICK), units.clone());
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(key);
+                frame_with_button(&mut app, MouseButton::Right);
+                assert_eq!(
+                    queued_commands(&app),
+                    vec![Command::AttackMove {
+                        units,
+                        target: click_target(),
+                    }]
+                );
+                assert!(app.world().resource::<OrderMarker>().is_attack);
+            }
+        }
     }
 
     #[test]
@@ -513,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn next_order_moves_the_marker_and_makes_it_fresh_again() {
+    fn next_give_orderss_the_marker_and_makes_it_fresh_again() {
         let mut app = test_app(Some(CLICK), unit_ids());
         put_old_marker(&mut app, Vec3::new(-4.0, 0.0, 2.0));
         frame_with_button(&mut app, MouseButton::Right);

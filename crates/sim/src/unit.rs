@@ -12,6 +12,7 @@
 //! освобождали. У нового жильца поколение другое, и старый идентификатор
 //! перестаёт подходить.
 
+use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
 use crate::vec2::Vec2Fixed;
@@ -53,6 +54,37 @@ impl Side {
             Side::Second => hasher.write_u8(1),
         }
     }
+}
+
+/// Что юнит делает.
+///
+/// Всё, что нужно только в одном состоянии, лежит внутри него: «едет
+/// по приказу, но с постом» записать нельзя.
+///
+/// Пост это точка, где юнит должен стоять: где он появился или куда
+/// приехал. Сбитый с поста возвращается (`post_return.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnitState {
+    /// Стоит. Пути нет.
+    Standing { post: Vec2Fixed },
+    /// Едет по приказу. Путь пуст, только пока его ищет очередь запросов
+    /// (`path_queue.rs`).
+    Moving,
+    /// Едет обратно на пост, с которого его столкнули. Путь пуст, только
+    /// пока очередь ищет обход.
+    Returning { post: Vec2Fixed },
+    /// Едет по приказу «иди с атакой»: как `Moving`, но встанет, когда
+    /// враг окажется на дальности оружия (`attack.rs`).
+    AttackMoving,
+    /// Атакует юнита `target`. Путь пуст: стоит лицом к цели. Не пуст:
+    /// едет к ней.
+    Attacking {
+        target: UnitId,
+        /// Куда ехать, когда врагов на дальности не останется: юнит шёл
+        /// с атакой. `None`: приказано атаковать именно эту цель, юнит
+        /// едет за ней.
+        goal: Option<Vec2Fixed>,
+    },
 }
 
 /// Идентификатор юнита. Поля открыты: подделанный идентификатор безвреден
@@ -103,11 +135,10 @@ pub struct Unit {
     /// группа из одного юнита. Соседи с одним номером меняются местами
     /// (`place_swap.rs`).
     pub group_order: Option<u32>,
-    /// Пост: точка, где юнит должен стоять. Это место, где он появился
-    /// или куда приехал. Сбитый с поста возвращается (`post_return.rs`).
-    /// `None`: юнит едет по приказу или ждёт путь, поста пока нет.
-    /// Пост есть, а путь не пуст: юнит возвращается.
-    pub post: Option<Vec2Fixed>,
+    /// Что юнит делает. Путь (`path`) говорит, как он при этом едет.
+    pub state: UnitState,
+    /// Как давно юнит не продвигается: см. `blocked_stop.rs`.
+    pub progress: Progress,
     /// Чей это юнит. Не меняется, пока юнит жив.
     pub side: Side,
     /// Сколько здоровья осталось: от 1 до `UnitStats::max_health` своего
@@ -124,6 +155,24 @@ impl Unit {
         self.path.last().copied()
     }
 
+    /// Отправляет юнита по приказу вдоль `path`. Прежний пост забыт:
+    /// теперь место юнита в конце этого пути.
+    pub fn drive_along(&mut self, path: Vec<Vec2Fixed>) {
+        self.path = path;
+        self.state = UnitState::Moving;
+        self.progress = Progress::starting_at(self.position);
+    }
+
+    /// Юнит бросает всё и встаёт там, где он есть: теперь его пост здесь.
+    pub fn stand_here(&mut self) {
+        self.path.clear();
+        self.speed = Fixed::ZERO;
+        self.state = UnitState::Standing {
+            post: self.position,
+        };
+        self.progress = Progress::starting_at(self.position);
+    }
+
     /// Записывает юнит в хеш мира.
     pub fn hash_into(&self, hasher: &mut StateHasher) {
         // Структуры разбираются на поля целиком. Если в `Unit`, `UnitId`
@@ -138,7 +187,8 @@ impl Unit {
             radius,
             path,
             group_order,
-            post,
+            state,
+            progress,
             side,
             health,
         } = self;
@@ -184,15 +234,49 @@ impl Unit {
                 hasher.write_u32(*number);
             }
         }
-        // Так же и пост: точка (0, 0) это не «поста нет».
-        match post {
-            None => hasher.write_u8(0),
-            Some(Vec2Fixed { x, y }) => {
-                hasher.write_u8(1);
+        // Номера состояний часть формата хеша, как номера видов.
+        match state {
+            UnitState::Standing {
+                post: Vec2Fixed { x, y },
+            } => {
+                hasher.write_u8(0);
                 hasher.write_i64(x.raw());
                 hasher.write_i64(y.raw());
             }
+            UnitState::Moving => hasher.write_u8(1),
+            UnitState::Returning {
+                post: Vec2Fixed { x, y },
+            } => {
+                hasher.write_u8(2);
+                hasher.write_i64(x.raw());
+                hasher.write_i64(y.raw());
+            }
+            UnitState::AttackMoving => hasher.write_u8(3),
+            UnitState::Attacking {
+                target: UnitId { index, generation },
+                goal,
+            } => {
+                hasher.write_u8(4);
+                hasher.write_u32(*index);
+                hasher.write_u32(*generation);
+                // Точка (0, 0) это не «точки нет».
+                match goal {
+                    None => hasher.write_u8(0),
+                    Some(Vec2Fixed { x, y }) => {
+                        hasher.write_u8(1);
+                        hasher.write_i64(x.raw());
+                        hasher.write_i64(y.raw());
+                    }
+                }
+            }
         }
+        let Progress {
+            from: Vec2Fixed { x, y },
+            ticks,
+        } = *progress;
+        hasher.write_i64(x.raw());
+        hasher.write_i64(y.raw());
+        hasher.write_u32(ticks);
         side.hash_into(hasher);
         hasher.write_u32(*health);
     }

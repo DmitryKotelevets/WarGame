@@ -43,7 +43,7 @@ use crate::group_request::{GroupRequest, GroupWork};
 use crate::hash::StateHasher;
 use crate::map::{CellCoord, Map};
 use crate::pathfinding::{PathSearch, SearchStep};
-use crate::unit::UnitId;
+use crate::unit::{UnitId, UnitState};
 use crate::unit_path::{connect_ends, points_from_cells};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -186,7 +186,7 @@ impl PathQueue {
 
     /// Убирает юнит из запроса, в котором он ждёт. Запрос, где больше
     /// никого не осталось, уходит из очереди.
-    fn forget_unit(&mut self, unit: UnitId) {
+    pub fn forget_unit(&mut self, unit: UnitId) {
         for index in 0..self.requests.len() {
             let nobody_waits = match &mut self.requests[index] {
                 Waiting::Unit(request) => request.unit == unit,
@@ -432,6 +432,16 @@ fn serve_unit(world: &mut World, request: PathRequest, cells_left: &mut u32) -> 
             // Цель в стене или до неё не дойти. Юнит остаётся
             // стоять: путь у него уже очищен приказом
             // или запросом обхода.
+            match unit.state {
+                // Приказ не выполнить: место юнита теперь здесь.
+                UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => {
+                    unit.stand_here();
+                }
+                // Пост не забыт: юнит попробует вернуться снова.
+                UnitState::Returning { post } | UnitState::Standing { post } => {
+                    unit.state = UnitState::Standing { post };
+                }
+            }
             world.path_queue.remove(0);
             Served::Done
         }

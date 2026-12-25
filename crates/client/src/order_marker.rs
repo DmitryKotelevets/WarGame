@@ -4,7 +4,7 @@
 //! тика симуляции: между кликом и первым движением юнита проходит
 //! до 33 мс, и без отклика управление ощущается вязким. Поэтому маркер
 //! рисуется по точке клика, а не по состоянию мира. Ставит его
-//! `orders::order_move`, когда приказ действительно отдан.
+//! `orders::give_orders`, когда приказ действительно отдан.
 //!
 //! Кольцо за полсекунды сжимается к точке клика и исчезает: видно
 //! и место, и момент приказа. Маркер один: новый приказ заменяет прежний.
@@ -33,6 +33,9 @@ const END_RADIUS: f32 = 0.3;
 /// Цвет маркера: тот же зелёный, что у колец выделения.
 const MARKER_COLOR: Color = Color::srgb(0.2, 1.0, 0.3);
 
+/// Цвет маркера приказов атаки.
+const ATTACK_COLOR: Color = Color::srgb(1.0, 0.25, 0.15);
+
 /// Маркер последнего приказа.
 #[derive(Resource, Default)]
 pub struct OrderMarker {
@@ -41,6 +44,8 @@ pub struct OrderMarker {
     /// Сколько секунд маркер уже виден. Имеет смысл, только пока
     /// `point` задан.
     pub age: f32,
+    /// Приказ был атаковать или идти с атакой: маркер красный.
+    pub is_attack: bool,
 }
 
 /// Радиус кольца для маркера такого возраста (секунды). Равномерно
@@ -54,7 +59,7 @@ pub fn marker_radius(age: f32) -> Option<f32> {
     Some(START_RADIUS + (END_RADIUS - START_RADIUS) * fraction)
 }
 
-/// Рисует маркер. Работает каждый кадр сразу после `orders::order_move`
+/// Рисует маркер. Работает каждый кадр сразу после `orders::give_orders`
 /// и до `age`: в кадре клика маркер виден в полном размере.
 pub fn draw(order_marker: Res<OrderMarker>, sim_world: Res<SimWorld>, mut gizmos: Gizmos) {
     let point = match order_marker.point {
@@ -68,7 +73,12 @@ pub fn draw(order_marker: Res<OrderMarker>, sim_world: Res<SimWorld>, mut gizmos
     };
 
     let ring = ring_on_ground(&sim_world.world.map, point, radius);
-    gizmos.linestrip(ring, MARKER_COLOR);
+    let color = if order_marker.is_attack {
+        ATTACK_COLOR
+    } else {
+        MARKER_COLOR
+    };
+    gizmos.linestrip(ring, color);
 }
 
 /// Старит маркер на время кадра и убирает его, когда жизнь кончилась.

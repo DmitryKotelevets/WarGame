@@ -19,7 +19,7 @@
 
 use crate::command::Command;
 use crate::path_queue::Waiting;
-use crate::unit::{Side, Unit, UnitId, UnitKind};
+use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -83,6 +83,18 @@ pub fn world_dump(world: &World) -> String {
                     point_text(*target)
                 ));
             }
+            Command::Attack { units, target } => text.push_str(&format!(
+                "  tick {}: group of {} attacks {}\n",
+                scheduled.tick.raw(),
+                units.len(),
+                unit_name(*target)
+            )),
+            Command::AttackMove { units, target } => text.push_str(&format!(
+                "  tick {}: attack-move group of {} to {}\n",
+                scheduled.tick.raw(),
+                units.len(),
+                point_text(*target)
+            )),
             Command::SpawnUnit {
                 kind,
                 side,
@@ -203,6 +215,26 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
                     ));
                 }
             }
+            Command::Attack { units, target } => {
+                if units.contains(&unit.id) {
+                    command_lines.push(format!(
+                        "  tick {}: attack {} with a group of {}\n",
+                        scheduled.tick.raw(),
+                        unit_name(*target),
+                        units.len()
+                    ));
+                }
+            }
+            Command::AttackMove { units, target } => {
+                if units.contains(&unit.id) {
+                    command_lines.push(format!(
+                        "  tick {}: attack-move with a group of {} to {}\n",
+                        scheduled.tick.raw(),
+                        units.len(),
+                        point_text(*target)
+                    ));
+                }
+            }
             Command::SpawnUnit {
                 kind: _,
                 side: _,
@@ -259,21 +291,27 @@ fn place_text(world: &World, point: Vec2Fixed) -> String {
     }
 }
 
-/// Чем юнит занят: едет, ждёт путь или стоит.
+/// Чем юнит занят: состояние и, если он едет, куда.
 fn activity_text(world: &World, unit: &Unit) -> String {
-    match unit.destination() {
-        Some(destination) => format!(
-            "moving to {}, {}",
+    let doing = match unit.state {
+        // У стоящего и у едущего по приказу слова прежние, со времён,
+        // когда состояния ещё не было.
+        UnitState::Standing { .. } => return "standing".to_string(),
+        UnitState::Moving => "moving".to_string(),
+        UnitState::Returning { .. } => "returning".to_string(),
+        UnitState::AttackMoving => "attack-moving".to_string(),
+        UnitState::Attacking { target, .. } => format!("attacking {}", unit_name(target)),
+    };
+    let is_waiting = world.path_queue.waiting_units().contains(&unit.id);
+    match (unit.state, unit.destination()) {
+        (_, Some(destination)) => format!(
+            "{doing} to {}, {}",
             point_text(destination),
             count_text(unit.path.len(), "path point")
         ),
-        None => {
-            if world.path_queue.waiting_units().contains(&unit.id) {
-                "waiting for a path".to_string()
-            } else {
-                "standing".to_string()
-            }
-        }
+        (UnitState::Moving, None) if is_waiting => "waiting for a path".to_string(),
+        (_, None) if is_waiting => format!("{doing}, waiting for a path"),
+        (_, None) => doing,
     }
 }
 
@@ -423,13 +461,90 @@ mod tests {
     fn several_path_points_are_counted_in_the_plural() {
         let mut world = World::new(1, Map::new(8, 8));
         let id = world.units.spawn(point(1, 1));
-        world.units.get_mut(id).expect("юнит есть").path =
-            vec![point(3, 3), point(5, 3), point(7, 7)];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит есть")
+            .drive_along(vec![point(3, 3), point(5, 3), point(7, 7)]);
         let dump = world_dump(&world);
         assert!(
             dump.contains("moving to (7.0000, 7.0000), 3 path points, side first, health 40\n"),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn every_state_has_its_own_words() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(1, 1));
+        let enemy = world.units.spawn(point(11, 11));
+        let attacking = UnitState::Attacking {
+            target: enemy,
+            goal: None,
+        };
+        let post = point(1, 1);
+        for (state, words) in [
+            (UnitState::Returning { post }, "returning"),
+            (UnitState::AttackMoving, "attack-moving"),
+            (attacking, "attacking unit 1 gen 0"),
+        ] {
+            let unit = world.units.get_mut(id).expect("юнит есть");
+            unit.drive_along(vec![point(7, 7)]);
+            unit.state = state;
+            let text = activity_text(&world, unit_of(&world, id));
+            let expected = format!("{words} to (7.0000, 7.0000), 1 path point");
+            assert_eq!(text, expected);
+
+            let unit = world.units.get_mut(id).expect("юнит есть");
+            unit.path.clear();
+            assert_eq!(activity_text(&world, unit_of(&world, id)), words);
+            world.path_queue.add(crate::path_queue::PathRequest {
+                unit: id,
+                target: point(7, 7),
+                after: Vec::new(),
+            });
+            let text = activity_text(&world, unit_of(&world, id));
+            assert_eq!(text, format!("{words}, waiting for a path"));
+            world.path_queue.forget_unit(id);
+        }
+    }
+
+    #[test]
+    fn attack_commands_in_the_queue() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let first = world.units.spawn(point(1, 1));
+        let second = world.units.spawn(point(1, 5));
+        let tick = Tick::from_raw(4);
+        let attack = Command::Attack {
+            units: vec![first],
+            target: second,
+        };
+        let attack_move = Command::AttackMove {
+            units: vec![first, second],
+            target: point(9, 9),
+        };
+        world.schedule_command(tick, attack);
+        world.schedule_command(tick, attack_move);
+
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(
+                "  tick 4: group of 1 attacks unit 1 gen 0\n\
+                 \x20 tick 4: attack-move group of 2 to (9.0000, 9.0000)\n"
+            ),
+            "{dump}"
+        );
+        let dump = unit_dump(&world, unit_of(&world, first));
+        assert!(
+            dump.contains(
+                "  tick 4: attack unit 1 gen 0 with a group of 1\n\
+                 \x20 tick 4: attack-move with a group of 2 to (9.0000, 9.0000)\n"
+            ),
+            "{dump}"
+        );
+        // Цели приказ не отдан, в её дампе только второй.
+        let dump = unit_dump(&world, unit_of(&world, second));
+        assert!(!dump.contains("attack unit"), "{dump}");
     }
 
     #[test]
@@ -609,7 +724,11 @@ mod tests {
     fn unit_with_a_path_lists_every_point() {
         let mut world = World::new(1, Map::new(8, 8));
         let id = world.units.spawn(point(1, 1));
-        world.units.get_mut(id).expect("юнит есть").path = vec![point(3, 3), point(7, 7)];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит есть")
+            .drive_along(vec![point(3, 3), point(7, 7)]);
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(
             dump.contains(
@@ -621,7 +740,11 @@ mod tests {
             "{dump}"
         );
 
-        world.units.get_mut(id).expect("юнит есть").path = vec![point(3, 3)];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит есть")
+            .drive_along(vec![point(3, 3)]);
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(
             dump.contains("path 1 point\n  (3.0000, 3.0000)\n"),

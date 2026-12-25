@@ -12,6 +12,8 @@
 //! at 2 move 0 10 -20    # на тике 2 юнит номер 0 получает «иди в (10, -20)»
 //! at 5 group 40 30 0 2-4 # на тике 5 юниты 0, 2, 3, 4 получают один
 //!                        # групповой приказ «идите в (40, 30)»
+//! at 6 attack 4 0-2       # юниты 0, 1, 2 получают «атакуйте юнита 4»
+//! at 6 attack_move 40 30 0-2 # они же: «идите с атакой в (40, 30)»
 //! at 7 spawn 20 30 vehicle # на тике 7 в точке (20, 30) создаётся техника
 //! ```
 //!
@@ -19,6 +21,8 @@
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
 //! подряд можно записать диапазоном `A-B`, оба конца входят. Хотя бы один
 //! юнит нужен. Повторы не запрещены: их пропускает сама симуляция.
+//! Так же записан список в `attack` и `attack_move`. Атаковать своего
+//! не ошибка сценария: такой приказ симуляция пропустит.
 //!
 //! В строке `unit` после координат может стоять вид: `infantry` или
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
@@ -32,7 +36,7 @@
 //! (`sim::spawn`); вид и сторона необязательны, как в строке `unit`. Точка в стене
 //! или вне карты не ошибка сценария: такую команду симуляция пропустит.
 //! Номера такой юнит не получает, и приказать ему из сценария нельзя:
-//! приказы `move` и `group` называют только юнитов из строк `unit`.
+//! приказы называют только юнитов из строк `unit`.
 //!
 //! Всё после `#` это комментарий. Порядок строк не важен, кроме строк
 //! `unit`: юниты получают номера 0, 1, 2... по порядку этих строк,
@@ -44,7 +48,7 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: семь видов строк не стоят
+//! Формат свой и разбирается вручную: девять видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
@@ -85,6 +89,15 @@ pub enum ScenarioAction {
     /// группы, станет `Command::MoveGroup`. Юниты в порядке строки,
     /// диапазоны уже раскрыты.
     MoveGroup {
+        units: Vec<usize>,
+        target: Vec2Fixed,
+    },
+    /// Строка `at <tick> attack <target> <units...>`: «атакуйте юнита»,
+    /// станет `Command::Attack`.
+    Attack { units: Vec<usize>, target: usize },
+    /// Строка `at <tick> attack_move <x> <y> <units...>`: «идите
+    /// с атакой», станет `Command::AttackMove`.
+    AttackMove {
         units: Vec<usize>,
         target: Vec2Fixed,
     },
@@ -192,6 +205,16 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     order_lines.push(line_number);
                     continue;
                 }
+                if words.len() >= 3 && words[2] == "attack" {
+                    orders.push(parse_attack_order(&words, line_number)?);
+                    order_lines.push(line_number);
+                    continue;
+                }
+                if words.len() >= 3 && words[2] == "attack_move" {
+                    orders.push(parse_attack_move_order(&words, line_number)?);
+                    order_lines.push(line_number);
+                    continue;
+                }
                 // Создание юнита тоже: вид в конце необязателен.
                 if words.len() >= 3 && words[2] == "spawn" {
                     orders.push(parse_spawn_order(&words, line_number)?);
@@ -256,6 +279,23 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     check_unit_exists("group", *unit, units.len(), *line_number)?;
                 }
             }
+            ScenarioAction::Attack {
+                units: group,
+                target,
+            } => {
+                check_unit_exists("attack", *target, units.len(), *line_number)?;
+                for unit in group {
+                    check_unit_exists("attack", *unit, units.len(), *line_number)?;
+                }
+            }
+            ScenarioAction::AttackMove {
+                units: group,
+                target: _,
+            } => {
+                for unit in group {
+                    check_unit_exists("attack_move", *unit, units.len(), *line_number)?;
+                }
+            }
             ScenarioAction::Spawn {
                 position: _,
                 kind: _,
@@ -289,8 +329,60 @@ fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder
     let x = parse_coordinate(words[3], line_number)?;
     let y = parse_coordinate(words[4], line_number)?;
 
+    let units = parse_unit_list(&words[5..], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::MoveGroup {
+            units,
+            target: Vec2Fixed::from_ints(x, y),
+        },
+    })
+}
+
+/// Строка `at <tick> attack <target> <units...>`, уже разбитая на слова.
+fn parse_attack_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() < 5 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> attack <target> <units...>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let target = parse_unit_number(words[3], line_number)?;
+    let units = parse_unit_list(&words[4..], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::Attack { units, target },
+    })
+}
+
+/// Строка `at <tick> attack_move <x> <y> <units...>`, уже разбитая
+/// на слова.
+fn parse_attack_move_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() < 6 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> attack_move <x> <y> <units...>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let x = parse_coordinate(words[3], line_number)?;
+    let y = parse_coordinate(words[4], line_number)?;
+    let units = parse_unit_list(&words[5..], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::AttackMove {
+            units,
+            target: Vec2Fixed::from_ints(x, y),
+        },
+    })
+}
+
+/// Список юнитов приказа: номера и диапазоны `A-B`, уже раскрытые.
+fn parse_unit_list(words: &[&str], line_number: usize) -> Result<Vec<usize>, String> {
     let mut units = Vec::new();
-    for word in &words[5..] {
+    for word in words {
         // `split_once` делит слово по первому дефису на две части;
         // `None`: дефиса нет, это один номер.
         match word.split_once('-') {
@@ -310,14 +402,7 @@ fn parse_group_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder
             }
         }
     }
-
-    Ok(ScenarioOrder {
-        tick: Tick::from_raw(tick),
-        action: ScenarioAction::MoveGroup {
-            units,
-            target: Vec2Fixed::from_ints(x, y),
-        },
-    })
+    Ok(units)
 }
 
 /// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`, уже разбитая
@@ -393,7 +478,7 @@ fn parse_unit_number(word: &str, line_number: usize) -> Result<usize, String> {
     }
 }
 
-/// Ошибка, если приказ вида `kind` (`move` или `group`) называет юнит
+/// Ошибка, если приказ вида `kind` (слово из строки `at`) называет юнит
 /// с номером, которого в сценарии нет.
 fn check_unit_exists(
     kind: &str,
@@ -781,6 +866,8 @@ mod tests {
         match &scenario.orders[0].action {
             ScenarioAction::MoveGroup { units, target: _ } => units.clone(),
             ScenarioAction::Move { .. } => panic!("ожидался групповой приказ"),
+            ScenarioAction::Attack { .. } => panic!("ожидался групповой приказ"),
+            ScenarioAction::AttackMove { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::Spawn { .. } => panic!("ожидался групповой приказ"),
         }
     }
@@ -829,6 +916,8 @@ mod tests {
             match &order.action {
                 ScenarioAction::Move { .. } => kinds.push("move"),
                 ScenarioAction::MoveGroup { .. } => kinds.push("group"),
+                ScenarioAction::Attack { .. } => kinds.push("attack"),
+                ScenarioAction::AttackMove { .. } => kinds.push("attack_move"),
                 ScenarioAction::Spawn { .. } => kinds.push("spawn"),
             }
         }
@@ -882,6 +971,63 @@ mod tests {
         let scenario = parse_scenario(&text).expect("сценарий правильный");
         assert_eq!(scenario.orders.len(), 1);
         scenario.orders[0].clone()
+    }
+
+    #[test]
+    fn attack_lines_are_parsed() {
+        let order_of = |line: &str| {
+            let scenario = parse_scenario(&with_five_units(line)).expect("сценарий правильный");
+            assert_eq!(scenario.orders.len(), 1);
+            scenario.orders[0].clone()
+        };
+        assert_eq!(
+            order_of("at 6 attack 4 0-2"),
+            ScenarioOrder {
+                tick: Tick::from_raw(6),
+                action: ScenarioAction::Attack {
+                    units: vec![0, 1, 2],
+                    target: 4,
+                },
+            }
+        );
+        assert_eq!(
+            order_of("at 7 attack_move 40 -30 3 1"),
+            ScenarioOrder {
+                tick: Tick::from_raw(7),
+                action: ScenarioAction::AttackMove {
+                    units: vec![3, 1],
+                    target: Vec2Fixed::from_ints(40, -30),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn attack_line_errors_name_the_line() {
+        for (line, message) in [
+            (
+                "at 0 attack 4",
+                "line 9: expected 'at <tick> attack <target> <units...>'",
+            ),
+            (
+                "at 0 attack_move 5 5",
+                "line 9: expected 'at <tick> attack_move <x> <y> <units...>'",
+            ),
+            (
+                "at 0 attack 5 0",
+                "line 9: attack refers to unit 5, but the scenario has 5 units",
+            ),
+            (
+                "at 0 attack 0 4-5",
+                "line 9: attack refers to unit 5, but the scenario has 5 units",
+            ),
+            (
+                "at 0 attack_move 1 1 5",
+                "line 9: attack_move refers to unit 5, but the scenario has 5 units",
+            ),
+        ] {
+            assert_eq!(error_of(&with_five_units(line)), message);
+        }
     }
 
     #[test]
@@ -939,6 +1085,8 @@ mod tests {
             kinds.push(match &order.action {
                 ScenarioAction::Move { .. } => "move",
                 ScenarioAction::MoveGroup { .. } => "group",
+                ScenarioAction::Attack { .. } => "attack",
+                ScenarioAction::AttackMove { .. } => "attack_move",
                 ScenarioAction::Spawn { .. } => "spawn",
             });
         }

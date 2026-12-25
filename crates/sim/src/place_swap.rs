@@ -30,7 +30,7 @@ use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::movement::skip_clearance;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::{UNIT_RADIUS, Unit, UnitId};
+use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::wide_way::is_wide_way_clear;
 use crate::world::World;
@@ -87,8 +87,17 @@ pub fn swap_places(world: &mut World, grid: &SpatialGrid) {
 
             let first_route = route(first);
             let second_route = route(second);
-            send_along(world, first_id, second_route);
-            send_along(world, second_id, first_route);
+            // Приказ у группы один, но один из двоих может уже стоять.
+            // Поэтому вид приказа узнаётся по тому, кто ещё едет.
+            let is_attack_move =
+                first.state == UnitState::AttackMoving || second.state == UnitState::AttackMoving;
+            let state = if is_attack_move {
+                UnitState::AttackMoving
+            } else {
+                UnitState::Moving
+            };
+            send_along(world, first_id, second_route, state);
+            send_along(world, second_id, first_route, state);
         }
     }
 }
@@ -98,6 +107,11 @@ fn should_swap(map: &Map, first: &Unit, second: &Unit) -> bool {
     // У первого номер приказа есть: юниты без группы в обход не попали.
     // Поэтому равенство номеров значит и то, что второй в группе.
     if first.group_order != second.group_order {
+        return false;
+    }
+    // Атакующий занял позицию у цели и никуда не едет, отдавать ему
+    // нечего.
+    if is_attacking(first) || is_attacking(second) {
         return false;
     }
     // Двое стоящих друг другу не мешают.
@@ -119,6 +133,16 @@ fn should_swap(map: &Map, first: &Unit, second: &Unit) -> bool {
     // начало видно, с тем же зазором, с каким движение снимает точки.
     is_wide_way_clear(map, first.position, route_start(second), skip_clearance())
         && is_wide_way_clear(map, second.position, route_start(first), skip_clearance())
+}
+
+fn is_attacking(unit: &Unit) -> bool {
+    match unit.state {
+        UnitState::Attacking { .. } => true,
+        UnitState::Standing { .. }
+        | UnitState::Moving
+        | UnitState::Returning { .. }
+        | UnitState::AttackMoving => false,
+    }
 }
 
 /// Где юнит в итоге встанет: конец пути, а у стоящего там, где стоит.
@@ -150,13 +174,13 @@ fn route(unit: &Unit) -> Vec<Vec2Fixed> {
     }
 }
 
-/// Отправляет юнита по новому пути. Прежний пост (`Unit::post`) забыт:
-/// теперь место юнита в конце этого пути, а не там, где он стоял.
-fn send_along(world: &mut World, id: UnitId, path: Vec<Vec2Fixed>) {
+/// Отправляет юнита по новому пути: теперь его место в конце этого пути,
+/// а не там, где он стоял.
+fn send_along(world: &mut World, id: UnitId, path: Vec<Vec2Fixed>, state: UnitState) {
     match world.units.get_mut(id) {
         Some(unit) => {
-            unit.path = path;
-            unit.post = None;
+            unit.drive_along(path);
+            unit.state = state;
         }
         None => panic!("swap_places: {id:?} was in the world a moment ago"),
     }
@@ -243,7 +267,9 @@ mod tests {
             for (id, path) in [(mover, vec![point(24, 10)]), (stander, vec![])] {
                 let unit = world.units.get_mut(id).expect("юнит только что создан");
                 unit.group_order = Some(0);
-                unit.path = path;
+                if !path.is_empty() {
+                    unit.drive_along(path);
+                }
             }
 
             for _ in 0..400 {
@@ -256,6 +282,38 @@ mod tests {
             assert!(unit(&world, mover).path.is_empty());
             assert!(unit(&world, stander).path.is_empty());
         }
+    }
+
+    #[test]
+    fn swap_keeps_the_kind_of_the_order_and_skips_attackers() {
+        for (mover_state, are_attack_moving) in
+            [(UnitState::Moving, false), (UnitState::AttackMoving, true)]
+        {
+            let mut world = flat_world();
+            let path = vec![point(20, 10)];
+            let mover = spawn_member(&mut world, point(10, 10), Some(0), path);
+            let stander = spawn_member(&mut world, point(12, 10), Some(0), vec![]);
+            world.units.get_mut(mover).expect("юнит есть").state = mover_state;
+            swap(&mut world);
+            for id in [mover, stander] {
+                let state = unit(&world, id).state;
+                assert_eq!(state == UnitState::AttackMoving, are_attack_moving);
+                assert_eq!(state == UnitState::Moving, !are_attack_moving);
+            }
+        }
+
+        // Стоящий занял позицию у цели: его место и дело не меняются.
+        let mut world = flat_world();
+        let path = vec![point(20, 10)];
+        let mover = spawn_member(&mut world, point(10, 10), Some(0), path.clone());
+        let stander = spawn_member(&mut world, point(12, 10), Some(0), vec![]);
+        world.units.get_mut(stander).expect("юнит есть").state = UnitState::Attacking {
+            target: mover,
+            goal: None,
+        };
+        swap(&mut world);
+        assert_eq!(unit(&world, mover).path, path);
+        assert!(unit(&world, stander).path.is_empty());
     }
 
     #[test]

@@ -15,10 +15,11 @@
 //!   а `remove_marked` в конце тика освобождает ячейки. Так все системы
 //!   одного тика видят один и тот же набор юнитов.
 
+use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::hash::StateHasher;
-use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind};
+use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
 use crate::unit_stats::reference_stats;
 use crate::vec2::Vec2Fixed;
 
@@ -120,7 +121,8 @@ impl UnitStore {
             radius: UNIT_RADIUS,
             path: Vec::new(),
             group_order: None,
-            post: Some(position),
+            state: UnitState::Standing { post: position },
+            progress: Progress::starting_at(position),
             side,
             health,
         });

@@ -14,6 +14,7 @@
 //! тика стоят в том порядке, в котором их поставили: порядок применения
 //! это часть правил игры, и он не должен зависеть от случая.
 
+use crate::attack::order_attack;
 use crate::formation::{assign_places, formation_points};
 use crate::game_data::{GameData, set_game_data};
 use crate::group_request::{GroupMember, GroupRequest};
@@ -21,7 +22,7 @@ use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::spawn::spawn_unit;
 use crate::tick::Tick;
-use crate::unit::{Side, UNIT_RADIUS, UnitId, UnitKind};
+use crate::unit::{Side, UNIT_RADIUS, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::push_out_of_walls;
 use crate::world::World;
@@ -42,6 +43,16 @@ pub enum Command {
     /// Порядок списка на результат не влияет, но в хеш входит. Юнит,
     /// которого уже нет, и повтор в списке пропускаются.
     MoveGroup {
+        units: Vec<UnitId>,
+        target: Vec2Fixed,
+    },
+    /// «Атакуйте этого»: каждый юнит едет за целью и встаёт на дальности
+    /// своего оружия. Своих, себя и того, кого уже нет, не атакуют:
+    /// приказ пропускается, как и у безоружного. Правила в `attack.rs`.
+    Attack { units: Vec<UnitId>, target: UnitId },
+    /// «Идите с атакой»: как `MoveGroup`, но юнит встаёт, когда враг
+    /// оказался на дальности, и едет дальше, когда врагов не осталось.
+    AttackMove {
         units: Vec<UnitId>,
         target: Vec2Fixed,
     },
@@ -179,18 +190,7 @@ impl CommandQueue {
                 }
                 Command::MoveGroup { units, target } => {
                     hasher.write_u8(1);
-                    // Сначала число юнитов, потом сами юниты: иначе
-                    // конец списка нельзя было бы отличить от точки.
-                    let unit_count = match u64::try_from(units.len()) {
-                        Ok(count) => count,
-                        Err(_) => panic!("CommandQueue: group size does not fit in u64"),
-                    };
-                    hasher.write_u64(unit_count);
-                    for unit in units {
-                        let UnitId { index, generation } = *unit;
-                        hasher.write_u32(index);
-                        hasher.write_u32(generation);
-                    }
+                    hash_units(units, hasher);
                     let Vec2Fixed { x, y } = *target;
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
@@ -214,6 +214,20 @@ impl CommandQueue {
                 Command::SetGameData(game_data) => {
                     hasher.write_u8(3);
                     game_data.hash_into(hasher);
+                }
+                Command::Attack { units, target } => {
+                    hasher.write_u8(4);
+                    hash_units(units, hasher);
+                    let UnitId { index, generation } = *target;
+                    hasher.write_u32(index);
+                    hasher.write_u32(generation);
+                }
+                Command::AttackMove { units, target } => {
+                    hasher.write_u8(5);
+                    hash_units(units, hasher);
+                    let Vec2Fixed { x, y } = *target;
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
                 }
             }
         }
@@ -261,6 +275,21 @@ impl Default for CommandQueue {
     }
 }
 
+/// Записывает в хеш список юнитов приказа. Сначала их число: иначе конец
+/// списка нельзя было бы отличить от того, что идёт за ним.
+fn hash_units(units: &[UnitId], hasher: &mut StateHasher) {
+    let unit_count = match u64::try_from(units.len()) {
+        Ok(count) => count,
+        Err(_) => panic!("CommandQueue: group size does not fit in u64"),
+    };
+    hasher.write_u64(unit_count);
+    for unit in units {
+        let UnitId { index, generation } = *unit;
+        hasher.write_u32(index);
+        hasher.write_u32(generation);
+    }
+}
+
 /// Система: применяет команды текущего тика. Первая в `World::step()`.
 pub fn apply_commands(world: &mut World) {
     let due = world.commands.take_due(world.tick);
@@ -272,11 +301,9 @@ pub fn apply_commands(world: &mut World) {
                     // а не сама команда: работа поиска на тик ограничена.
                     // Прежний путь отменяется сразу: пока новый не готов,
                     // юнит стоит, и поиск идёт от места, где он стоит.
-                    found.path.clear();
+                    found.drive_along(Vec::new());
                     // Приказ личный: из группы юнит вышел.
                     found.group_order = None;
-                    // И с поста снят: новый запомнится по приезде.
-                    found.post = None;
                     // Вплотную к стене корпус не встанет: точка
                     // отодвигается, иначе юнит ехал бы в неё вечно.
                     let target = push_out_of_walls(&world.map, target, UNIT_RADIUS);
@@ -291,7 +318,13 @@ pub fn apply_commands(world: &mut World) {
                     // Это обычный случай, а не ошибка, команда пропускается.
                 }
             },
-            Command::MoveGroup { units, target } => move_group(world, &units, target),
+            Command::MoveGroup { units, target } => {
+                move_group(world, &units, target, UnitState::Moving);
+            }
+            Command::Attack { units, target } => order_attack(world, &units, target),
+            Command::AttackMove { units, target } => {
+                move_group(world, &units, target, UnitState::AttackMoving);
+            }
             Command::SpawnUnit {
                 kind,
                 side,
@@ -304,8 +337,9 @@ pub fn apply_commands(world: &mut World) {
 }
 
 /// Применяет групповой приказ: каждому живому юниту из списка своё
-/// место вокруг `target` и один запрос пути на всю группу.
-fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
+/// место вокруг `target` и один запрос пути на всю группу. `state` это
+/// состояние в дороге: ехать просто или с атакой.
+fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed, state: UnitState) {
     // Кто едет и откуда. Погибшие между приказом и его тиком
     // пропускаются, как у `MoveTo`; повтор в списке тоже: второго места
     // юниту не нужно.
@@ -354,9 +388,9 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed) {
         };
         // Как у `MoveTo`: прежний путь отменяется, новый считает очередь
         // запросов.
-        unit.path.clear();
+        unit.drive_along(Vec::new());
+        unit.state = state;
         unit.group_order = group_order;
-        unit.post = None;
         group_members.push(GroupMember {
             unit: *id,
             place: assigned[number],
@@ -696,6 +730,43 @@ mod tests {
         // Порядок списка на результат приказа не влияет, но это разные
         // записи в очереди и в реплее.
         assert_ne!(base, hash_with(group(vec![id(1), id(0)], 5, 5)));
+    }
+
+    #[test]
+    fn attack_commands_hash_depends_on_everything_inside() {
+        let unit = |index, generation| UnitId { index, generation };
+        let attack = |units: &[UnitId], target| {
+            hash_with(Command::Attack {
+                units: units.to_vec(),
+                target,
+            })
+        };
+        let attack_move = |units: &[UnitId], x, y| {
+            hash_with(Command::AttackMove {
+                units: units.to_vec(),
+                target: Vec2Fixed::from_ints(x, y),
+            })
+        };
+        let pair = [unit(0, 0), unit(1, 0)];
+        let hashes = [
+            attack(&pair, unit(2, 0)),
+            attack(&pair, unit(3, 0)),
+            attack(&pair, unit(2, 1)),
+            attack(&pair[..1], unit(2, 0)),
+            attack_move(&pair, 5, 6),
+            attack_move(&pair, 6, 6),
+            attack_move(&pair, 5, 5),
+            attack_move(&pair[..1], 5, 6),
+            hash_with(Command::MoveGroup {
+                units: pair.to_vec(),
+                target: Vec2Fixed::from_ints(5, 6),
+            }),
+        ];
+        for first in 0..hashes.len() {
+            for second in (first + 1)..hashes.len() {
+                assert_ne!(hashes[first], hashes[second], "{first} и {second}");
+            }
+        }
     }
 
     #[test]

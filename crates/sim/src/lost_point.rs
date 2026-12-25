@@ -103,7 +103,11 @@ mod tests {
     fn world_with(kind: UnitKind, position: Vec2Fixed, path: &[Vec2Fixed]) -> (World, UnitId) {
         let mut world = World::new(0, map_with_a_wall());
         let id = world.units.spawn_kind(position, kind);
-        world.units.get_mut(id).expect("юнит создан").path = path.to_vec();
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .drive_along(path.to_vec());
         (world, id)
     }
 

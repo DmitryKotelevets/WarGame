@@ -20,6 +20,7 @@
 //!
 //! Проверка мир только читает, поэтому на хеш и детерминизм не влияет.
 
+use crate::unit::UnitState;
 use crate::world::World;
 
 /// Проверяет все инварианты мира. Нарушение это паника.
@@ -70,6 +71,29 @@ pub fn check_invariants(world: &World) {
             panic!("World: unit {id:?} waits for a path but already has one");
         }
     }
+
+    // Состояние и путь согласованы: стоящий никуда не едет, а едущий без
+    // пути ждёт его в очереди. Иначе юнит «едет» и не сдвинется никогда.
+    let waiting = path_queue.waiting_units();
+    for unit in units.iter() {
+        match unit.state {
+            UnitState::Standing { .. } => {
+                if !unit.path.is_empty() {
+                    panic!("invariant violated: standing unit {:?} has a path", unit.id);
+                }
+            }
+            UnitState::Moving | UnitState::AttackMoving | UnitState::Returning { .. } => {
+                if unit.path.is_empty() && !waiting.contains(&unit.id) {
+                    panic!(
+                        "invariant violated: unit {:?} is on its way without a path or a request",
+                        unit.id
+                    );
+                }
+            }
+            // Стоит на дальности или едет к цели: верно и то, и другое.
+            UnitState::Attacking { .. } => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +103,26 @@ mod tests {
     use crate::map::Map;
     use crate::tick::Tick;
     use crate::vec2::Vec2Fixed;
+
+    #[test]
+    #[should_panic(expected = "has a path")]
+    fn standing_unit_with_a_path_breaks_the_invariants() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.path = vec![Vec2Fixed::from_ints(5, 5)];
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "without a path or a request")]
+    fn moving_unit_without_a_path_or_a_request_breaks_the_invariants() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.state = UnitState::Moving;
+        check_invariants(&world);
+    }
 
     #[test]
     fn empty_world_passes() {

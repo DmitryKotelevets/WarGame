@@ -67,6 +67,17 @@ impl GameData {
         }
     }
 
+    /// Оружие вида. `None`: вид безоружен.
+    ///
+    /// Что номер оружия есть в списке, проверяет `check`.
+    pub fn weapon_of(&self, kind: UnitKind) -> Option<&WeaponStats> {
+        let WeaponId(number) = self.unit_stats(kind).weapon?;
+        match self.weapons.get(number as usize) {
+            Some(weapon) => Some(weapon),
+            None => panic!("GameData: weapon {number} of {kind:?} is not in the list"),
+        }
+    }
+
     /// Параметры юнита вида `kind`.
     pub fn unit_stats(&self, kind: UnitKind) -> &UnitStats {
         match kind {

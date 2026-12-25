@@ -237,7 +237,7 @@ mod tests {
             let id = units.spawn(*position);
             if let Some(target) = target {
                 let unit = units.get_mut(id).expect("юнит только что создан");
-                unit.path = vec![*target];
+                unit.drive_along(vec![*target]);
             }
         }
         units
@@ -558,8 +558,11 @@ mod tests {
             .units
             .spawn(Vec2Fixed::new(Fixed::from_int(13), height));
         // Путь записан напрямую: тест про шаг, а не про поиск пути.
-        world.units.get_mut(mover).expect("юнит создан").path =
-            vec![Vec2Fixed::new(Fixed::from_int(30), height)];
+        world
+            .units
+            .get_mut(mover)
+            .expect("юнит создан")
+            .drive_along(vec![Vec2Fixed::new(Fixed::from_int(30), height)]);
 
         world.step();
 

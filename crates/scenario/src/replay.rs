@@ -8,14 +8,16 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 18                # sim::SIM_VERSION на момент записи
-//! hash a13705726ed758f4     # хеш мира после последнего тика
+//! version 19                # sim::SIM_VERSION на момент записи
+//! hash ed9af92775932972     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
 //! unit 3 4 infantry first
 //! at 2 move 0 10 -20
 //! at 5 group 40 30 0 2 3 4
+//! at 6 attack 4 0 2
+//! at 6 attack_move 40 30 0 2
 //! at 7 spawn 20 30 vehicle second
 //! ```
 //!
@@ -101,13 +103,18 @@ pub fn write_replay(replay: &Replay) -> String {
             ScenarioAction::MoveGroup { units, target } => {
                 let x = whole_coordinate(target.x);
                 let y = whole_coordinate(target.y);
-                // Номера по одному, без диапазонов: реплей пишет ровно
-                // то, что было приказано, в том же порядке.
-                let mut numbers = Vec::new();
-                for unit in units {
-                    numbers.push(unit.to_string());
-                }
-                text.push_str(&format!("at {tick} group {x} {y} {}\n", numbers.join(" ")));
+                let numbers = unit_numbers(units);
+                text.push_str(&format!("at {tick} group {x} {y} {numbers}\n"));
+            }
+            ScenarioAction::Attack { units, target } => {
+                let numbers = unit_numbers(units);
+                text.push_str(&format!("at {tick} attack {target} {numbers}\n"));
+            }
+            ScenarioAction::AttackMove { units, target } => {
+                let x = whole_coordinate(target.x);
+                let y = whole_coordinate(target.y);
+                let numbers = unit_numbers(units);
+                text.push_str(&format!("at {tick} attack_move {x} {y} {numbers}\n"));
             }
             ScenarioAction::Spawn {
                 position,
@@ -125,6 +132,16 @@ pub fn write_replay(replay: &Replay) -> String {
     }
 
     text
+}
+
+/// Номера юнитов через пробел, по одному, без диапазонов: реплей пишет
+/// ровно то, что было приказано, в том же порядке.
+fn unit_numbers(units: &[usize]) -> String {
+    let mut numbers = Vec::new();
+    for unit in units {
+        numbers.push(unit.to_string());
+    }
+    numbers.join(" ")
 }
 
 /// Координата целым числом, как её хранит файл.
@@ -273,7 +290,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0xa137_0572_6ed7_58f4;
+    const TWO_UNITS_HASH: u64 = 0xed9a_f927_7593_2972;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
     /// оба сценария репозитория.
@@ -313,8 +330,8 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 18\n\
-             hash a13705726ed758f4\n\
+            "version 19\n\
+             hash ed9af92775932972\n\
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
@@ -420,7 +437,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("a13705726ed758f4"), "{message}");
+        assert!(message.contains("ed9af92775932972"), "{message}");
     }
 
     #[test]
@@ -503,7 +520,7 @@ mod tests {
         // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
         for word in [
             "2bf63f77",
-            "a13705726ed758f40",
+            "ed9af927759329720",
             "2bf63f77e1c6a86g",
             "+bf63f77e1c6a86d",
         ] {
@@ -565,6 +582,32 @@ mod tests {
     }
 
     /// Сценарий с групповым приказом: три юнита, диапазон в строке.
+    fn with_attacks() -> Scenario {
+        parse_scenario(
+            "seed 1\nticks 90\nmap maps/flat_64.txt\n\
+             unit 3 4\nunit 5 4\nunit 40 4 vehicle second\n\
+             at 1 attack 2 0-1\n\
+             at 50 attack_move 60 30 1 0\n",
+        )
+        .expect("сценарий правильный")
+    }
+
+    #[test]
+    fn attack_orders_survive_write_and_parse_and_pass_the_check() {
+        let replay = record(with_attacks(), &flat_map());
+        let text = write_replay(&replay);
+        assert!(
+            text.ends_with("at 1 attack 2 0 1\nat 50 attack_move 60 30 1 0\n"),
+            "{text}"
+        );
+        let parsed = parse_replay(&text).expect("реплей правильный");
+        assert_eq!(parsed, replay);
+        assert_eq!(
+            run_scenario(&parsed.scenario, &flat_map()).hash,
+            replay.hash
+        );
+    }
+
     fn with_group() -> Scenario {
         parse_scenario(
             "seed 7\nticks 120\nmap maps/flat_64.txt\n\

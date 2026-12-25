@@ -340,7 +340,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x236c_b944_d1a8_5271));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x6ea7_984e_ccd5_fb92));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -456,9 +456,8 @@ mod tests {
         // Цель выставлена до шага: в мире с командой юнит в этом же
         // тике уже делает первый шаг к цели.
         let unit = by_hand.units.get_mut(id).expect("юнит только что создан");
-        unit.path = vec![Vec2Fixed::from_ints(3, 4)];
         // Приказ ещё и снимает юнита с поста.
-        unit.post = None;
+        unit.drive_along(vec![Vec2Fixed::from_ints(3, 4)]);
         by_hand.step();
 
         assert_eq!(commanded.hash(), by_hand.hash());
@@ -482,7 +481,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xa137_0572_6ed7_58f4));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xed9a_f927_7593_2972));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

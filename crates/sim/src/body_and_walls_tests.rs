@@ -120,7 +120,11 @@ fn turn_that_drives_the_body_into_a_wall_is_replaced_by_the_straight_step() {
     // вправо не ведёт в стену центр, но ведёт корпус.
     let mover = world.units.spawn(Vec2Fixed::from_ints(10, 3));
     world.units.spawn(Vec2Fixed::from_ints(13, 3));
-    world.units.get_mut(mover).expect("юнит создан").path = vec![Vec2Fixed::from_ints(26, 3)];
+    world
+        .units
+        .get_mut(mover)
+        .expect("юнит создан")
+        .drive_along(vec![Vec2Fixed::from_ints(26, 3)]);
     world.step();
     // Прямой шаг в 1/4, а не короткий шаг скольжением вдоль стены.
     assert_eq!(unit(&world, mover).position, eighths(82, 24));
@@ -135,8 +139,15 @@ fn turning_point_stays_while_the_next_way_is_too_close_to_a_corner() {
     // при x = 1,25 дальше 1/2. Обе не задевают стену как тонкие.
     for (x, is_skipped) in [(16, false), (10, true)] {
         let id = world.units.spawn(eighths(x, 8));
-        world.units.get_mut(id).expect("юнит создан").path =
-            vec![Vec2Fixed::from_ints(1, 1), turn, Vec2Fixed::from_ints(5, 5)];
+        world
+            .units
+            .get_mut(id)
+            .expect("юнит создан")
+            .drive_along(vec![
+                Vec2Fixed::from_ints(1, 1),
+                turn,
+                Vec2Fixed::from_ints(5, 5),
+            ]);
         world.step();
         assert_eq!(unit(&world, id).path[0] == turn, is_skipped, "x = {x}/8");
         world.units.mark_for_removal(id);

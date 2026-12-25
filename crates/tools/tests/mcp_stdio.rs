@@ -123,6 +123,6 @@ fn scenario_loaded_and_advanced_through_the_program_gives_the_reference_hash() {
     let advanced: Value = serde_json::from_str(lines[1]).expect("вторая строка это JSON");
     assert_eq!(
         advanced["result"]["content"][0]["text"],
-        "tick 10, units 2\nhash a13705726ed758f4"
+        "tick 10, units 2\nhash ed9af92775932972"
     );
 }

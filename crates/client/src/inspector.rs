@@ -23,7 +23,7 @@
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, egui};
-use sim::unit::UnitId;
+use sim::unit::{Unit, UnitId, UnitState};
 use sim::vec2::Vec2Fixed;
 use sim::world::World as SimulationWorld;
 use sim::world_dump::side_text;
@@ -60,6 +60,19 @@ pub fn point_text(point: Vec2Fixed) -> String {
     format!("{x}, {y}")
 }
 
+/// Что юнит делает, словами.
+fn state_text(unit: &Unit) -> String {
+    match unit.state {
+        UnitState::Standing { .. } => "standing".to_string(),
+        // Приказ уже есть, а путь ещё ищет очередь.
+        UnitState::Moving if unit.path.is_empty() => "waiting for a path".to_string(),
+        UnitState::Moving => "moving".to_string(),
+        UnitState::Returning { .. } => "returning to its post".to_string(),
+        UnitState::AttackMoving => "attack-moving".to_string(),
+        UnitState::Attacking { target, .. } => format!("attacking unit {}", target.index),
+    }
+}
+
 /// Строки окна инспектора. Пустой список: показывать нечего, окна нет.
 ///
 /// Юнит из выделения, которого нет в мире, это паника. Гибели юнитов
@@ -80,10 +93,6 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         Some(target) => format!("Target: {}", point_text(target)),
         None => "Target: none".to_string(),
     };
-    let state_line = match unit.destination() {
-        Some(_) => "State: moving",
-        None => "State: standing",
-    };
 
     vec![
         format!("Selected: {}", selected.len()),
@@ -93,7 +102,7 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         ),
         format!("Position: {}", point_text(unit.position)),
         target_line,
-        state_line.to_string(),
+        format!("State: {}", state_text(unit)),
         format!("Side: {}", side_text(unit.side)),
         format!(
             "Health: {} / {}",
@@ -235,6 +244,29 @@ mod tests {
         assert_eq!(lines[4], "State: moving");
         // За шаг юнит сдвинулся с места.
         assert_ne!(lines[2], "Position: 3.00, 4.00");
+    }
+
+    #[test]
+    fn every_state_has_its_own_words() {
+        let (mut world, ids) = world_with_three_units();
+        let post = Vec2Fixed::from_ints(3, 4);
+        let attacking = UnitState::Attacking {
+            target: ids[2],
+            goal: None,
+        };
+        for (state, line) in [
+            (UnitState::Standing { post }, "State: standing"),
+            (UnitState::Moving, "State: waiting for a path"),
+            (
+                UnitState::Returning { post },
+                "State: returning to its post",
+            ),
+            (UnitState::AttackMoving, "State: attack-moving"),
+            (attacking, "State: attacking unit 2"),
+        ] {
+            world.units.get_mut(ids[0]).expect("юнит есть").state = state;
+            assert_eq!(inspector_lines(&[ids[0]], &world)[4], line);
+        }
     }
 
     #[test]
