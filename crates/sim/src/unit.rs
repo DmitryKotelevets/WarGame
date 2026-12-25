@@ -157,6 +157,9 @@ pub struct Unit {
     /// вида. Урона пока нет, отнимать его начнёт шаг 7.6; что делать
     /// с нулём, решит шаг 7.7.
     pub health: u32,
+    /// Через сколько тиков оружие выстрелит снова. Ноль: заряжено. Не больше
+    /// перезарядки своего оружия, у безоружного всегда ноль (`firing.rs`).
+    pub reload_left: u32,
 }
 
 impl Unit {
@@ -203,6 +206,7 @@ impl Unit {
             progress,
             side,
             health,
+            reload_left,
         } = self;
         let UnitId { index, generation } = *id;
         let Vec2Fixed { x, y } = *position;
@@ -299,5 +303,6 @@ impl Unit {
         hasher.write_u32(ticks);
         side.hash_into(hasher);
         hasher.write_u32(*health);
+        hasher.write_u32(*reload_left);
     }
 }

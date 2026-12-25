@@ -14,12 +14,14 @@ use crate::attack::update_attacks;
 use crate::blocked_stop::stop_blocked_units;
 use crate::collision::resolve_collisions;
 use crate::command::apply_commands;
+use crate::firing::fire_weapons;
 use crate::invariants::check_invariants;
 use crate::lost_point::request_lost_paths;
 use crate::movement::move_units;
 use crate::path_queue::process_path_requests;
 use crate::place_swap::swap_places;
 use crate::post_return::return_to_posts;
+use crate::shell::move_shells;
 use crate::spatial_grid::SpatialGrid;
 use crate::world::World;
 
@@ -28,7 +30,8 @@ impl World {
     ///
     /// Порядок: команды, сетка соседей, атака, потерянные точки пути,
     /// запросы пути, обмен местами в группе, возврат сбитых на места,
-    /// движение с избеганием, сетка соседей заново, столкновения,
+    /// движение с избеганием, сетка соседей заново, выстрелы, полёт
+    /// снарядов, столкновения,
     /// остановка упёршихся, удаление, счётчик тика.
     pub fn step(&mut self) {
         // Команды идут первыми: приказ, отданный на этот тик, действует
@@ -75,6 +78,12 @@ impl World {
         // Вторая сетка, после движения: первая устарела, а столкновениям
         // нужны позиции, в которые юниты только что приехали.
         let grid_after_movement = SpatialGrid::build(&self.map, &self.units);
+
+        // Стрельба идёт здесь, потому что вторая сетка точно совпадает
+        // с позициями юнитов только до столкновений. Сначала выстрелы,
+        // потом полёт: снаряд вылетает в тот же тик, в котором выпущен.
+        fire_weapons(self);
+        move_shells(self, &grid_after_movement);
 
         // Столкновения идут после движения и до удаления: расталкиваются
         // итоговые позиции тика, а отмеченный на удаление юнит в этом

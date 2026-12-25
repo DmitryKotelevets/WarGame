@@ -22,8 +22,8 @@ use crate::world::World;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WeaponId(pub u32);
 
-/// Параметры оружия. Стрельбы ещё нет (шаги 7.4-7.6), пока их никто
-/// не читает.
+/// Параметры оружия. Урон пока читает только выбор цели
+/// (`target_choice.rs`), отнимать здоровье начнёт шаг 7.6.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WeaponStats {
     /// Дальность, единиц мира.
@@ -32,6 +32,9 @@ pub struct WeaponStats {
     pub reload_ticks: u32,
     /// Урон одного попадания.
     pub damage: u32,
+    /// Скорость снаряда, единиц мира за тик. `None`: снаряда нет, оружие
+    /// действует мгновенно (стрелковое, шаг 7.6).
+    pub shell_speed: Option<Fixed>,
 }
 
 /// Все параметры игры.
@@ -56,12 +59,15 @@ impl GameData {
                     range: Fixed::from_int(30),
                     reload_ticks: 30,
                     damage: 5,
+                    shell_speed: None,
                 },
                 // Пушка: номер 1, у техники.
                 WeaponStats {
                     range: Fixed::from_int(40),
                     reload_ticks: 120,
                     damage: 60,
+                    // 120 м/с.
+                    shell_speed: Some(Fixed::from_int(4)),
                 },
             ],
         }
@@ -75,6 +81,14 @@ impl GameData {
         match self.weapons.get(number as usize) {
             Some(weapon) => Some(weapon),
             None => panic!("GameData: weapon {number} of {kind:?} is not in the list"),
+        }
+    }
+
+    /// Полная перезарядка оружия вида в тиках. У безоружного ноль.
+    pub fn reload_ticks_of(&self, kind: UnitKind) -> u32 {
+        match self.weapon_of(kind) {
+            Some(weapon) => weapon.reload_ticks,
+            None => 0,
         }
     }
 
@@ -97,6 +111,15 @@ impl GameData {
             }
             if weapon.reload_ticks == 0 {
                 return Err(format!("weapon {number}: reload must be above 0"));
+            }
+            // Снизу: слишком медленный снаряд висел бы в мире минутами.
+            // Сверху запас: быстрее настоящий снаряд глазом уже не виден.
+            if let Some(speed) = weapon.shell_speed
+                && (speed < Fixed::ONE || speed > Fixed::from_int(10))
+            {
+                return Err(format!(
+                    "weapon {number}: shell_speed must be from 30 to 300 m/s, or 'instant'"
+                ));
             }
         }
         Ok(())
@@ -124,10 +147,19 @@ impl GameData {
                 range,
                 reload_ticks,
                 damage,
+                shell_speed,
             } = weapon;
             hasher.write_i64(range.raw());
             hasher.write_u32(*reload_ticks);
             hasher.write_u32(*damage);
+            // Сначала «есть ли снаряд», потом скорость.
+            match shell_speed {
+                None => hasher.write_u8(0),
+                Some(speed) => {
+                    hasher.write_u8(1);
+                    hasher.write_i64(speed.raw());
+                }
+            }
         }
     }
 }
@@ -222,6 +254,10 @@ pub fn set_game_data(world: &mut World, game_data: GameData) {
         if unit.health == old_max_health || unit.health > max_health {
             unit.health = max_health;
         }
+
+        // Перезарядка могла стать короче, а оружие пропасть.
+        let reload_ticks = world.game_data.reload_ticks_of(unit.kind);
+        unit.reload_left = unit.reload_left.min(reload_ticks);
     }
 }
 
@@ -255,7 +291,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 15] = [
+        let edits: [Edit; 17] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -271,6 +307,8 @@ mod tests {
             |data| data.weapons[0].reload_ticks = 31,
             |data| data.weapons[1].damage = 61,
             |data| data.weapons.push(data.weapons[0]),
+            |data| data.weapons[1].shell_speed = Some(Fixed::from_int(5)),
+            |data| data.weapons[1].shell_speed = None,
         ];
         let mut hashes = vec![hash_of(GameData::reference())];
         for edit in edits {
@@ -287,7 +325,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 10] = [
+        let cases: [(Edit, &str); 12] = [
             (
                 |data| data.infantry.max_speed = Fixed::ZERO,
                 "infantry: speed",
@@ -314,6 +352,14 @@ mod tests {
                 "weapon 1: range",
             ),
             (|data| data.weapons[0].reload_ticks = 0, "weapon 0: reload"),
+            (
+                |data| data.weapons[0].shell_speed = Some(Fixed::from_ratio(9, 10)),
+                "weapon 0: shell_speed",
+            ),
+            (
+                |data| data.weapons[1].shell_speed = Some(Fixed::from_ratio(101, 10)),
+                "weapon 1: shell_speed",
+            ),
             (|data| data.infantry.max_health = 0, "infantry: health"),
             (|data| data.vehicle.max_health = 0, "vehicle: health"),
         ];
@@ -378,6 +424,33 @@ mod tests {
         assert_eq!(health_after_new_max(30, 100), 30);
         assert_eq!(health_after_new_max(30, 25), 25);
         assert_eq!(health_after_new_max(10, 25), 10);
+    }
+
+    /// Остаток перезарядки техники, у которой было 100 тиков, после правки
+    /// параметров. Шаг мира сам отнимает ещё один тик.
+    fn reload_left_after(edit: Edit) -> u32 {
+        let mut world = World::new(0, Map::new(8, 8));
+        let position = Vec2Fixed::from_ints(5, 5);
+        let id = world.units.spawn_kind(position, UnitKind::Vehicle);
+        world.units.get_mut(id).expect("юнит создан").reload_left = 100;
+        let mut data = GameData::reference();
+        edit(&mut data);
+        world.schedule_command(Tick::ZERO, Command::SetGameData(Box::new(data)));
+        world.step();
+        world.units.get(id).expect("юнит создан").reload_left
+    }
+
+    #[test]
+    fn new_reload_time_cuts_the_remaining_wait() {
+        assert_eq!(
+            reload_left_after(|data| data.weapons[1].reload_ticks = 500),
+            99
+        );
+        assert_eq!(
+            reload_left_after(|data| data.weapons[1].reload_ticks = 20),
+            19
+        );
+        assert_eq!(reload_left_after(|data| data.vehicle.weapon = None), 0);
     }
 
     #[test]

@@ -125,6 +125,8 @@ impl UnitStore {
             progress: Progress::starting_at(position),
             side,
             health,
+            // Новый юнит заряжен.
+            reload_left: 0,
         });
         id
     }
@@ -325,6 +327,16 @@ impl UnitStore {
                             "invariant violated: unit health is out of range \
                              (slot {index}, unit id {:?}, health {}, max {max_health})",
                             unit.id, unit.health
+                        );
+                    }
+                    // Правило 9: до выстрела ждать не дольше полной
+                    // перезарядки.
+                    let reload_ticks = game_data.reload_ticks_of(unit.kind);
+                    if unit.reload_left > reload_ticks {
+                        panic!(
+                            "invariant violated: unit reload is out of range \
+                             (slot {index}, unit id {:?}, left {}, full {reload_ticks})",
+                            unit.id, unit.reload_left
                         );
                     }
                 }

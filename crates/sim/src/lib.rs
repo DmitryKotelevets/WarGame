@@ -21,6 +21,7 @@ mod body_and_walls_tests;
 pub mod collision;
 pub mod command;
 pub mod enemy_hold;
+pub mod firing;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod formation;
@@ -41,6 +42,7 @@ pub mod place_path;
 pub mod place_swap;
 pub mod post_return;
 pub mod rng;
+pub mod shell;
 pub mod spatial_grid;
 pub mod spawn;
 pub mod step;
@@ -60,7 +62,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 20;
+pub const SIM_VERSION: u32 = 21;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

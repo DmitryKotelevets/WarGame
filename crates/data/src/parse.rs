@@ -8,6 +8,7 @@
 //!     range 40           # дальность, м
 //!     reload 4           # секунд между выстрелами
 //!     damage 60          # урон попадания, целое
+//!     shell_speed 120    # скорость снаряда, м/с, или instant
 //!
 //! unit vehicle           # infantry или vehicle, оба обязательны
 //!     speed 7.5          # м/с
@@ -217,9 +218,17 @@ fn check_names_are_unique(records: &[Record]) -> Result<(), String> {
 
 /// Запись `weapon`.
 fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
-    check_field_names(record, &["range", "reload", "damage"])?;
+    check_field_names(record, &["range", "reload", "damage", "shell_speed"])?;
     let range = parse_thousandths(field(record, "range")?)?;
     let reload = parse_thousandths(field(record, "reload")?)?;
+    let shell_field = field(record, "shell_speed")?;
+    let shell_speed = if shell_field.value == "instant" {
+        None
+    } else {
+        // м/с в единицы за тик, как скорость юнита.
+        let speed = parse_thousandths(shell_field)?;
+        Some(Fixed::from_ratio(speed, 1000 * TICKS))
+    };
 
     Ok(WeaponStats {
         range: Fixed::from_ratio(range, 1000),
@@ -227,6 +236,7 @@ fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
         // написано, и ненулевое время не превращается в ноль тиков.
         reload_ticks: (reload.unsigned_abs() * sim::TICKS_PER_SECOND).div_ceil(1000),
         damage: parse_whole(field(record, "damage")?)?,
+        shell_speed,
     })
 }
 
@@ -394,6 +404,7 @@ weapon gun
 range 12.25
 reload 0.05
 damage 3
+shell_speed 120
 unit infantry
 speed 7.5
 acceleration instant
@@ -452,8 +463,16 @@ health 300
                 // 0,05 с это полтора тика, вверх до двух.
                 reload_ticks: 2,
                 damage: 3,
+                shell_speed: Some(Fixed::from_int(4)),
             }]
         );
+    }
+
+    #[test]
+    fn instant_weapon_has_no_shell() {
+        let text = SMALL.replace("shell_speed 120", "shell_speed instant");
+        let data = parse_game_data(&text).expect("текст правильный");
+        assert_eq!(data.weapons[0].shell_speed, None);
     }
 
     #[test]
@@ -468,38 +487,38 @@ health 300
     #[test]
     fn errors_name_the_line_and_the_reason() {
         let cases = [
-            ("speed 15", "speed fast", "line 13: 'fast' is not a number"),
-            ("speed 15", "speed -15", "line 13: '-15' is not a number"),
-            ("speed 15", "speed +15", "line 13: '+15' is not a number"),
-            ("speed 15", "speed 1.2345", "line 13: '1.2345' is not"),
-            ("speed 15", "speed 15.", "line 13: '15.' is not a number"),
-            ("speed 15", "speed 100001", "line 13: '100001' is not"),
-            ("speed 15", "speed", "line 13: expected two words"),
-            ("speed 15", "speed 15 m", "line 13: expected two words"),
-            ("speed 15", "sped 15", "line 13: unknown parameter 'sped'"),
-            ("speed 15\n", "", "line 12: 'vehicle' has no 'speed'"),
-            ("turn 90", "speed 9", "line 15: 'speed' is given twice"),
-            ("turn 90", "turn 1", "line 15: turn must be from 5 to 900"),
-            ("turn 90", "turn 901", "line 15: turn must be from 5 to 900"),
+            ("speed 15", "speed fast", "line 14: 'fast' is not a number"),
+            ("speed 15", "speed -15", "line 14: '-15' is not a number"),
+            ("speed 15", "speed +15", "line 14: '+15' is not a number"),
+            ("speed 15", "speed 1.2345", "line 14: '1.2345' is not"),
+            ("speed 15", "speed 15.", "line 14: '15.' is not a number"),
+            ("speed 15", "speed 100001", "line 14: '100001' is not"),
+            ("speed 15", "speed", "line 14: expected two words"),
+            ("speed 15", "speed 15 m", "line 14: expected two words"),
+            ("speed 15", "sped 15", "line 14: unknown parameter 'sped'"),
+            ("speed 15\n", "", "line 13: 'vehicle' has no 'speed'"),
+            ("turn 90", "speed 9", "line 16: 'speed' is given twice"),
+            ("turn 90", "turn 1", "line 16: turn must be from 5 to 900"),
+            ("turn 90", "turn 901", "line 16: turn must be from 5 to 900"),
             ("damage 3", "damage 3.5", "line 4: '3.5' is not a whole"),
-            ("health 300", "health 3.5", "line 18: '3.5' is not a whole"),
-            ("health 300\n", "", "line 12: 'vehicle' has no 'health'"),
+            ("health 300", "health 3.5", "line 19: '3.5' is not a whole"),
+            ("health 300\n", "", "line 13: 'vehicle' has no 'health'"),
             ("health 300", "health 0", "unit vehicle: health must be"),
             (
                 "weapon none",
                 "weapon bow",
-                "line 10: there is no weapon 'bow'",
+                "line 11: there is no weapon 'bow'",
             ),
-            ("weapon none\n", "", "line 5: 'infantry' has no 'weapon'"),
+            ("weapon none\n", "", "line 6: 'infantry' has no 'weapon'"),
             (
                 "unit vehicle",
                 "unit tank",
-                "line 12: unknown unit kind 'tank'",
+                "line 13: unknown unit kind 'tank'",
             ),
             (
                 "unit vehicle",
                 "unit infantry",
-                "line 12: 'infantry' is described twice, first on line 5",
+                "line 13: 'infantry' is described twice, first on line 6",
             ),
             (
                 "weapon gun\nrange",
@@ -510,6 +529,21 @@ health 300
                 "weapon gun\nrange",
                 "speed 1\nrange",
                 "line 1: 'speed' stands before the first",
+            ),
+            (
+                "shell_speed 120",
+                "shell_speed fast",
+                "line 5: 'fast' is not a number",
+            ),
+            (
+                "shell_speed 120\n",
+                "",
+                "line 1: 'gun' has no 'shell_speed'",
+            ),
+            (
+                "shell_speed 120",
+                "shell_speed 20",
+                "weapon 0: shell_speed must be from 30 to 300",
             ),
             // Границы проверяет симуляция, номера строки у неё нет.
             ("speed 15", "speed 31", "unit vehicle: speed must be"),

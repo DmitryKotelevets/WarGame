@@ -16,18 +16,22 @@
 #   range         дальность, м
 #   reload        время между выстрелами, с
 #   damage        урон одного попадания, целое число
+#   shell_speed   скорость снаряда, м/с, от 30 до 300, или instant:
+#                 снаряда нет, попадание сразу
 #
-# Оружие пока только хранится: стрельба появится в шагах 7.4-7.6.
+# Снаряды летают с шага 7.5, урон и мгновенное оружие появятся в 7.6.
 
 weapon rifle
     range 30
     reload 1
     damage 5
+    shell_speed instant
 
 weapon cannon
     range 40
     reload 4
     damage 60
+    shell_speed 70
 
 unit infantry
     speed 7.5

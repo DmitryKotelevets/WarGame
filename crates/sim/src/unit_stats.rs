@@ -52,7 +52,6 @@ pub struct UnitStats {
     /// между ними обратно весам (`collision.rs`), лёгкий отъезжает дальше.
     pub weight: Fixed,
     /// Оружие из списка `GameData::weapons`. `None`: юнит безоружен.
-    /// Стрельбы пока нет, читать поле начнёт шаг 7.4.
     pub weapon: Option<WeaponId>,
     /// Здоровье целого юнита. Больше нуля.
     pub max_health: u32,

@@ -21,6 +21,7 @@
 //! Проверка мир только читает, поэтому на хеш и детерминизм не влияет.
 
 use crate::unit::{AttackReason, UnitState};
+use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
 /// Проверяет все инварианты мира. Нарушение это паника.
@@ -45,6 +46,7 @@ pub fn check_invariants(world: &World) {
         // Счётчик номеров: сам по себе он верен любой.
         next_group_order: _,
         game_data,
+        shells,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он
@@ -57,6 +59,14 @@ pub fn check_invariants(world: &World) {
     // поставить любой код: с нулевым весом или скоростью мир сломан.
     if let Err(message) = game_data.check() {
         panic!("invariant violated: bad game data: {message}");
+    }
+
+    // Долетевший снаряд убирается в тот же тик, а неподвижный не долетел бы
+    // никогда.
+    for shell in shells {
+        if shell.ticks_left == 0 || shell.step == Vec2Fixed::ZERO {
+            panic!("invariant violated: dead shell in the world: {shell:?}");
+        }
     }
 
     // Правило, которое связывает очередь и юниты: пока юнит ждёт путь,
@@ -113,7 +123,6 @@ mod tests {
     use crate::command::Command;
     use crate::map::Map;
     use crate::tick::Tick;
-    use crate::vec2::Vec2Fixed;
 
     #[test]
     #[should_panic(expected = "has a path")]

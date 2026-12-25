@@ -57,6 +57,17 @@ pub fn world_dump(world: &World) -> String {
         ));
     }
 
+    text.push_str(&format!("shells {}\n", world.shells.len()));
+    for shell in &world.shells {
+        text.push_str(&format!(
+            "  at {}, step {}, side {}, {} ticks left\n",
+            point_text(shell.position),
+            point_text(shell.step),
+            side_text(shell.side),
+            shell.ticks_left
+        ));
+    }
+
     let commands = world.commands.scheduled();
     text.push_str(&format!("commands {}\n", commands.len()));
     for scheduled in commands {
@@ -178,6 +189,11 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         "health {} of {}\n",
         unit.health,
         world.game_data.unit_stats(unit.kind).max_health
+    ));
+    text.push_str(&format!(
+        "reload {} of {} ticks\n",
+        unit.reload_left,
+        world.game_data.reload_ticks_of(unit.kind)
     ));
 
     text.push_str(&format!("path {}\n", count_text(unit.path.len(), "point")));
@@ -414,6 +430,7 @@ mod tests {
         let expected = header(&world)
             + "map 4 x 3 cells\n\
                units 0\n\
+               shells 0\n\
                commands 0\n\
                path requests 0\n";
         assert_eq!(world_dump(&world), expected);
@@ -451,6 +468,7 @@ mod tests {
                \x20 unit 0 gen 0: infantry at (2.0000, 1.0000), cell (1, 0), \
                moving to (11.0000, 1.0000), 1 path point, side first, health 40\n\
                \x20 unit 1 gen 0: infantry at (-5.0000, 6.0000), outside the map, standing, side first, health 40\n\
+               shells 0\n\
                commands 1\n\
                \x20 tick 100: move unit 1 gen 0 to (3.0000, 3.0000)\n\
                path requests 0\n";
@@ -563,6 +581,7 @@ mod tests {
                 "units 2\n\
                  \x20 unit 0 gen 0: infantry at (1.0000, 1.0000), cell (0, 0), waiting for a path, side first, health 40\n\
                  \x20 unit 1 gen 0: infantry at (1.0000, 5.0000), cell (0, 2), waiting for a path, side first, health 40\n\
+                 shells 0\n\
                  commands 0\n\
                  path requests 2\n\
                  \x20 unit 0 gen 0 to (11.0000, 1.0000)\n\
@@ -644,6 +663,7 @@ mod tests {
              cell (1, 2), passable\n\
              side first\n\
              health 40 of 40\n\
+             reload 0 of 30 ticks\n\
              path 0 points\n\
              path request none\n\
              commands 0\n"
@@ -688,6 +708,25 @@ mod tests {
             ),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn shells_and_reload_are_shown() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn_kind(point(3, 5), UnitKind::Vehicle);
+        world.units.get_mut(id).expect("юнит есть").reload_left = 7;
+        world.shells.push(crate::shell::Shell {
+            position: point(1, 2),
+            step: point(4, 0),
+            side: Side::Second,
+            ticks_left: 9,
+        });
+        let dump = world_dump(&world);
+        let line =
+            "shells 1\n  at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left\n";
+        assert!(dump.contains(line), "{dump}");
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(dump.contains("reload 7 of 120 ticks\n"), "{dump}");
     }
 
     #[test]

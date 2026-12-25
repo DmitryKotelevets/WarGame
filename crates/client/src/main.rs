@@ -35,6 +35,7 @@ mod scenario_run;
 mod scene;
 mod selection;
 mod selection_drag;
+mod shell_view;
 mod simulation;
 mod terrain;
 mod unit_pose;
@@ -208,6 +209,9 @@ fn main() -> ExitCode {
             Update,
             (unit_view::interpolate, selection::draw_rings).chain(),
         )
+        // Снаряды в полёте. Порядок не важен: мир только читается.
+        .insert_gizmo_config(shell_view::ShellGizmos, shell_view::line_config())
+        .add_systems(Update, shell_view::draw)
         // Отладочные слои: сетка и пути. Клавиши читаются перед
         // отрисовкой, чтобы слой появился в кадре нажатия. Порядок
         // относительно остальных систем не важен: слои только читают мир.

@@ -17,6 +17,7 @@ use crate::hash::{StateHasher, WorldHash};
 use crate::map::Map;
 use crate::path_queue::PathQueue;
 use crate::rng::Rng;
+use crate::shell::{Shell, hash_shells};
 use crate::tick::Tick;
 use crate::unit::{Side, UnitId, UnitKind};
 use crate::unit_store::UnitStore;
@@ -47,6 +48,8 @@ pub struct World {
     /// меняются только командой `SetGameData`: от них зависит будущее,
     /// и замена мимо команд сделала бы прогон неповторимым.
     pub game_data: GameData,
+    /// Снаряды в полёте, в порядке выстрелов (`shell.rs`).
+    pub shells: Vec<Shell>,
 }
 
 impl World {
@@ -75,6 +78,7 @@ impl World {
             path_queue: PathQueue::new(),
             next_group_order: 0,
             game_data,
+            shells: Vec::new(),
         }
     }
 
@@ -110,7 +114,7 @@ impl World {
     ///
     /// Порядок записи: тик, генератор, юниты, очередь команд, очередь
     /// запросов пути, номер следующего группового приказа, параметры
-    /// юнитов и оружия, карта.
+    /// юнитов и оружия, снаряды, карта.
     /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
@@ -126,6 +130,7 @@ impl World {
             path_queue,
             next_group_order,
             game_data,
+            shells,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -136,6 +141,7 @@ impl World {
         path_queue.hash_into(&mut hasher);
         hasher.write_u32(*next_group_order);
         game_data.hash_into(&mut hasher);
+        hash_shells(shells, &mut hasher);
         map.hash_into(&mut hasher);
         hasher.finish()
     }
@@ -212,6 +218,7 @@ mod tests {
         world.path_queue.hash_into(&mut hasher);
         hasher.write_u32(world.next_group_order);
         world.game_data.hash_into(&mut hasher);
+        hash_shells(&world.shells, &mut hasher);
         world.map.hash_into(&mut hasher);
         assert_eq!(world.hash(), hasher.finish());
     }
@@ -340,7 +347,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x6ea7_984e_ccd5_fb92));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x444f_1a3b_bc1f_8b41));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -400,6 +407,52 @@ mod tests {
         world.units.get_mut(id).expect("юнит создан").side = Side::Second;
         assert_ne!(world.hash(), wounded);
         assert_ne!(world.hash(), whole);
+    }
+
+    #[test]
+    fn hash_depends_on_reload_and_on_every_shell_field() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::ZERO);
+        let mut hashes = vec![world.hash()];
+        world.units.get_mut(id).expect("юнит создан").reload_left = 1;
+        hashes.push(world.hash());
+
+        let shell = Shell {
+            position: Vec2Fixed::from_ints(1, 2),
+            step: Vec2Fixed::from_ints(3, 4),
+            side: Side::First,
+            ticks_left: 5,
+        };
+        // Каждый следующий снаряд отличается от первого одним полем.
+        for shell in [
+            shell,
+            Shell {
+                position: Vec2Fixed::from_ints(2, 1),
+                ..shell
+            },
+            Shell {
+                step: Vec2Fixed::from_ints(4, 3),
+                ..shell
+            },
+            Shell {
+                side: Side::Second,
+                ..shell
+            },
+            Shell {
+                ticks_left: 6,
+                ..shell
+            },
+        ] {
+            world.shells = vec![shell];
+            hashes.push(world.hash());
+            world.shells = vec![shell, shell];
+            hashes.push(world.hash());
+        }
+        for first in 0..hashes.len() {
+            for second in (first + 1)..hashes.len() {
+                assert_ne!(hashes[first], hashes[second], "{first} и {second}");
+            }
+        }
     }
 
     #[test]
@@ -481,7 +534,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xed9a_f927_7593_2972));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x2edd_668d_7d28_7d51));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,
