@@ -309,7 +309,7 @@ mod tests {
         let stander = spawn_member(&mut world, point(12, 10), Some(0), vec![]);
         world.units.get_mut(stander).expect("юнит есть").state = UnitState::Attacking {
             target: mover,
-            goal: None,
+            reason: crate::unit::AttackReason::Ordered,
         };
         swap(&mut world);
         assert_eq!(unit(&world, mover).path, path);

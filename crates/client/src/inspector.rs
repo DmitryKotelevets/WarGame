@@ -252,7 +252,7 @@ mod tests {
         let post = Vec2Fixed::from_ints(3, 4);
         let attacking = UnitState::Attacking {
             target: ids[2],
-            goal: None,
+            reason: sim::unit::AttackReason::Ordered,
         };
         for (state, line) in [
             (UnitState::Standing { post }, "State: standing"),

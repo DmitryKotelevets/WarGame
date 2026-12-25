@@ -174,6 +174,7 @@ mod tests {
     use crate::path_queue::PathRequest;
     use crate::place_swap::swap_places;
     use crate::test_maps::map_from;
+    use crate::unit::AttackReason;
     use crate::unit::{Side, Unit, UnitId, UnitKind};
     use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
@@ -504,10 +505,12 @@ mod tests {
             unit.state = state;
             world.hash()
         };
-        let attacking = |index, generation, goal| UnitState::Attacking {
+        let attacking = |index, generation, reason| UnitState::Attacking {
             target: UnitId { index, generation },
-            goal,
+            reason,
         };
+        let on_the_move = |x, y| AttackReason::OnTheMove { goal: point(x, y) };
+        let on_guard = |x, y| AttackReason::OnGuard { post: point(x, y) };
         // Все разные: состояние и то, что внутри него.
         let hashes = [
             world_with(UnitState::Moving),
@@ -517,12 +520,13 @@ mod tests {
             world_with(UnitState::Returning { post: point(0, 0) }),
             world_with(UnitState::Returning { post: point(1, 2) }),
             world_with(UnitState::AttackMoving),
-            world_with(attacking(0, 0, None)),
-            world_with(attacking(1, 0, None)),
-            world_with(attacking(0, 1, None)),
-            world_with(attacking(0, 0, Some(point(0, 0)))),
-            world_with(attacking(0, 0, Some(point(1, 2)))),
-            world_with(attacking(0, 0, Some(point(2, 1)))),
+            world_with(attacking(0, 0, AttackReason::Ordered)),
+            world_with(attacking(1, 0, AttackReason::Ordered)),
+            world_with(attacking(0, 1, AttackReason::Ordered)),
+            world_with(attacking(0, 0, on_the_move(1, 2))),
+            world_with(attacking(0, 0, on_the_move(2, 1))),
+            world_with(attacking(0, 0, on_guard(1, 2))),
+            world_with(attacking(0, 0, on_guard(2, 1))),
         ];
         for first in 0..hashes.len() {
             for second in (first + 1)..hashes.len() {

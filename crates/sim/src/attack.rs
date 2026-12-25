@@ -8,9 +8,13 @@
 //!   как только враг оказался на дальности. Врага, ушедшего с дальности,
 //!   он не догоняет, а едет дальше.
 //!
-//! Целью становится ближайший враг. Выбор по оценке (угроза, оружие)
-//! и обдумывание не каждый тик это шаг 7.4. Стоящий без приказа сам пока
-//! не атакует: это тоже выбор цели.
+//! Стоящий без приказа атакует сам: берёт цель на дальности, но с места
+//! не сходит. Едущий по обычному приказу и возвращающийся на пост врагов
+//! не замечают: приказ важнее инициативы.
+//!
+//! Кого атаковать, если цель не названа приказом, решает
+//! `target_choice.rs`, раз в несколько тиков. Поворот к цели и погоня
+//! идут каждый тик.
 //!
 //! Дальность меряется между центрами по прямой, стены не мешают: линия
 //! огня это шаг 8.6.
@@ -26,9 +30,9 @@
 use crate::fixed::Fixed;
 use crate::path_queue::PathRequest;
 use crate::spatial_grid::SpatialGrid;
+use crate::target_choice::{aimed_damage, choose_target, is_thinking};
 use crate::turning::turn_towards;
-use crate::unit::{UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
-use crate::unit_store::UnitStore;
+use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::push_out_of_walls;
 use crate::world::World;
@@ -45,12 +49,14 @@ enum Decision {
     /// Цель на дальности: стоять и поворачиваться к ней.
     Aim {
         target: UnitId,
-        goal: Option<Vec2Fixed>,
+        reason: AttackReason,
     },
     /// Цель далеко: ехать к этой точке, состояние прежнее.
     Chase(Vec2Fixed),
     /// Врагов на дальности больше нет: ехать дальше к точке приказа.
     Resume(Vec2Fixed),
+    /// Врагов на дальности больше нет: просто стоять, пост здесь.
+    Calm { post: Vec2Fixed },
     /// Атаковать некого или нечем: встать здесь.
     Stand,
 }
@@ -64,10 +70,11 @@ enum Decision {
 pub fn update_attacks(world: &mut World, grid: &SpatialGrid) {
     // Проход 1: только чтение.
     let waiting = world.path_queue.waiting_units();
+    let aimed = aimed_damage(world);
     let mut decisions: Vec<(UnitId, Decision)> = Vec::new();
     for unit in world.units.iter() {
         let is_waiting = waiting.contains(&unit.id);
-        if let Some(decision) = decide(world, grid, unit, is_waiting) {
+        if let Some(decision) = decide(world, grid, &aimed, unit, is_waiting) {
             decisions.push((unit.id, decision));
         }
     }
@@ -79,49 +86,61 @@ pub fn update_attacks(world: &mut World, grid: &SpatialGrid) {
 }
 
 /// Решение для одного юнита; `None`: оставить всё как есть.
-fn decide(world: &World, grid: &SpatialGrid, unit: &Unit, is_waiting: bool) -> Option<Decision> {
-    let range = weapon_range(world, unit.kind);
+fn decide(
+    world: &World,
+    grid: &SpatialGrid,
+    aimed: &[u64],
+    unit: &Unit,
+    is_waiting: bool,
+) -> Option<Decision> {
     match unit.state {
-        UnitState::Standing { .. } | UnitState::Moving | UnitState::Returning { .. } => None,
+        UnitState::Moving | UnitState::Returning { .. } => None,
+        UnitState::Standing { post } => {
+            if !is_thinking(world.tick, unit.id) {
+                return None;
+            }
+            let target = choose_target(world, grid, aimed, unit)?;
+            let reason = AttackReason::OnGuard { post };
+            Some(Decision::Aim { target, reason })
+        }
         UnitState::AttackMoving => {
+            if !is_thinking(world.tick, unit.id) {
+                return None;
+            }
             // Пока путь ищется, конца пути нет, и запомнить, куда ехать
             // после боя, нечего: юнит осмотрится, когда тронется.
             let goal = unit.destination()?;
-            let target = nearest_enemy(&world.units, grid, unit, range?)?;
-            Some(Decision::Aim {
-                target,
-                goal: Some(goal),
-            })
+            let target = choose_target(world, grid, aimed, unit)?;
+            let reason = AttackReason::OnTheMove { goal };
+            Some(Decision::Aim { target, reason })
         }
-        UnitState::Attacking {
-            target,
-            goal: Some(goal),
-        } => {
-            // Безоружным юнит стал из-за правки файла параметров.
-            let range = match range {
-                Some(range) => range,
-                None => return Some(Decision::Resume(goal)),
+        UnitState::Attacking { target, reason } => {
+            let when_calm = match reason {
+                AttackReason::Ordered => {
+                    let range = weapon_range(world, unit.kind);
+                    let (enemy, range) = match (world.units.get(target), range) {
+                        (Some(enemy), Some(range)) => (enemy, range),
+                        (None, _) | (_, None) => return Some(Decision::Stand),
+                    };
+                    return decide_chase(world, unit, enemy, range, is_waiting);
+                }
+                AttackReason::OnTheMove { goal } => Decision::Resume(goal),
+                AttackReason::OnGuard { post } => Decision::Calm { post },
             };
-            // Своей цели юнит верен, пока она на дальности. Потом берёт
-            // ближайшую, а если и такой нет, едет дальше.
-            let target = match world.units.get(target) {
-                Some(enemy) if (enemy.position - unit.position).length() <= range => Some(target),
-                Some(_) | None => nearest_enemy(&world.units, grid, unit, range),
-            };
-            match target {
-                Some(target) => Some(Decision::Aim {
-                    target,
-                    goal: Some(goal),
-                }),
-                None => Some(Decision::Resume(goal)),
+            if is_thinking(world.tick, unit.id) {
+                return match choose_target(world, grid, aimed, unit) {
+                    Some(target) => Some(Decision::Aim { target, reason }),
+                    None => Some(when_calm),
+                };
             }
-        }
-        UnitState::Attacking { target, goal: None } => {
-            let (enemy, range) = match (world.units.get(target), range) {
-                (Some(enemy), Some(range)) => (enemy, range),
-                (None, _) | (_, None) => return Some(Decision::Stand),
-            };
-            decide_chase(world, unit, enemy, range, is_waiting)
+            // До следующего обдумывания юнит поворачивается за прежней
+            // целью, даже если она ушла с дальности. Цели уже нет: он
+            // просто ждёт.
+            if world.units.get(target).is_some() {
+                Some(Decision::Aim { target, reason })
+            } else {
+                None
+            }
         }
     }
 }
@@ -145,7 +164,7 @@ fn decide_chase(
     if (enemy.position - unit.position).length() <= stop_distance {
         return Some(Decision::Aim {
             target: enemy.id,
-            goal: None,
+            reason: AttackReason::Ordered,
         });
     }
     if is_waiting {
@@ -167,7 +186,7 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
             Some(target) => Some(target.position),
             None => panic!("update_attacks: target {target:?} was in the world a moment ago"),
         },
-        Decision::Chase(_) | Decision::Resume(_) | Decision::Stand => None,
+        Decision::Chase(_) | Decision::Resume(_) | Decision::Calm { .. } | Decision::Stand => None,
     };
     let unit = match world.units.get_mut(id) {
         Some(unit) => unit,
@@ -176,10 +195,10 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
     // Что бы ни было решено, прежний путь больше не нужен.
     unit.path.clear();
     match decision {
-        Decision::Aim { target, goal } => {
+        Decision::Aim { target, reason } => {
             world.path_queue.forget_unit(id);
             unit.speed = Fixed::ZERO;
-            unit.state = UnitState::Attacking { target, goal };
+            unit.state = UnitState::Attacking { target, reason };
             let to_target = target_position.map(|target| target - unit.position);
             // У юнитов в одной точке направления нет: курс прежний.
             if let Some(direction) = to_target.and_then(Vec2Fixed::normalize) {
@@ -200,6 +219,7 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
                 after: Vec::new(),
             });
         }
+        Decision::Calm { post } => unit.state = UnitState::Standing { post },
         Decision::Stand => {
             world.path_queue.forget_unit(id);
             unit.stand_here();
@@ -228,7 +248,10 @@ pub fn order_attack(world: &mut World, units: &[UnitId], target: UnitId) {
         // Нужен ли новый путь, в этом же тике решит `update_attacks`.
         unit.drive_along(Vec::new());
         unit.group_order = None;
-        unit.state = UnitState::Attacking { target, goal: None };
+        unit.state = UnitState::Attacking {
+            target,
+            reason: AttackReason::Ordered,
+        };
         world.path_queue.forget_unit(id);
     }
 }
@@ -238,43 +261,13 @@ pub fn weapon_range(world: &World, kind: UnitKind) -> Option<Fixed> {
     world.game_data.weapon_of(kind).map(|weapon| weapon.range)
 }
 
-/// Ближайший враг юнита не дальше `range`. При равных расстояниях меньший
-/// номер.
-fn nearest_enemy(
-    units: &UnitStore,
-    grid: &SpatialGrid,
-    unit: &Unit,
-    range: Fixed,
-) -> Option<UnitId> {
-    let mut nearest: Option<(UnitId, Fixed)> = None;
-    // Соседи идут по порядку номеров: при равенстве остаётся первый.
-    for id in grid.units_in_radius(unit.position, range) {
-        let other = match units.get(id) {
-            Some(other) => other,
-            None => panic!("update_attacks: {id:?} is not in the world: the grid is stale"),
-        };
-        if other.side == unit.side {
-            continue;
-        }
-        let distance = (other.position - unit.position).length();
-        let is_nearer = match nearest {
-            Some((_, nearest_distance)) => distance < nearest_distance,
-            None => true,
-        };
-        if is_nearer {
-            nearest = Some((id, distance));
-        }
-    }
-    nearest.map(|(id, _)| id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
+    use crate::target_choice::THINK_PERIOD_TICKS;
     use crate::unit::Side;
-    use proptest::prelude::*;
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
         Vec2Fixed::from_ints(x, y)
@@ -326,7 +319,10 @@ mod tests {
             );
             steps(&mut world, 600);
 
-            let attacking = UnitState::Attacking { target, goal: None };
+            let attacking = UnitState::Attacking {
+                target,
+                reason: AttackReason::Ordered,
+            };
             assert_eq!(unit(&world, attacker).state, attacking);
             assert!(unit(&world, attacker).path.is_empty());
             assert_eq!(unit(&world, attacker).speed, Fixed::ZERO);
@@ -551,12 +547,12 @@ mod tests {
         steps(&mut world, 280);
         let engaged = UnitState::Attacking {
             target: enemy,
-            goal: Some(goal),
+            reason: AttackReason::OnTheMove { goal },
         };
         assert_eq!(unit(&world, attacker).state, engaged);
         let gap = distance(&world, attacker, enemy);
         let range = range(&world, UnitKind::Infantry);
-        assert!(gap <= range && gap > range - Fixed::ONE, "{gap:?}");
+        assert!(gap <= range && gap > range - Fixed::from_int(3), "{gap:?}");
 
         world.units.mark_for_removal(enemy);
         steps(&mut world, 600);
@@ -581,10 +577,10 @@ mod tests {
                 target: goal,
             },
         );
-        steps(&mut world, 5);
+        steps(&mut world, 12);
         let state = |target| UnitState::Attacking {
             target,
-            goal: Some(goal),
+            reason: AttackReason::OnTheMove { goal },
         };
         assert_eq!(unit(&world, attacker).state, state(near));
         let here = unit(&world, attacker).position;
@@ -609,17 +605,103 @@ mod tests {
     }
 
     #[test]
-    fn nearest_enemy_is_the_target_and_the_lower_index_breaks_a_tie() {
+    fn standing_unit_notices_an_enemy_turns_but_stays_and_calms_down() {
         let mut world = flat_world();
-        let attacker = spawn(&mut world, 60, 60, UnitKind::Infantry, Side::First);
-        spawn(&mut world, 62, 60, UnitKind::Infantry, Side::First);
-        spawn(&mut world, 60, 80, UnitKind::Infantry, Side::Second);
-        let first = spawn(&mut world, 60, 50, UnitKind::Infantry, Side::Second);
-        spawn(&mut world, 60, 70, UnitKind::Infantry, Side::Second);
-        let grid = SpatialGrid::build(&world.map, &world.units);
-        let range = range(&world, UnitKind::Infantry);
-        let found = nearest_enemy(&world.units, &grid, unit(&world, attacker), range);
-        assert_eq!(found, Some(first));
+        let guard = spawn(&mut world, 40, 40, UnitKind::Vehicle, Side::First);
+        let enemy = spawn(&mut world, 10, 40, UnitKind::Infantry, Side::Second);
+        let post = point(40, 40);
+        steps(&mut world, THINK_PERIOD_TICKS);
+        let reason = AttackReason::OnGuard { post };
+        let attacking = UnitState::Attacking {
+            target: enemy,
+            reason,
+        };
+        assert_eq!(unit(&world, guard).state, attacking);
+        steps(&mut world, 60);
+        assert_eq!(unit(&world, guard).heading, point(-1, 0));
+
+        let leave = Command::MoveTo {
+            unit: enemy,
+            target: point(10, 120),
+        };
+        order(&mut world, leave);
+        steps(&mut world, 300);
+        assert_eq!(unit(&world, guard).state, UnitState::Standing { post });
+        assert_eq!(unit(&world, guard).position, post);
+    }
+
+    #[test]
+    fn guard_pushed_off_its_post_returns_after_the_fight() {
+        let mut world = flat_world();
+        let guard = spawn(&mut world, 43, 40, UnitKind::Infantry, Side::First);
+        let enemy = spawn(&mut world, 10, 40, UnitKind::Infantry, Side::Second);
+        let post = point(40, 40);
+        world.units.get_mut(guard).expect("юнит есть").state = UnitState::Attacking {
+            target: enemy,
+            reason: AttackReason::OnGuard { post },
+        };
+        world.units.mark_for_removal(enemy);
+        steps(&mut world, 100);
+        assert_eq!(unit(&world, guard).position, post);
+        assert_eq!(unit(&world, guard).state, UnitState::Standing { post });
+    }
+
+    #[test]
+    fn ordered_target_is_kept_even_when_there_is_a_better_one() {
+        let mut world = flat_world();
+        let attacker = spawn(&mut world, 40, 40, UnitKind::Infantry, Side::First);
+        let ordered = spawn(&mut world, 65, 40, UnitKind::Vehicle, Side::Second);
+        spawn(&mut world, 45, 40, UnitKind::Infantry, Side::Second);
+        order(
+            &mut world,
+            Command::Attack {
+                units: vec![attacker],
+                target: ordered,
+            },
+        );
+        for _ in 0..(3 * THINK_PERIOD_TICKS) {
+            world.step();
+            let attacking = UnitState::Attacking {
+                target: ordered,
+                reason: AttackReason::Ordered,
+            };
+            assert_eq!(unit(&world, attacker).state, attacking);
+        }
+    }
+
+    #[test]
+    fn unit_under_a_plain_order_passes_enemies_by() {
+        let mut world = flat_world();
+        let mover = spawn(&mut world, 10, 10, UnitKind::Infantry, Side::First);
+        spawn(&mut world, 40, 20, UnitKind::Infantry, Side::Second);
+        let go = Command::MoveTo {
+            unit: mover,
+            target: point(100, 10),
+        };
+        order(&mut world, go);
+        for _ in 0..340 {
+            world.step();
+            assert_eq!(unit(&world, mover).state, UnitState::Moving);
+        }
+        steps(&mut world, 100);
+        assert_eq!(unit(&world, mover).position, point(100, 10));
+    }
+
+    #[test]
+    fn lost_target_is_replaced_at_the_next_thought() {
+        let mut world = flat_world();
+        let guard = spawn(&mut world, 40, 40, UnitKind::Infantry, Side::First);
+        let near = spawn(&mut world, 45, 40, UnitKind::Infantry, Side::Second);
+        let far = spawn(&mut world, 60, 40, UnitKind::Infantry, Side::Second);
+        let target = |world: &World| match unit(world, guard).state {
+            UnitState::Attacking { target, .. } => target,
+            other => panic!("ожидалась атака, а не {other:?}"),
+        };
+        steps(&mut world, THINK_PERIOD_TICKS);
+        assert_eq!(target(&world), near);
+        world.units.mark_for_removal(near);
+        steps(&mut world, THINK_PERIOD_TICKS + 1);
+        assert_eq!(target(&world), far);
     }
 
     #[test]
@@ -681,7 +763,10 @@ mod tests {
             .units
             .get_mut(attacker)
             .expect("юнит только что создан");
-        unit.state = UnitState::Attacking { target, goal: None };
+        unit.state = UnitState::Attacking {
+            target,
+            reason: AttackReason::Ordered,
+        };
         world.path_queue.add(PathRequest {
             unit: attacker,
             target: point(100, 100),
@@ -703,7 +788,10 @@ mod tests {
             .expect("юнит только что создан");
         unit.drive_along(vec![point(100, 10)]);
         unit.speed = Fixed::ONE;
-        unit.state = UnitState::Attacking { target, goal: None };
+        unit.state = UnitState::Attacking {
+            target,
+            reason: AttackReason::Ordered,
+        };
         let grid = SpatialGrid::build(&world.map, &world.units);
         update_attacks(&mut world, &grid);
         assert!(unit_is_still(&world, attacker));
@@ -763,56 +851,6 @@ mod tests {
             let gap = (end - unit(&world, target).position).length();
             // Цель за тик после решения успевает отъехать ещё немного.
             assert!(gap <= repath_distance() + Fixed::ONE, "{gap:?}");
-        }
-    }
-
-    proptest! {
-        /// Те же юниты, созданные в обратном порядке, принимают те же
-        /// решения: у каждого то же состояние (цель сверяется по месту)
-        /// и тот же курс. Точки не повторяются, и равных расстояний нет:
-        /// при них побеждает меньший номер.
-        #[test]
-        fn decisions_do_not_depend_on_unit_order(
-            members in prop::collection::btree_map(
-                0i32..60, (0i32..1000, any::<bool>()), 2..12,
-            ),
-        ) {
-            let members: Vec<_> = members.into_iter().collect();
-            let build = |order: &[usize]| {
-                let mut world = flat_world();
-                let mut ids = vec![None; members.len()];
-                for &number in order {
-                    let (x, (y, is_second)) = members[number];
-                    let side = if is_second { Side::Second } else { Side::First };
-                    // Дробные координаты: совпадающих расстояний не бывает.
-                    let at = Vec2Fixed::new(
-                        Fixed::from_ratio(x * 997 + y, 997),
-                        Fixed::from_ratio(y * y % 60_013, 1009),
-                    );
-                    let id = world.create_unit(at, UnitKind::Infantry, side);
-                    let unit = world.units.get_mut(id).expect("юнит только что создан");
-                    unit.drive_along(vec![point(120, 120)]);
-                    unit.state = UnitState::AttackMoving;
-                    ids[number] = Some(id);
-                }
-                let grid = SpatialGrid::build(&world.map, &world.units);
-                update_attacks(&mut world, &grid);
-                let mut answers = Vec::new();
-                for id in ids {
-                    let unit = unit(&world, id.expect("номер каждого юнита записан"));
-                    let target_at = match unit.state {
-                        UnitState::Attacking { target, .. } => {
-                            Some(world.units.get(target).expect("цель жива").position)
-                        }
-                        _ => None,
-                    };
-                    answers.push((target_at, unit.heading));
-                }
-                answers
-            };
-            let forward: Vec<usize> = (0..members.len()).collect();
-            let backward: Vec<usize> = (0..members.len()).rev().collect();
-            prop_assert_eq!(build(&forward), build(&backward));
         }
     }
 }

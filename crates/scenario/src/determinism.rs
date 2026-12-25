@@ -41,6 +41,8 @@ use sim::map::Map;
 // В шаге 7.3 в хеш вошли состояние юнита и отсчёт «не продвигается».
 // Прогон изменился только у `enemy_line.txt`: упёршиеся машины
 // останавливаются. У остальных без новых полей в хеше числа прежние.
+// В шаге 7.4 пересчитаны `enemy_line.txt` и `attack.txt`: стоящие берут
+// цель сами, и выбирает её оценка. Там, где сторона одна, числа прежние.
 const REFERENCE_HASHES: [(&str, u64); 14] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0xed9a_f927_7593_2972),
@@ -105,10 +107,10 @@ const REFERENCE_HASHES: [(&str, u64); 14] = [
     ("through.txt", 0x0f9d_4e37_0d17_fcb0),
     // Техника упирается в шеренгу врага и сквозь неё не проходит. Посчитан
     // самой программой (macOS, ARM) в шаге 7.2.2. Независимой сверки нет.
-    ("enemy_line.txt", 0x2ca0_d6d6_0cfa_6ff3),
+    ("enemy_line.txt", 0x3e4c_a2c6_bebf_4da3),
     // Приказы атаки. Посчитан самой программой (macOS, ARM) в шаге 7.3.
     // Независимой сверки нет, поведение проверяет тест ниже.
-    ("attack.txt", 0x6e05_95d7_4c15_47ac),
+    ("attack.txt", 0xa235_ca70_23c4_26ff),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -413,7 +415,7 @@ fn enemy_line_scenario_lets_nobody_through() {
 
 #[test]
 fn attack_scenario_shows_both_orders() {
-    use sim::unit::{UnitId, UnitState};
+    use sim::unit::{AttackReason, UnitId, UnitState};
 
     let (scenario, map) = load("attack.txt");
     let mut world = crate::run::build_world(&scenario, map);
@@ -432,7 +434,7 @@ fn attack_scenario_shows_both_orders() {
     }
     let attacking = UnitState::Attacking {
         target: ids[0],
-        goal: None,
+        reason: AttackReason::Ordered,
     };
     for number in 4..=5 {
         assert_eq!(state(&world, number), attacking, "юнит {number}");
@@ -441,7 +443,7 @@ fn attack_scenario_shows_both_orders() {
         match state(&world, number) {
             UnitState::Attacking {
                 target,
-                goal: Some(_),
+                reason: AttackReason::OnTheMove { .. },
             } => assert!(ids[1..=3].contains(&target)),
             other => panic!("юнит {number}: {other:?}"),
         }

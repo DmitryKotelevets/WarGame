@@ -20,7 +20,7 @@
 //!
 //! Проверка мир только читает, поэтому на хеш и детерминизм не влияет.
 
-use crate::unit::UnitState;
+use crate::unit::{AttackReason, UnitState};
 use crate::world::World;
 
 /// Проверяет все инварианты мира. Нарушение это паника.
@@ -90,8 +90,19 @@ pub fn check_invariants(world: &World) {
                     );
                 }
             }
-            // Стоит на дальности или едет к цели: верно и то, и другое.
-            UnitState::Attacking { .. } => {}
+            // По приказу юнит стоит на дальности или едет к цели: верно
+            // и то, и другое. Сам за целью никто не едет.
+            UnitState::Attacking { reason, .. } => match reason {
+                AttackReason::Ordered => {}
+                AttackReason::OnTheMove { .. } | AttackReason::OnGuard { .. } => {
+                    if !unit.path.is_empty() {
+                        panic!(
+                            "invariant violated: unit {:?} fights from its place but has a path",
+                            unit.id
+                        );
+                    }
+                }
+            },
         }
     }
 }
@@ -111,6 +122,22 @@ mod tests {
         let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
         let unit = world.units.get_mut(id).expect("юнит только что создан");
         unit.path = vec![Vec2Fixed::from_ints(5, 5)];
+        check_invariants(&world);
+    }
+
+    #[test]
+    #[should_panic(expected = "fights from its place but has a path")]
+    fn guard_with_a_path_breaks_the_invariants() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
+        let unit = world.units.get_mut(id).expect("юнит только что создан");
+        unit.path = vec![Vec2Fixed::from_ints(5, 5)];
+        unit.state = UnitState::Attacking {
+            target: id,
+            reason: AttackReason::OnGuard {
+                post: Vec2Fixed::from_ints(1, 2),
+            },
+        };
         check_invariants(&world);
     }
 

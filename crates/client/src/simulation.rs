@@ -302,10 +302,16 @@ mod tests {
             }
         }
 
-        // Никто никуда не едет: после шага все на своих местах.
+        // Никто никуда не едет: после шага все на своих местах и без пути.
+        // Курс и состояние меняться вправе: враги уже на дальности,
+        // и юниты целятся друг в друга.
         sim_world.world.step();
         let after: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
-        assert_eq!(after, units);
+        assert_eq!(after.len(), units.len());
+        for (unit, before) in after.iter().zip(&units) {
+            assert_eq!(unit.position, before.position);
+            assert_eq!(unit.destination(), None);
+        }
     }
 
     #[test]

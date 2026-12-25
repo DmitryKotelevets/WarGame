@@ -123,7 +123,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
-    use crate::unit::{Side, UnitKind, UnitState};
+    use crate::unit::{AttackReason, Side, UnitKind, UnitState};
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
         Vec2Fixed::from_ints(x, y)
@@ -172,8 +172,15 @@ mod tests {
             }
             for id in &group {
                 let unit = unit(&world, *id);
+                // Враг рядом, поэтому вставший уже целится в него.
                 assert!(
-                    matches!(unit.state, UnitState::Standing { .. }),
+                    matches!(
+                        unit.state,
+                        UnitState::Attacking {
+                            reason: AttackReason::OnGuard { .. },
+                            ..
+                        }
+                    ),
                     "{kind:?}: {:?}",
                     unit.state
                 );

@@ -80,11 +80,23 @@ pub enum UnitState {
     /// едет к ней.
     Attacking {
         target: UnitId,
-        /// Куда ехать, когда врагов на дальности не останется: юнит шёл
-        /// с атакой. `None`: приказано атаковать именно эту цель, юнит
-        /// едет за ней.
-        goal: Option<Vec2Fixed>,
+        reason: AttackReason,
     },
+}
+
+/// Почему юнит атакует. От этого зависит, вправе ли он сменить цель, едет
+/// ли за ней и что делает потом.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AttackReason {
+    /// Приказано атаковать именно эту цель: юнит едет за ней и цели
+    /// не меняет.
+    Ordered,
+    /// Встретил врага, когда шёл с атакой: стоит, а потом поедет дальше,
+    /// к `goal`.
+    OnTheMove { goal: Vec2Fixed },
+    /// Стоял без приказа и заметил врага: с места не сходит, а потом
+    /// снова просто стоит. Его место по-прежнему в `post`.
+    OnGuard { post: Vec2Fixed },
 }
 
 /// Идентификатор юнита. Поля открыты: подделанный идентификатор безвреден
@@ -254,16 +266,24 @@ impl Unit {
             UnitState::AttackMoving => hasher.write_u8(3),
             UnitState::Attacking {
                 target: UnitId { index, generation },
-                goal,
+                reason,
             } => {
                 hasher.write_u8(4);
                 hasher.write_u32(*index);
                 hasher.write_u32(*generation);
-                // Точка (0, 0) это не «точки нет».
-                match goal {
-                    None => hasher.write_u8(0),
-                    Some(Vec2Fixed { x, y }) => {
+                match reason {
+                    AttackReason::Ordered => hasher.write_u8(0),
+                    AttackReason::OnTheMove {
+                        goal: Vec2Fixed { x, y },
+                    } => {
                         hasher.write_u8(1);
+                        hasher.write_i64(x.raw());
+                        hasher.write_i64(y.raw());
+                    }
+                    AttackReason::OnGuard {
+                        post: Vec2Fixed { x, y },
+                    } => {
+                        hasher.write_u8(2);
                         hasher.write_i64(x.raw());
                         hasher.write_i64(y.raw());
                     }

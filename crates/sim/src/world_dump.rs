@@ -480,7 +480,7 @@ mod tests {
         let enemy = world.units.spawn(point(11, 11));
         let attacking = UnitState::Attacking {
             target: enemy,
-            goal: None,
+            reason: crate::unit::AttackReason::Ordered,
         };
         let post = point(1, 1);
         for (state, words) in [
