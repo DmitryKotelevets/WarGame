@@ -1,20 +1,29 @@
-//! Выстрелы: кто из атакующих стреляет в этом тике и куда летит снаряд.
+//! Выстрелы: кто из атакующих стреляет в этом тике и чем.
 //!
 //! Стреляет юнит, который стоит и атакует, если цель на дальности, оружие
 //! заряжено и юнит смотрит почти на цель. Кого атаковать и как к нему
 //! повернуться, решает `attack.rs`.
 //!
-//! Снаряд летит с упреждением: туда, где цель окажется через время полёта,
+//! Пушка выпускает снаряд, дальше им занимается `shell.rs`. Он летит
+//! с упреждением: туда, где цель окажется через время полёта,
 //! если не изменит курс и скорость. Без упреждения едущий поперёк танк
 //! не получал бы ни одного попадания.
 //!
 //! Перезарядка (`Unit::reload_left`) идёт всегда, и на ходу тоже.
 //!
-//! Оружие без снаряда (стрелковое) пока не делает ничего: шаг 7.6.
+//! У винтовки снаряда нет (`shell_speed` это `None`): попадание решается
+//! сразу. Это вероятность, от 1 вплотную до 1/2 на краю дальности
+//! (`target_choice::closeness`), и попасть можно только в свою цель.
+//! Каждый выстрел винтовки берёт из `World::rng` ровно одно число,
+//! по порядку номеров юнитов: порядок это часть правил игры.
 
+use crate::damage::apply_hits;
+use crate::event::{Hit, Shot, WorldEvent};
 use crate::fixed::Fixed;
+use crate::rng::Rng;
 use crate::shell::Shell;
-use crate::unit::{Unit, UnitId, UnitState};
+use crate::target_choice::closeness;
+use crate::unit::{Unit, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -25,7 +34,19 @@ fn fire_cone_cos() -> Fixed {
     Fixed::from_ratio(984_808, 1_000_000)
 }
 
-/// Система: перезаряжает оружие и выпускает снаряды.
+/// Что вылетело из ствола.
+enum Fired {
+    Shell(Shell),
+    /// Пуля: попадёт в `hit` с вероятностью `chance`, от 0 до 1.
+    Bullet {
+        hit: Hit,
+        chance: Fixed,
+    },
+}
+
+/// Система: перезаряжает оружие и стреляет.
+///
+/// События ложатся так: сначала все выстрелы тика, потом попадания винтовок.
 pub fn fire_weapons(world: &mut World) {
     for unit in world.units.iter_mut() {
         if unit.reload_left > 0 {
@@ -35,24 +56,46 @@ pub fn fire_weapons(world: &mut World) {
 
     // Сначала выстрелы всех, потом изменения: мир нельзя читать и менять
     // одновременно. Снаряды ложатся в список по порядку номеров юнитов.
-    let mut shots: Vec<(UnitId, Shell)> = Vec::new();
+    let mut shots: Vec<(Shot, Fired)> = Vec::new();
     for unit in world.units.iter() {
-        if let Some(shell) = shot_of(world, unit) {
-            shots.push((unit.id, shell));
+        if let Some(shot) = shot_of(world, unit) {
+            shots.push(shot);
         }
     }
-    for (id, shell) in shots {
-        let unit = match world.units.get_mut(id) {
+
+    let mut hits = Vec::new();
+    for (shot, fired) in shots {
+        let unit = match world.units.get_mut(shot.shooter) {
             Some(unit) => unit,
-            None => panic!("fire_weapons: {id:?} was in the world a moment ago"),
+            None => panic!(
+                "fire_weapons: {:?} was in the world a moment ago",
+                shot.shooter
+            ),
         };
         unit.reload_left = world.game_data.reload_ticks_of(unit.kind);
-        world.shells.push(shell);
+        world.events.push(WorldEvent::Shot(shot));
+        match fired {
+            Fired::Shell(shell) => world.shells.push(shell),
+            Fired::Bullet { hit, chance } => {
+                if happens(&mut world.rng, chance) {
+                    hits.push(hit);
+                }
+            }
+        }
     }
+    apply_hits(world, &hits);
 }
 
-/// Снаряд, который юнит выпускает в этом тике. `None`: не стреляет.
-fn shot_of(world: &World, unit: &Unit) -> Option<Shell> {
+/// Бросок: «да» с вероятностью `chance`. Единица это всегда «да».
+fn happens(rng: &mut Rng, chance: Fixed) -> bool {
+    // 32 случайных бита становятся дробной частью `Fixed`: это число
+    // от 0 включительно до 1, саму единицу оно не достигает.
+    let roll = Fixed::from_raw(i64::from(rng.next_u32()));
+    roll < chance
+}
+
+/// Выстрел юнита в этом тике. `None`: не стреляет.
+fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     if unit.reload_left > 0 || !unit.path.is_empty() {
         return None;
     }
@@ -64,10 +107,10 @@ fn shot_of(world: &World, unit: &Unit) -> Option<Shell> {
         | UnitState::AttackMoving => return None,
     };
     let weapon = world.game_data.weapon_of(unit.kind)?;
-    let speed = weapon.shell_speed?;
 
     let to_target = target.position - unit.position;
-    if to_target.length() > weapon.range {
+    let distance = to_target.length();
+    if distance > weapon.range {
         return None;
     }
     // Цель в той же точке: направления к ней нет, стрелять можно любым
@@ -77,6 +120,25 @@ fn shot_of(world: &World, unit: &Unit) -> Option<Shell> {
     {
         return None;
     }
+
+    let shot = Shot {
+        shooter: unit.id,
+        target: target.id,
+        from: unit.position,
+    };
+    let speed = match weapon.shell_speed {
+        Some(speed) => speed,
+        None => {
+            let hit = Hit {
+                shooter: unit.id,
+                target: target.id,
+                position: target.position,
+                damage: weapon.damage,
+            };
+            let chance = closeness(distance, weapon.range);
+            return Some((shot, Fired::Bullet { hit, chance }));
+        }
+    };
 
     let aim = lead_point(unit.position, target, speed);
     let direction = match (aim - unit.position).normalize() {
@@ -90,12 +152,15 @@ fn shot_of(world: &World, unit: &Unit) -> Option<Shell> {
         Ok(ticks) => ticks + 1,
         Err(_) => panic!("shot_of: flight time {flight:?} does not fit in u32"),
     };
-    Some(Shell {
+    let shell = Shell {
         position: unit.position,
         step: direction.scale(speed),
         side: unit.side,
         ticks_left,
-    })
+        damage: weapon.damage,
+        shooter: unit.id,
+    };
+    Some((shot, Fired::Shell(shell)))
 }
 
 /// Где снаряд со скоростью `speed` встретит цель, если она не свернёт.
@@ -117,7 +182,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
-    use crate::unit::{AttackReason, Side, UnitKind};
+    use crate::unit::{AttackReason, Side, UnitId, UnitKind};
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
         Vec2Fixed::from_ints(x, y)
@@ -175,7 +240,7 @@ mod tests {
 
     #[test]
     fn shell_starts_at_the_shooter_and_flies_one_and_a_half_ranges() {
-        let (mut world, _, _) = duel(UnitKind::Vehicle, point(50, 60));
+        let (mut world, shooter, _) = duel(UnitKind::Vehicle, point(50, 60));
         fire_weapons(&mut world);
         let expected = Shell {
             position: point(20, 60),
@@ -183,6 +248,8 @@ mod tests {
             side: Side::First,
             // 60 м по 4 м за тик и ещё один тик.
             ticks_left: 16,
+            damage: 60,
+            shooter,
         };
         assert_eq!(world.shells, vec![expected]);
     }
@@ -226,13 +293,14 @@ mod tests {
     }
 
     #[test]
-    fn infantry_has_no_shells_yet() {
+    fn rifle_makes_no_shells_and_reloads() {
         let (mut world, shooter, _) = duel(UnitKind::Infantry, point(40, 60));
-        for _ in 0..100 {
+        for tick in 0..100 {
             world.step();
             assert!(world.shells.is_empty());
+            // Перезарядка винтовки 30 тиков, первый выстрел в тике 0.
+            assert_eq!(unit(&world, shooter).reload_left, 30 - tick % 30);
         }
-        assert_eq!(unit(&world, shooter).reload_left, 0);
     }
 
     #[test]

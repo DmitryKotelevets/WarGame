@@ -2,7 +2,7 @@
 //!
 //! Хеш говорит, что два мира разные, но не говорит чем. Этот модуль
 //! печатает мир так, чтобы его можно было прочитать глазами: тик, юниты,
-//! команды в очереди, запросы пути. Текст читает агент через MCP-сервер
+//! снаряды, события последнего тика, команды в очереди, запросы пути. Текст читает агент через MCP-сервер
 //! (`tools`) и человек в терминале.
 //!
 //! Функции лежат в `sim`, а не в `tools`, по правилу из `design.md`:
@@ -18,6 +18,7 @@
 //! значение `raw`.
 
 use crate::command::Command;
+use crate::event::WorldEvent;
 use crate::path_queue::Waiting;
 use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -60,12 +61,34 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("shells {}\n", world.shells.len()));
     for shell in &world.shells {
         text.push_str(&format!(
-            "  at {}, step {}, side {}, {} ticks left\n",
+            "  at {}, step {}, side {}, {} ticks left, damage {}\n",
             point_text(shell.position),
             point_text(shell.step),
             side_text(shell.side),
-            shell.ticks_left
+            shell.ticks_left,
+            shell.damage
         ));
+    }
+
+    // События последнего тика: в хеш они не входят, но по ним видно,
+    // кто сейчас стрелял и попал.
+    text.push_str(&format!("events {}\n", world.events.len()));
+    for event in &world.events {
+        match event {
+            WorldEvent::Shot(shot) => text.push_str(&format!(
+                "  {} shot at {} from {}\n",
+                unit_name(shot.shooter),
+                unit_name(shot.target),
+                point_text(shot.from)
+            )),
+            WorldEvent::Hit(hit) => text.push_str(&format!(
+                "  {} hit {} at {}, damage {}\n",
+                unit_name(hit.shooter),
+                unit_name(hit.target),
+                point_text(hit.position),
+                hit.damage
+            )),
+        }
     }
 
     let commands = world.commands.scheduled();
@@ -393,6 +416,7 @@ fn count_text(count: usize, word: &str) -> String {
 mod tests {
     use super::*;
     use crate::command::apply_commands;
+    use crate::event::{Hit, Shot, WorldEvent};
     use crate::fixed::Fixed;
     use crate::map::{CellCoord, Map};
     use crate::path_queue::{process_with_budget, process_with_limits};
@@ -431,6 +455,7 @@ mod tests {
             + "map 4 x 3 cells\n\
                units 0\n\
                shells 0\n\
+               events 0\n\
                commands 0\n\
                path requests 0\n";
         assert_eq!(world_dump(&world), expected);
@@ -469,6 +494,7 @@ mod tests {
                moving to (11.0000, 1.0000), 1 path point, side first, health 40\n\
                \x20 unit 1 gen 0: infantry at (-5.0000, 6.0000), outside the map, standing, side first, health 40\n\
                shells 0\n\
+               events 0\n\
                commands 1\n\
                \x20 tick 100: move unit 1 gen 0 to (3.0000, 3.0000)\n\
                path requests 0\n";
@@ -582,6 +608,7 @@ mod tests {
                  \x20 unit 0 gen 0: infantry at (1.0000, 1.0000), cell (0, 0), waiting for a path, side first, health 40\n\
                  \x20 unit 1 gen 0: infantry at (1.0000, 5.0000), cell (0, 2), waiting for a path, side first, health 40\n\
                  shells 0\n\
+                 events 0\n\
                  commands 0\n\
                  path requests 2\n\
                  \x20 unit 0 gen 0 to (11.0000, 1.0000)\n\
@@ -711,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn shells_and_reload_are_shown() {
+    fn shells_events_and_reload_are_shown() {
         let mut world = World::new(1, Map::new(8, 8));
         let id = world.units.spawn_kind(point(3, 5), UnitKind::Vehicle);
         world.units.get_mut(id).expect("юнит есть").reload_left = 7;
@@ -720,11 +747,27 @@ mod tests {
             step: point(4, 0),
             side: Side::Second,
             ticks_left: 9,
+            damage: 60,
+            shooter: id,
         });
+        world.events.push(WorldEvent::Shot(Shot {
+            shooter: id,
+            target: id,
+            from: point(3, 5),
+        }));
+        world.events.push(WorldEvent::Hit(Hit {
+            shooter: id,
+            target: id,
+            position: point(1, 2),
+            damage: 60,
+        }));
         let dump = world_dump(&world);
-        let line =
-            "shells 1\n  at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left\n";
-        assert!(dump.contains(line), "{dump}");
+        let lines = "shells 1\n\
+             \x20 at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left, damage 60\n\
+             events 2\n\
+             \x20 unit 0 gen 0 shot at unit 0 gen 0 from (3.0000, 5.0000)\n\
+             \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 60\n";
+        assert!(dump.contains(lines), "{dump}");
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(dump.contains("reload 7 of 120 ticks\n"), "{dump}");
     }

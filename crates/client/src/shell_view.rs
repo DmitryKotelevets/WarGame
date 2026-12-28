@@ -87,6 +87,11 @@ mod tests {
             step: Vec2Fixed::from_ints(4, 0),
             side: Side::First,
             ticks_left: 3,
+            damage: 60,
+            shooter: sim::unit::UnitId {
+                index: 0,
+                generation: 0,
+            },
         };
         let map = Map::new(16, 16);
         // Ось y симуляции это -z, центр юнита на высоте 1 м.

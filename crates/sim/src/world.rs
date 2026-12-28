@@ -12,6 +12,7 @@
 //! Продвигает мир `World::step()` из `step.rs`.
 
 use crate::command::{Command, CommandQueue};
+use crate::event::WorldEvent;
 use crate::game_data::GameData;
 use crate::hash::{StateHasher, WorldHash};
 use crate::map::Map;
@@ -50,6 +51,9 @@ pub struct World {
     pub game_data: GameData,
     /// Снаряды в полёте, в порядке выстрелов (`shell.rs`).
     pub shells: Vec<Shell>,
+    /// Что случилось за последний тик (`event.rs`). Это выход симуляции:
+    /// системы его только пополняют, и в хеш он не входит.
+    pub events: Vec<WorldEvent>,
 }
 
 impl World {
@@ -79,6 +83,7 @@ impl World {
             next_group_order: 0,
             game_data,
             shells: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -131,6 +136,8 @@ impl World {
             next_group_order,
             game_data,
             shells,
+            // Не состояние, а выход: на будущее мира не влияет.
+            events: _,
         } = self;
 
         let mut hasher = StateHasher::new();
@@ -422,6 +429,8 @@ mod tests {
             step: Vec2Fixed::from_ints(3, 4),
             side: Side::First,
             ticks_left: 5,
+            damage: 6,
+            shooter: id,
         };
         // Каждый следующий снаряд отличается от первого одним полем.
         for shell in [
@@ -440,6 +449,21 @@ mod tests {
             },
             Shell {
                 ticks_left: 6,
+                ..shell
+            },
+            Shell { damage: 7, ..shell },
+            Shell {
+                shooter: UnitId {
+                    index: id.index + 1,
+                    ..id
+                },
+                ..shell
+            },
+            Shell {
+                shooter: UnitId {
+                    generation: id.generation + 1,
+                    ..id
+                },
                 ..shell
             },
         ] {

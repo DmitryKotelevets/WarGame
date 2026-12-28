@@ -19,8 +19,12 @@ pub mod blocked_stop;
 #[cfg(test)]
 mod body_and_walls_tests;
 pub mod collision;
+#[cfg(test)]
+mod combat_tests;
 pub mod command;
+pub mod damage;
 pub mod enemy_hold;
+pub mod event;
 pub mod firing;
 pub mod fixed;
 pub mod fixed_sqrt;
@@ -62,7 +66,7 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 21;
+pub const SIM_VERSION: u32 = 22;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

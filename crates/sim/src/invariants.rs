@@ -47,6 +47,8 @@ pub fn check_invariants(world: &World) {
         next_group_order: _,
         game_data,
         shells,
+        // Правил нет: события никто в симуляции не читает.
+        events: _,
     } = world;
 
     // У самого `tick` правил тоже нет (любой номер допустим), но он

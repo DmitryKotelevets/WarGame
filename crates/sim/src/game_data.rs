@@ -22,8 +22,7 @@ use crate::world::World;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WeaponId(pub u32);
 
-/// Параметры оружия. Урон пока читает только выбор цели
-/// (`target_choice.rs`), отнимать здоровье начнёт шаг 7.6.
+/// Параметры оружия.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WeaponStats {
     /// Дальность, единиц мира.
@@ -33,7 +32,7 @@ pub struct WeaponStats {
     /// Урон одного попадания.
     pub damage: u32,
     /// Скорость снаряда, единиц мира за тик. `None`: снаряда нет, оружие
-    /// действует мгновенно (стрелковое, шаг 7.6).
+    /// действует мгновенно (стрелковое, `firing.rs`).
     pub shell_speed: Option<Fixed>,
 }
 

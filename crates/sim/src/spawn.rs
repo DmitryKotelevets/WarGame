@@ -77,6 +77,9 @@ mod tests {
         let mut data = GameData::reference();
         data.infantry.max_health = 7;
         data.vehicle.max_health = 70;
+        // Без оружия: иначе враги ранят друг друга в первом же тике.
+        data.infantry.weapon = None;
+        data.vehicle.weapon = None;
         let mut world = World::with_data(7, Map::new(16, 16), data);
         for (kind, side, x) in [
             (UnitKind::Infantry, Side::First, 4),

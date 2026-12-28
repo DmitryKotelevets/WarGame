@@ -104,28 +104,31 @@ pub fn vehicle_start_positions() -> [Vec2Fixed; 6] {
 /// Места десяти пехотинцев противника: шеренга напротив отряда игрока,
 /// дальше от камеры. Шаг 3 м: сквозь такую шеренгу проехать нельзя
 /// (`sim::enemy_hold`), а обогнуть её можно с любого края.
+///
+/// До ближайшего юнита игрока 48 м, дальше любого оружия: бой начинает
+/// игрок, а не первый тик.
 pub fn enemy_start_positions() -> [Vec2Fixed; 10] {
     [
-        Vec2Fixed::from_ints(43, 78),
-        Vec2Fixed::from_ints(46, 78),
-        Vec2Fixed::from_ints(49, 78),
-        Vec2Fixed::from_ints(52, 78),
-        Vec2Fixed::from_ints(55, 78),
-        Vec2Fixed::from_ints(58, 78),
-        Vec2Fixed::from_ints(61, 78),
-        Vec2Fixed::from_ints(64, 78),
-        Vec2Fixed::from_ints(67, 78),
-        Vec2Fixed::from_ints(70, 78),
+        Vec2Fixed::from_ints(43, 112),
+        Vec2Fixed::from_ints(46, 112),
+        Vec2Fixed::from_ints(49, 112),
+        Vec2Fixed::from_ints(52, 112),
+        Vec2Fixed::from_ints(55, 112),
+        Vec2Fixed::from_ints(58, 112),
+        Vec2Fixed::from_ints(61, 112),
+        Vec2Fixed::from_ints(64, 112),
+        Vec2Fixed::from_ints(67, 112),
+        Vec2Fixed::from_ints(70, 112),
     ]
 }
 
 /// Места четырёх машин противника: ряд за его пехотой.
 pub fn enemy_vehicle_start_positions() -> [Vec2Fixed; 4] {
     [
-        Vec2Fixed::from_ints(54, 83),
-        Vec2Fixed::from_ints(58, 83),
-        Vec2Fixed::from_ints(62, 83),
-        Vec2Fixed::from_ints(66, 83),
+        Vec2Fixed::from_ints(54, 117),
+        Vec2Fixed::from_ints(58, 117),
+        Vec2Fixed::from_ints(62, 117),
+        Vec2Fixed::from_ints(66, 117),
     ]
 }
 
@@ -303,14 +306,30 @@ mod tests {
         }
 
         // Никто никуда не едет: после шага все на своих местах и без пути.
-        // Курс и состояние меняться вправе: враги уже на дальности,
-        // и юниты целятся друг в друга.
         sim_world.world.step();
         let after: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
         assert_eq!(after.len(), units.len());
         for (unit, before) in after.iter().zip(&units) {
             assert_eq!(unit.position, before.position);
             assert_eq!(unit.destination(), None);
+        }
+    }
+
+    #[test]
+    fn sides_start_out_of_range_of_each_other() {
+        // Параметры те же, что у игры: из файла.
+        let text = include_str!("../../../data/game.txt");
+        let game_data = data::parse::parse_game_data(text).expect("файл репозитория правильный");
+        let sim_world = new_sim_world(flat_map(), game_data);
+        let world = &sim_world.world;
+        for unit in world.units.iter() {
+            let range = sim::attack::weapon_range(world, unit.kind).expect("все вооружены");
+            for other in world.units.iter() {
+                if other.side != unit.side {
+                    let distance = (other.position - unit.position).length();
+                    assert!(distance > range, "{:?} и {:?}", unit.id, other.id);
+                }
+            }
         }
     }
 

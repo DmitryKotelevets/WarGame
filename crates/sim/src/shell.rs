@@ -12,9 +12,11 @@
 //! Свои и стены снаряд пока не задерживают: юниты не умеют искать линию
 //! огня и без конца стреляли бы в стену (шаг 8.6). Высоты у полёта тоже нет.
 //!
-//! Номера у снаряда нет: на него никто не ссылается. Попадание пока ничего
-//! не делает, снаряд просто исчезает. Урон это шаг 7.6.
+//! Номера у снаряда нет: на него никто не ссылается. Попавший снаряд
+//! исчезает, а урон и событие это `damage.rs`.
 
+use crate::damage::apply_hits;
+use crate::event::Hit;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
 use crate::spatial_grid::SpatialGrid;
@@ -33,6 +35,11 @@ pub struct Shell {
     /// Сколько тиков ещё лететь. В мире лежат только снаряды, у которых
     /// он больше нуля.
     pub ticks_left: u32,
+    /// Урон при попадании. Записан при выстреле: параметры оружия могут
+    /// измениться, пока снаряд летит.
+    pub damage: u32,
+    /// Кто стрелял: для события о попадании. Сам он мог уже исчезнуть.
+    pub shooter: UnitId,
 }
 
 /// Записывает снаряды в хеш мира: сначала их число, потом сами снаряды.
@@ -50,6 +57,8 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
             step,
             side,
             ticks_left,
+            damage,
+            shooter,
         } = shell;
         hasher.write_i64(position.x.raw());
         hasher.write_i64(position.y.raw());
@@ -57,6 +66,9 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
         hasher.write_i64(step.y.raw());
         side.hash_into(hasher);
         hasher.write_u32(*ticks_left);
+        hasher.write_u32(*damage);
+        hasher.write_u32(shooter.index);
+        hasher.write_u32(shooter.generation);
     }
 }
 
@@ -65,26 +77,33 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
 /// `grid` должна быть построена из нынешних позиций юнитов.
 pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
     let mut flying = Vec::new();
+    let mut hits = Vec::new();
     for shell in &world.shells {
-        if first_hit(world, grid, shell).is_some() {
+        if let Some((target, position)) = first_hit(world, grid, shell) {
+            hits.push(Hit {
+                shooter: shell.shooter,
+                target,
+                position,
+                damage: shell.damage,
+            });
             continue;
         }
         let ticks_left = shell.ticks_left - 1;
         if ticks_left > 0 {
             flying.push(Shell {
                 position: shell.position + shell.step,
-                step: shell.step,
-                side: shell.side,
                 ticks_left,
+                ..*shell
             });
         }
     }
     world.shells = flying;
+    apply_hits(world, &hits);
 }
 
-/// Первый враг на пути снаряда за этот тик. Если двух снаряд касается
+/// Первый враг на пути снаряда за этот тик и точка касания. Если двух снаряд касается
 /// одновременно, это враг с меньшим номером.
-fn first_hit(world: &World, grid: &SpatialGrid, shell: &Shell) -> Option<UnitId> {
+fn first_hit(world: &World, grid: &SpatialGrid, shell: &Shell) -> Option<(UnitId, Vec2Fixed)> {
     // Круг, в который помещается весь отрезок вместе с юнитами, которых он
     // может коснуться. Сотая доля сверху закрывает округление длины.
     let half_step = shell.step.scale(Fixed::from_ratio(1, 2));
@@ -112,17 +131,23 @@ fn first_hit(world: &World, grid: &SpatialGrid, shell: &Shell) -> Option<UnitId>
             first = Some((id, distance));
         }
     }
-    first.map(|(id, _)| id)
+    let (id, distance) = first?;
+    Some((id, shell.position + direction_of(shell).scale(distance)))
+}
+
+/// Куда летит снаряд: вектор длины 1.
+fn direction_of(shell: &Shell) -> Vec2Fixed {
+    match shell.step.normalize() {
+        Some(direction) => direction,
+        None => panic!("direction_of: the shell does not move: {shell:?}"),
+    }
 }
 
 /// Сколько снаряд пролетит в этом тике до круга. `None`: в этом тике он
 /// круга не коснётся. Касание края это попадание. Если снаряд уже внутри,
 /// ответ ноль.
 fn distance_to_circle(shell: &Shell, center: Vec2Fixed, radius: Fixed) -> Option<Fixed> {
-    let direction = match shell.step.normalize() {
-        Some(direction) => direction,
-        None => panic!("distance_to_circle: the shell does not move: {shell:?}"),
-    };
+    let direction = direction_of(shell);
     let to_center = center - shell.position;
     // Насколько прямая полёта проходит в стороне от центра.
     let aside = direction.perp_dot(to_center).abs();
@@ -159,6 +184,11 @@ mod tests {
             step: point(4, 0),
             side: Side::First,
             ticks_left: 10,
+            damage: 60,
+            shooter: UnitId {
+                index: 9,
+                generation: 0,
+            },
         }
     }
 
@@ -179,7 +209,7 @@ mod tests {
 
     fn hit(world: &World) -> Option<UnitId> {
         let grid = SpatialGrid::build(&world.map, &world.units);
-        first_hit(world, &grid, &world.shells[0])
+        first_hit(world, &grid, &world.shells[0]).map(|(id, _)| id)
     }
 
     #[test]

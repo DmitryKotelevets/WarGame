@@ -147,8 +147,15 @@ fn score(world: &World, weapon: &WeaponStats, enemy: &Unit, distance: Fixed) -> 
         1_000_000,
     );
 
-    let closeness = Fixed::ONE - distance / (weapon.range * Fixed::from_int(2));
-    threat / seconds * closeness
+    threat / seconds * closeness(distance, weapon.range)
+}
+
+/// Близость: от 1 вплотную до 1/2 на расстоянии `range`.
+///
+/// Для винтовки это ещё и вероятность попасть (`firing.rs`). Поэтому
+/// оценка цели для неё считает ожидаемый урон, а не урон без промахов.
+pub fn closeness(distance: Fixed, range: Fixed) -> Fixed {
+    Fixed::ONE - distance / (range * Fixed::from_int(2))
 }
 
 /// Частное, но не больше `cap`. Урон и перезарядка из файла параметров

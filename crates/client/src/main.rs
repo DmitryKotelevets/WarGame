@@ -19,6 +19,7 @@ use std::process::ExitCode;
 mod camera;
 mod camera_orbit;
 mod camera_pan;
+mod combat_view;
 mod console;
 mod console_command;
 mod console_history;
@@ -161,6 +162,7 @@ fn main() -> ExitCode {
         .init_resource::<inspector::PointerOverUi>()
         .init_resource::<debug_draw::DebugDraw>()
         .init_resource::<console::Console>()
+        .init_resource::<combat_view::CombatEffects>()
         .init_resource::<console_history::ConsoleHistory>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
         // систем камеры задаёт порядок: фокус переводится на центр карты
@@ -179,11 +181,13 @@ fn main() -> ExitCode {
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
         // `chain` задаёт порядок: после шага мира юниты, появившиеся
         // на этом тике, получают формы, и только потом позы всех форм
-        // запоминаются для отрисовки.
+        // запоминаются для отрисовки. События боя живут один тик, поэтому
+        // собираются здесь же, а не раз в кадр.
         .add_systems(
             FixedUpdate,
             (
                 simulation::advance,
+                combat_view::collect,
                 unit_shapes::add_new_units,
                 unit_view::record_positions,
             )
@@ -212,6 +216,10 @@ fn main() -> ExitCode {
         // Снаряды в полёте. Порядок не важен: мир только читается.
         .insert_gizmo_config(shell_view::ShellGizmos, shell_view::line_config())
         .add_systems(Update, shell_view::draw)
+        // Линии винтовок и вспышки попаданий. Сначала рисуются, потом
+        // стареют: каждый след виден хотя бы один кадр.
+        .insert_gizmo_config(combat_view::FlashGizmos, combat_view::flash_config())
+        .add_systems(Update, (combat_view::draw, combat_view::age).chain())
         // Отладочные слои: сетка и пути. Клавиши читаются перед
         // отрисовкой, чтобы слой появился в кадре нажатия. Порядок
         // относительно остальных систем не важен: слои только читают мир.
