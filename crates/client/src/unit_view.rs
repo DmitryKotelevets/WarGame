@@ -128,8 +128,8 @@ pub fn record_positions(
     for (mut view, mut facing) in &mut views {
         let unit = match sim_world.world.units.get(view.id) {
             Some(unit) => unit,
-            // Гибели юнитов ещё нет. Когда появится, куб нужно будет
-            // убирать; до тех пор оставшийся куб это ошибка, а не норма.
+            // Формы погибших убрал `unit_shapes::remove_dead` перед этой
+            // системой. Оставшаяся форма это ошибка, а не норма.
             None => panic!("record_positions: unit {:?} is gone", view.id),
         };
         let pose = unit_pose(&sim_world.world.map, unit);

@@ -1,4 +1,4 @@
-//! Карты для тестов. В программу модуль не попадает: в `lib.rs` он
+//! Карты и миры для тестов. В программу модуль не попадает: в `lib.rs` он
 //! подключён только для тестовой сборки.
 //!
 //! Рисунок карты в тесте нагляднее, чем список вызовов `set_passable`.
@@ -7,6 +7,7 @@
 
 use crate::map::{CellCoord, Map};
 use crate::map_text::parse_map;
+use crate::world::World;
 
 /// Карта по рисунку: строки сверху вниз, как в файле карты (верхняя
 /// строка это наибольший y). `.` проходимо, `#` препятствие.
@@ -32,4 +33,16 @@ pub fn random_map(size_x: u32, size_y: u32, walls: &[u8]) -> Map {
         }
     }
     map
+}
+
+/// Даёт всем юнитам мира, нынешним и будущим, огромный запас здоровья:
+/// для тестов, которые проверяют не гибель, а то, что юниты делают
+/// под долгим огнём.
+pub fn make_tough(world: &mut World) {
+    let health = 1_000_000;
+    world.game_data.infantry.max_health = health;
+    world.game_data.vehicle.max_health = health;
+    for unit in world.units.iter_mut() {
+        unit.health = health;
+    }
 }

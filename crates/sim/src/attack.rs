@@ -267,6 +267,7 @@ mod tests {
     use crate::command::Command;
     use crate::map::Map;
     use crate::target_choice::THINK_PERIOD_TICKS;
+    use crate::test_maps::make_tough;
     use crate::unit::Side;
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
@@ -308,6 +309,7 @@ mod tests {
     fn attacker_drives_into_range_stops_and_faces_the_target() {
         for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
             let mut world = flat_world();
+            make_tough(&mut world);
             let attacker = spawn(&mut world, 10, 10, kind, Side::First);
             let target = spawn(&mut world, 90, 40, UnitKind::Infantry, Side::Second);
             order(
@@ -365,6 +367,7 @@ mod tests {
     #[test]
     fn attacker_follows_a_target_that_drives_away() {
         let mut world = flat_world();
+        make_tough(&mut world);
         let attacker = spawn(&mut world, 10, 10, UnitKind::Vehicle, Side::First);
         let target = spawn(&mut world, 30, 10, UnitKind::Infantry, Side::Second);
         order(

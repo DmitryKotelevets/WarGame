@@ -26,7 +26,8 @@
 //!   Худший случай для правил `enemy_hold.rs`.
 //!
 //! - `attack_move`: 300 юнитов двух сторон идут с атакой навстречу друг
-//!   другу и встают на дальности. Каждый каждый тик ищет ближайшего врага.
+//!   другу, встают на дальности и стреляют. Часть гибнет, и к концу прогона
+//!   тик дешевле; сколько осталось, печатается.
 //!
 //! Замер делает крейт `criterion`: запускает код много раз и считает
 //! статистику. Случаи, кроме первого, меняют мир, поэтому мир строится
@@ -460,7 +461,10 @@ fn bench_attack_move(criterion: &mut Criterion) {
             attacking += 1;
         }
     }
-    println!("attack_move: {attacking} of {UNIT_COUNT} units attack after {STREAMS_TICKS} ticks");
+    println!(
+        "attack_move: {attacking} of {} living units attack after {STREAMS_TICKS} ticks",
+        after.units.len()
+    );
     assert!(attacking > 0, "the two sides must have met");
 
     let mut group = criterion.benchmark_group("tick_300");

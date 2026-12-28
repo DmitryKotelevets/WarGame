@@ -123,6 +123,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
+    use crate::test_maps::make_tough;
     use crate::unit::{AttackReason, Side, UnitKind, UnitState};
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
@@ -140,6 +141,7 @@ mod tests {
         kind: UnitKind,
     ) -> (World, Vec<(UnitId, Vec2Fixed)>, Vec<UnitId>) {
         let mut world = World::new(0, Map::new(64, 64));
+        make_tough(&mut world);
         let mut line = Vec::new();
         for number in 0..31 {
             let y = Fixed::from_ratio(53 + number * 5, 2);

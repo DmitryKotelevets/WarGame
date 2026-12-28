@@ -123,8 +123,10 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
 
     let shot = Shot {
         shooter: unit.id,
+        shooter_kind: unit.kind,
         target: target.id,
         from: unit.position,
+        to: target.position,
     };
     let speed = match weapon.shell_speed {
         Some(speed) => speed,
@@ -182,6 +184,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
+    use crate::test_maps::make_tough;
     use crate::unit::{AttackReason, Side, UnitId, UnitKind};
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
@@ -225,6 +228,7 @@ mod tests {
     #[test]
     fn first_shot_is_immediate_and_the_next_ones_come_every_reload() {
         let (mut world, _, _) = duel(UnitKind::Vehicle, point(50, 60));
+        make_tough(&mut world);
         assert_eq!(shot_ticks(&mut world, 300), vec![0, 120, 240]);
     }
 

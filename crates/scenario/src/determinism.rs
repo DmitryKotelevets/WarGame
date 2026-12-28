@@ -48,6 +48,8 @@ use sim::map::Map;
 // В шаге 7.6 пересчитаны `enemy_line.txt` и `attack.txt`: выстрелы отнимают
 // здоровье, винтовка перезаряжается и берёт случайные числа, у снаряда
 // появились урон и стрелявший. Там, где сторона одна, числа прежние.
+// В шаге 7.7 пересчитаны `enemy_line.txt` и `attack.txt`: юниты гибнут,
+// а в `attack.txt` цель погони теперь машина. Остальные числа прежние.
 const REFERENCE_HASHES: [(&str, u64); 14] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0x2edd_668d_7d28_7d51),
@@ -112,10 +114,10 @@ const REFERENCE_HASHES: [(&str, u64); 14] = [
     ("through.txt", 0x66da_8b7b_c98c_539f),
     // Техника упирается в шеренгу врага и сквозь неё не проходит. Посчитан
     // самой программой (macOS, ARM) в шаге 7.2.2. Независимой сверки нет.
-    ("enemy_line.txt", 0xd603_c982_4b43_ba95),
+    ("enemy_line.txt", 0xcff1_9698_1fee_3c1d),
     // Приказы атаки. Посчитан самой программой (macOS, ARM) в шаге 7.3.
     // Независимой сверки нет, поведение проверяет тест ниже.
-    ("attack.txt", 0x5c34_6398_0c4f_50ed),
+    ("attack.txt", 0x54e5_7996_b428_1828),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -395,27 +397,43 @@ fn through_scenario_leaves_the_formation_as_it_was() {
     }
 }
 
+/// Погиб ли кто-нибудь в последнем тике.
+fn has_somebody_died(world: &sim::world::World) -> bool {
+    world
+        .events
+        .iter()
+        .any(|event| matches!(event, sim::event::WorldEvent::Died(_)))
+}
+
 #[test]
-fn enemy_line_scenario_lets_nobody_through() {
+fn enemy_line_scenario_lets_nobody_through_while_everyone_is_alive() {
     let (scenario, map) = load("enemy_line.txt");
     let mut world = crate::run::build_world(&scenario, map);
-    for _ in 0..scenario.ticks {
-        world.step();
-    }
-
     let line_x = sim::fixed::Fixed::from_int(70);
     let mut nearest = sim::fixed::Fixed::ZERO;
-    for (unit, start) in world.units.iter().zip(&scenario.units) {
-        match unit.side {
-            sim::unit::Side::Second => assert_eq!(unit.position, start.position),
-            sim::unit::Side::First => {
-                assert!(unit.position.x < line_x, "{:?} прошёл насквозь", unit.id);
-                nearest = nearest.max(unit.position.x);
+    // После первой гибели в шеренге брешь, и проехать в неё можно.
+    // Правило без гибели дольше проверяют тесты `sim::enemy_hold`.
+    let mut ticks_together = 0;
+    loop {
+        world.step();
+        if has_somebody_died(&world) {
+            break;
+        }
+        ticks_together += 1;
+        assert!(ticks_together < scenario.ticks, "никто не погиб");
+        for (unit, start) in world.units.iter().zip(&scenario.units) {
+            match unit.side {
+                sim::unit::Side::Second => assert_eq!(unit.position, start.position),
+                sim::unit::Side::First => {
+                    assert!(unit.position.x < line_x, "{:?} прошёл насквозь", unit.id);
+                    nearest = nearest.max(unit.position.x);
+                }
             }
         }
     }
-    // Машины доехали до шеренги, а не застряли по дороге.
+    // Машины доехали до шеренги и давили на неё, а не застряли по дороге.
     assert!(nearest > sim::fixed::Fixed::from_int(67), "{nearest:?}");
+    assert!(ticks_together > 180, "{ticks_together}");
 }
 
 #[test]
@@ -424,11 +442,10 @@ fn attack_scenario_shells_hit_the_standing_target() {
     let mut world = crate::run::build_world(&scenario, map);
     let mut longest_flight = 0;
     let mut shells_seen = 0;
-    for _ in 0..400 {
+    // До тика 250 цель стоит.
+    for _ in 0..250 {
         world.step();
         for shell in &world.shells {
-            // Стреляют только машины, а они на первой стороне.
-            assert_eq!(shell.side, sim::unit::Side::First);
             // Полный полёт это 16 тиков, первый из них уже прошёл.
             longest_flight = longest_flight.max(16 - shell.ticks_left);
             shells_seen += 1;
@@ -441,33 +458,33 @@ fn attack_scenario_shells_hit_the_standing_target() {
 }
 
 #[test]
-fn attack_scenario_shows_both_orders() {
+fn attack_scenario_shows_both_orders_and_death() {
     use sim::unit::{AttackReason, UnitId, UnitState};
 
     let (scenario, map) = load("attack.txt");
     let mut world = crate::run::build_world(&scenario, map);
     let ids: Vec<UnitId> = world.units.iter().map(|unit| unit.id).collect();
-    let state = |world: &sim::world::World, number: usize| {
-        world
-            .units
-            .get(ids[number])
-            .expect("юнит никто не удалял")
-            .state
+    let run_until = |world: &mut sim::world::World, tick: u32| {
+        while world.tick.raw() < tick {
+            world.step();
+        }
     };
-
-    // Перед уходом врагов: машины стоят у цели, пехота у шеренги.
-    for _ in 0..400 {
-        world.step();
-    }
+    let unit = |world: &sim::world::World, number: usize| {
+        world.units.get(ids[number]).expect("юнит жив").clone()
+    };
     let attacking = UnitState::Attacking {
         target: ids[0],
         reason: AttackReason::Ordered,
     };
+
+    // Перед уходом цели: машины стоят и стреляют, пехота встала у шеренги.
+    run_until(&mut world, 250);
     for number in 4..=5 {
-        assert_eq!(state(&world, number), attacking, "юнит {number}");
+        assert_eq!(unit(&world, number).state, attacking, "юнит {number}");
+        assert!(unit(&world, number).path.is_empty());
     }
     for number in 6..=9 {
-        match state(&world, number) {
+        match unit(&world, number).state {
             UnitState::Attacking {
                 target,
                 reason: AttackReason::OnTheMove { .. },
@@ -476,32 +493,33 @@ fn attack_scenario_shows_both_orders() {
         }
     }
 
-    // В конце: машины подъехали к цели на новом месте, пехота дошла.
-    for _ in 400..scenario.ticks {
-        world.step();
-    }
-    let position = |number: usize| {
-        world
-            .units
-            .get(ids[number])
-            .expect("юнит никто не удалял")
-            .position
-    };
-    assert_eq!(position(0), sim::vec2::Vec2Fixed::from_ints(90, 60));
+    // Цель уехала с дальности: машины едут за ней.
+    run_until(&mut world, 400);
     for number in 4..=5 {
-        assert_eq!(state(&world, number), attacking, "юнит {number}");
-        let range = sim::attack::weapon_range(&world, sim::unit::UnitKind::Vehicle)
-            .expect("техника вооружена");
-        assert!((position(number) - position(0)).length() <= range);
+        assert_eq!(unit(&world, number).state, attacking, "юнит {number}");
+        assert!(!unit(&world, number).path.is_empty());
     }
-    for number in 6..=9 {
-        assert!(
-            matches!(state(&world, number), UnitState::Standing { .. }),
-            "юнит {number}: {:?}",
-            state(&world, number)
-        );
-        assert!(position(number).x > sim::fixed::Fixed::from_int(90));
+
+    // В конце враги мертвы, машины встали там, где добили цель, а живая
+    // пехота дошла до места.
+    run_until(&mut world, scenario.ticks);
+    for (number, id) in ids.iter().enumerate().take(4) {
+        assert!(world.units.get(*id).is_none(), "враг {number} жив");
     }
+    for number in 4..=5 {
+        let vehicle = unit(&world, number);
+        assert!(matches!(vehicle.state, UnitState::Standing { .. }));
+        assert!(vehicle.position.x < sim::fixed::Fixed::from_int(80));
+    }
+    let mut arrived = 0;
+    for id in &ids[6..=9] {
+        if let Some(soldier) = world.units.get(*id) {
+            assert!(matches!(soldier.state, UnitState::Standing { .. }));
+            assert!(soldier.position.x > sim::fixed::Fixed::from_int(90));
+            arrived += 1;
+        }
+    }
+    assert!(arrived >= 2, "дошло {arrived}");
 }
 
 /// Сколько пехотинцев стоит дальше 1/2 м от точки, где их поставил

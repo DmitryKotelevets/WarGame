@@ -11,7 +11,7 @@
 //! События это выход симуляции, а не её состояние. Системы их не читают,
 //! и в хеш мира они не входят.
 
-use crate::unit::UnitId;
+use crate::unit::{UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 
 /// Одно событие.
@@ -19,6 +19,7 @@ use crate::vec2::Vec2Fixed;
 pub enum WorldEvent {
     Shot(Shot),
     Hit(Hit),
+    Died(Died),
 }
 
 /// Выстрел из любого оружия. Попал ли он, говорит отдельное событие `Hit`:
@@ -26,10 +27,16 @@ pub enum WorldEvent {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shot {
     pub shooter: UnitId,
+    /// Вид стрелка: по нему видно, из чего стреляли. Записан здесь, как
+    /// и место цели, потому что оба могли погибнуть в этом же тике,
+    /// и после шага в мире их уже не найти.
+    pub shooter_kind: UnitKind,
     /// В кого целились. Снаряд может попасть в другого.
     pub target: UnitId,
     /// Откуда стреляли.
     pub from: Vec2Fixed,
+    /// Где в момент выстрела стояла цель.
+    pub to: Vec2Fixed,
 }
 
 /// Попадание.
@@ -43,4 +50,14 @@ pub struct Hit {
     pub position: Vec2Fixed,
     /// Урон оружия. Здоровья могло убавиться меньше: см. `damage.rs`.
     pub damage: u32,
+}
+
+/// Гибель. Идёт сразу за попаданием, которое убило, и на каждого погибшего
+/// ровно одна. После шага юнита в мире уже нет, поэтому всё, что о нём
+/// нужно знать, записано здесь.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Died {
+    pub unit: UnitId,
+    pub kind: UnitKind,
+    pub position: Vec2Fixed,
 }

@@ -3,7 +3,8 @@
 //! Винтовка снаряда не выпускает: в мире от её выстрела остаётся только
 //! событие (`sim::event`). По событиям здесь появляются следы: тонкая линия
 //! от стрелка к цели и звёздочка в точке попадания. Промах это линия
-//! без звёздочки. Снаряды рисует `shell_view`, отсюда у них только
+//! без звёздочки. На месте погибшего звёздочка крупнее и держится дольше.
+//! Снаряды рисует `shell_view`, отсюда у них только
 //! звёздочка. Настоящий вид выстрела и взрыва это веха 16.
 //!
 //! Событие живёт в мире один тик, а за кадр на ускорении проходит несколько
@@ -22,8 +23,11 @@ use sim::world::World as SimState;
 use crate::simulation::SimWorld;
 use crate::unit_view::standing_position;
 
-/// Сколько секунд виден след.
+/// Сколько секунд видна линия или вспышка попадания.
 const LIFETIME: f32 = 0.1;
+
+/// Сколько секунд видна вспышка гибели.
+const DEATH_LIFETIME: f32 = 0.3;
 
 /// Цвет линии винтовки: жёлтый.
 const TRACER_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
@@ -33,6 +37,9 @@ const FLASH_COLOR: Color = Color::srgb(1.0, 0.45, 0.1);
 
 /// Длина луча вспышки от центра, метры.
 const FLASH_RADIUS: f32 = 0.8;
+
+/// То же у вспышки гибели: больше самого юнита.
+const DEATH_RADIUS: f32 = 2.5;
 
 /// Толщина лучей вспышки в пикселях. У линий винтовок обычные 2.
 const FLASH_WIDTH: f32 = 5.0;
@@ -64,10 +71,12 @@ struct Tracer {
     age: f32,
 }
 
-/// Вспышка в точке попадания.
+/// Вспышка: попадание или гибель. Они отличаются размером и временем.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Flash {
     position: Vec3,
+    radius: f32,
+    lifetime: f32,
     age: f32,
 }
 
@@ -99,24 +108,32 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
             }
             WorldEvent::Hit(hit) => effects.flashes.push(Flash {
                 position: standing_position(&world.map, hit.position),
+                radius: FLASH_RADIUS,
+                lifetime: LIFETIME,
+                age: 0.0,
+            }),
+            WorldEvent::Died(died) => effects.flashes.push(Flash {
+                position: standing_position(&world.map, died.position),
+                radius: DEATH_RADIUS,
+                lifetime: DEATH_LIFETIME,
                 age: 0.0,
             }),
         }
     }
 }
 
-/// Линия выстрела. `None`: стреляли снарядом, его видно и так, или кого-то
-/// из двоих уже нет в мире.
+/// Линия выстрела. `None`: стреляли снарядом, его видно и так.
+///
+/// Всё берётся из события: и стрелок, и цель могли погибнуть в этом же
+/// тике, тогда в мире их уже нет.
 fn tracer_of(world: &SimState, shot: &Shot) -> Option<Tracer> {
-    let shooter = world.units.get(shot.shooter)?;
-    let target = world.units.get(shot.target)?;
-    let weapon = world.game_data.weapon_of(shooter.kind)?;
+    let weapon = world.game_data.weapon_of(shot.shooter_kind)?;
     if weapon.shell_speed.is_some() {
         return None;
     }
     Some(Tracer {
         from: standing_position(&world.map, shot.from),
-        to: standing_position(&world.map, target.position),
+        to: standing_position(&world.map, shot.to),
         age: 0.0,
     })
 }
@@ -129,7 +146,7 @@ pub fn draw(effects: Res<CombatEffects>, mut lines: Gizmos, mut flash_lines: Giz
     for flash in &effects.flashes {
         // Три скрещённых отрезка: звёздочка видна с любой стороны.
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            let ray = axis * FLASH_RADIUS;
+            let ray = axis * flash.radius;
             flash_lines.line(flash.position - ray, flash.position + ray, FLASH_COLOR);
         }
     }
@@ -146,7 +163,7 @@ pub fn age(time: Res<Time>, mut effects: ResMut<CombatEffects>) {
         flash.age += passed;
     }
     effects.tracers.retain(|tracer| tracer.age < LIFETIME);
-    effects.flashes.retain(|flash| flash.age < LIFETIME);
+    effects.flashes.retain(|flash| flash.age < flash.lifetime);
 }
 
 #[cfg(test)]
@@ -221,6 +238,38 @@ mod tests {
     }
 
     #[test]
+    fn last_shot_at_the_dead_draws_a_line_and_a_big_flash() {
+        // Двое убивают друг друга в одном тике: после шага в мире никого.
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
+        let at = Vec2Fixed::from_ints(5, 5);
+        let first = world.create_unit(at, UnitKind::Infantry, Side::First);
+        let second = world.create_unit(at, UnitKind::Infantry, Side::Second);
+        for (id, target) in [(first, second), (second, first)] {
+            let unit = world.units.get_mut(id).expect("юнит создан");
+            unit.health = 1;
+            unit.state = sim::unit::UnitState::Attacking {
+                target,
+                reason: sim::unit::AttackReason::Ordered,
+            };
+        }
+        world.step();
+        assert!(world.units.is_empty());
+
+        let mut app = App::new();
+        app.insert_resource(SimWorld { world })
+            .init_resource::<CombatEffects>()
+            .add_systems(Update, collect);
+        app.update();
+        let effects = app.world().resource::<CombatEffects>();
+        assert_eq!(effects.tracers.len(), 2);
+        let radii: Vec<f32> = effects.flashes.iter().map(|flash| flash.radius).collect();
+        assert_eq!(
+            radii,
+            vec![FLASH_RADIUS, DEATH_RADIUS, FLASH_RADIUS, DEATH_RADIUS]
+        );
+    }
+
+    #[test]
     fn one_tick_is_collected_once() {
         let mut app = App::new();
         let mut world = sim::world::World::new(1, Map::new(8, 8));
@@ -249,6 +298,8 @@ mod tests {
             .add_systems(Update, age);
         let flash = Flash {
             position: Vec3::ZERO,
+            radius: FLASH_RADIUS,
+            lifetime: LIFETIME,
             age: 0.0,
         };
         let tracer = Tracer {

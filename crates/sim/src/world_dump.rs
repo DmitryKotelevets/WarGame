@@ -76,10 +76,11 @@ pub fn world_dump(world: &World) -> String {
     for event in &world.events {
         match event {
             WorldEvent::Shot(shot) => text.push_str(&format!(
-                "  {} shot at {} from {}\n",
+                "  {} shot at {} from {} to {}\n",
                 unit_name(shot.shooter),
                 unit_name(shot.target),
-                point_text(shot.from)
+                point_text(shot.from),
+                point_text(shot.to)
             )),
             WorldEvent::Hit(hit) => text.push_str(&format!(
                 "  {} hit {} at {}, damage {}\n",
@@ -87,6 +88,12 @@ pub fn world_dump(world: &World) -> String {
                 unit_name(hit.target),
                 point_text(hit.position),
                 hit.damage
+            )),
+            WorldEvent::Died(died) => text.push_str(&format!(
+                "  {} died, {} at {}\n",
+                unit_name(died.unit),
+                kind_text(died.kind),
+                point_text(died.position)
             )),
         }
     }
@@ -416,7 +423,7 @@ fn count_text(count: usize, word: &str) -> String {
 mod tests {
     use super::*;
     use crate::command::apply_commands;
-    use crate::event::{Hit, Shot, WorldEvent};
+    use crate::event::{Died, Hit, Shot, WorldEvent};
     use crate::fixed::Fixed;
     use crate::map::{CellCoord, Map};
     use crate::path_queue::{process_with_budget, process_with_limits};
@@ -752,8 +759,10 @@ mod tests {
         });
         world.events.push(WorldEvent::Shot(Shot {
             shooter: id,
+            shooter_kind: UnitKind::Vehicle,
             target: id,
             from: point(3, 5),
+            to: point(6, 7),
         }));
         world.events.push(WorldEvent::Hit(Hit {
             shooter: id,
@@ -761,12 +770,18 @@ mod tests {
             position: point(1, 2),
             damage: 60,
         }));
+        world.events.push(WorldEvent::Died(Died {
+            unit: id,
+            kind: UnitKind::Vehicle,
+            position: point(3, 5),
+        }));
         let dump = world_dump(&world);
         let lines = "shells 1\n\
              \x20 at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left, damage 60\n\
-             events 2\n\
-             \x20 unit 0 gen 0 shot at unit 0 gen 0 from (3.0000, 5.0000)\n\
-             \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 60\n";
+             events 3\n\
+             \x20 unit 0 gen 0 shot at unit 0 gen 0 from (3.0000, 5.0000) to (6.0000, 7.0000)\n\
+             \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 60\n\
+             \x20 unit 0 gen 0 died, vehicle at (3.0000, 5.0000)\n";
         assert!(dump.contains(lines), "{dump}");
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(dump.contains("reload 7 of 120 ticks\n"), "{dump}");

@@ -23,6 +23,8 @@ pub mod collision;
 mod combat_tests;
 pub mod command;
 pub mod damage;
+#[cfg(test)]
+mod death_tests;
 pub mod enemy_hold;
 pub mod event;
 pub mod firing;
@@ -66,12 +68,12 @@ pub mod world_dump;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 22;
+pub const SIM_VERSION: u32 = 23;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
 
-// Карты для тестов; в обычную сборку модуль не входит.
+// Карты и миры для тестов; в обычную сборку модуль не входит.
 #[cfg(test)]
 mod test_maps;
 

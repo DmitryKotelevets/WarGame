@@ -4,7 +4,6 @@
 //! трёх модулей (`firing.rs`, `shell.rs`, `damage.rs`) через `step()`.
 //! В обычную сборку модуль не входит.
 
-use crate::damage::apply_damage;
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::firing::fire_weapons;
 use crate::fixed::Fixed;
@@ -48,7 +47,7 @@ fn hits(world: &World) -> Vec<Hit> {
     for event in &world.events {
         match event {
             WorldEvent::Hit(hit) => hits.push(*hit),
-            WorldEvent::Shot(_) => {}
+            WorldEvent::Shot(_) | WorldEvent::Died(_) => {}
         }
     }
     hits
@@ -60,7 +59,7 @@ fn shots(world: &World) -> Vec<Shot> {
     for event in &world.events {
         match event {
             WorldEvent::Shot(shot) => shots.push(*shot),
-            WorldEvent::Hit(_) => {}
+            WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
         }
     }
     shots
@@ -178,7 +177,7 @@ fn one_seed_gives_one_fight_and_another_seed_another() {
 }
 
 #[test]
-fn two_shooting_each_other_in_one_tick_are_both_hurt() {
+fn two_shooting_each_other_in_one_tick_both_die() {
     for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
         let mut world = flat_world(0);
         // Вплотную: винтовка не промахивается, снаряд попадает в том же тике.
@@ -191,18 +190,7 @@ fn two_shooting_each_other_in_one_tick_are_both_hurt() {
         }
         world.step();
         assert_eq!(hits(&world).len(), 2, "{kind:?}");
-        assert_eq!(health(&world, first), 1, "{kind:?}");
-        assert_eq!(health(&world, second), 1, "{kind:?}");
-    }
-}
-
-#[test]
-fn health_never_falls_below_one() {
-    let mut world = flat_world(0);
-    let id = world.create_unit(point(20, 60), UnitKind::Infantry, Side::First);
-    for (damage, left) in [(0, 40), (15, 25), (24, 1), (1, 1), (u32::MAX, 1)] {
-        apply_damage(&mut world, id, damage);
-        assert_eq!(health(&world, id), left, "урон {damage}");
+        assert!(world.units.is_empty(), "{kind:?}");
     }
 }
 
@@ -212,8 +200,10 @@ fn events_are_of_the_last_tick_only() {
     world.step();
     let expected = Shot {
         shooter,
+        shooter_kind: UnitKind::Vehicle,
         target,
         from: point(20, 60),
+        to: point(50, 60),
     };
     // Цель смотрит от стрелка и в этом тике не отвечает.
     assert_eq!(world.events, vec![WorldEvent::Shot(expected)]);
@@ -245,8 +235,10 @@ fn events_do_not_change_the_hash() {
     let before = world.hash();
     world.events.push(WorldEvent::Shot(Shot {
         shooter,
+        shooter_kind: UnitKind::Vehicle,
         target,
         from: point(1, 1),
+        to: point(2, 2),
     }));
     assert_eq!(world.hash(), before);
 }

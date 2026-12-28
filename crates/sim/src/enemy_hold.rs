@@ -135,6 +135,7 @@ mod tests {
     use crate::command::Command;
     use crate::map::Map;
     use crate::path_queue::PathRequest;
+    use crate::test_maps::make_tough;
     use crate::unit::{Side, UnitId, UnitKind, UnitState};
     use crate::world::World;
     use proptest::prelude::*;
@@ -386,6 +387,7 @@ mod tests {
         // разойтись может не до конца: свои, зажатые врагами со всех
         // сторон, остаются внахлёст.
         let mut world = flat_world();
+        make_tough(&mut world);
         let mut ids = Vec::new();
         for (number, side) in [Side::First, Side::Second, Side::First, Side::Second]
             .into_iter()
@@ -463,6 +465,7 @@ mod tests {
     fn nobody_gets_through_a_standing_line() {
         for attacker in [UnitKind::Infantry, UnitKind::Vehicle] {
             let mut world = flat_world();
+            make_tough(&mut world);
             // Шеренга с шагом строя, 2,5 м: 31 пехотинец на 75 м,
             // за 1200 тиков её не обогнуть.
             let mut line = Vec::new();

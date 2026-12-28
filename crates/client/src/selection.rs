@@ -4,6 +4,8 @@
 //! симуляции и в его хеш выделение не входит: оно не влияет на игру,
 //! пока игрок не отдал приказ (шаг 3.6).
 //!
+//! Погибших из списка убирает `forget_dead`.
+//!
 //! Здесь сам список, поиск куба под курсором и кольца под выделенными
 //! кубами. Ввод мышью (клик и рамка) живёт в `selection_drag`.
 //!
@@ -76,6 +78,13 @@ pub fn unit_under_ray(ray: Ray3d, cubes: &[(UnitId, Vec3)]) -> Option<UnitId> {
     nearest.map(|(id, _)| id)
 }
 
+/// Убирает из выделения погибших. Работает в `FixedUpdate` сразу после
+/// шага мира, чтобы ни одна система кадра их уже не увидела.
+pub fn forget_dead(sim_world: Res<SimWorld>, mut selection: ResMut<Selection>) {
+    let units = &sim_world.world.units;
+    selection.units.retain(|id| units.get(*id).is_some());
+}
+
 /// Рисует кольцо на земле под каждым выделенным кубом. Работает каждый
 /// кадр после `unit_view::interpolate`, чтобы кольцо не отставало от куба.
 pub fn draw_rings(
@@ -115,6 +124,31 @@ mod tests {
     /// Луч сверху вниз над точкой (x, z).
     fn ray_down_at(x: f32, z: f32) -> Ray3d {
         Ray3d::new(Vec3::new(x, 50.0, z), Dir3::NEG_Y)
+    }
+
+    #[test]
+    fn the_dead_leave_the_selection_and_the_living_keep_their_order() {
+        let mut world = sim::world::World::new(1, sim::map::Map::new(8, 8));
+        let at = sim::vec2::Vec2Fixed::from_ints(4, 4);
+        let ids = [
+            world.units.spawn(at),
+            world.units.spawn(at),
+            world.units.spawn(at),
+        ];
+        sim::damage::apply_damage(&mut world, ids[1], 1000);
+        world.step();
+        // Ячейку погибшего занял новый юнит: выделенным он не становится.
+        assert_eq!(world.units.spawn(at).index, ids[1].index);
+
+        let mut app = App::new();
+        app.insert_resource(SimWorld { world })
+            .insert_resource(Selection {
+                units: vec![ids[2], ids[1], ids[0]],
+            })
+            .add_systems(Update, forget_dead);
+        app.update();
+        let selection = app.world().resource::<Selection>();
+        assert_eq!(selection.units, vec![ids[2], ids[0]]);
     }
 
     #[test]

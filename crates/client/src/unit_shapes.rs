@@ -3,12 +3,11 @@
 //! Форма создаётся на каждый юнит мира. Для юнитов, стоящих с начала
 //! игры, это делает `unit_view::setup` при запуске. Юнит, созданный
 //! командой во время игры (`sim::spawn`), получает форму от системы
-//! `add_new_units`: она работает сразу после шага мира и сверяет формы
-//! с юнитами.
+//! `add_new_units`, а форму погибшего убирает `remove_dead`: обе работают
+//! сразу после шага мира и сверяют формы с юнитами.
 //!
-//! Сверка, а не сообщение от симуляции: событий «юнит создан» в `sim`
-//! ещё нет (веха 7). Пока юниты не гибнут, сверка сводится к сравнению
-//! двух чисел на каждом тике.
+//! Сверка, а не события симуляции: события «юнит создан» в `sim` нет,
+//! а сверка с самим миром не ошибётся, даже если событие пропущено.
 //!
 //! Сами формы (цилиндр пехоты, корпус техники, «нос») и материалы
 //! создаются один раз и лежат в ресурсе `UnitShapes`: каждая сущность
@@ -121,8 +120,24 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
     }
 }
 
+/// Убирает формы юнитов, которых в мире больше нет. Работает
+/// в `FixedUpdate` сразу после `simulation::advance`.
+pub fn remove_dead(
+    mut commands: Commands,
+    sim_world: Res<SimWorld>,
+    views: Query<(Entity, &UnitView)>,
+) {
+    for (entity, view) in &views {
+        if sim_world.world.units.get(view.id).is_none() {
+            // Вместе с формой уходит и её «нос»: `despawn` удаляет сущность
+            // со всеми дочерними.
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 /// Создаёт формы юнитам, появившимся в мире после запуска. Работает
-/// в `FixedUpdate` после `simulation::advance` и перед
+/// в `FixedUpdate` после `remove_dead` и перед
 /// `unit_view::record_positions`.
 pub fn add_new_units(
     mut commands: Commands,
@@ -131,10 +146,9 @@ pub fn add_new_units(
     views: Query<&UnitView>,
 ) {
     let world = &sim_world.world;
-    // Юниты пока не гибнут, а форма создаётся каждому. Поэтому равные
-    // числа значат, что форма есть у всех: так на любом тике, кроме
-    // тика, где кто-то появился. С гибелью юнитов (шаг 7.7) эту
-    // проверку придётся заменить.
+    // Формы погибших уже убраны, значит каждая форма принадлежит живому.
+    // Поэтому равные числа значат, что форма есть у всех: так на любом
+    // тике, кроме тика, где кто-то появился.
     if views.iter().count() == world.units.len() {
         return;
     }
@@ -197,7 +211,7 @@ mod tests {
             .add_systems(Startup, setup)
             .add_systems(
                 FixedUpdate,
-                (advance, add_new_units, record_positions).chain(),
+                (advance, remove_dead, add_new_units, record_positions).chain(),
             );
         // Первый кадр: создаются формы стоящих с начала, Bevy запоминает
         // начало отсчёта.
@@ -280,6 +294,42 @@ mod tests {
             app.update();
         }
         assert_eq!(shown_units(&mut app), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn shape_of_the_dead_is_gone_on_the_same_tick() {
+        let mut world = world_with_one_unit();
+        let dies = world.units.spawn(Vec2Fixed::from_ints(10, 10));
+        let mut app = test_app(world);
+        assert_eq!(shown_units(&mut app), vec![0, 1]);
+
+        let mut sim_world = app.world_mut().resource_mut::<SimWorld>();
+        sim::damage::apply_damage(&mut sim_world.world, dies, 1000);
+        app.update();
+        assert_eq!(shown_units(&mut app), vec![0]);
+        // «Нос» погибшего тоже исчез: остались одна форма и один нос.
+        let mut meshes = app.world_mut().query::<&Mesh3d>();
+        assert_eq!(meshes.iter(app.world()).count(), 2);
+    }
+
+    #[test]
+    fn new_unit_in_the_slot_of_the_dead_gets_its_own_shape() {
+        // Гибель в тике 0, создание в тике 1. За один кадр проходят оба
+        // тика: формы сверяются после каждого.
+        let mut world = world_with_one_unit();
+        let dies = world.units.spawn(Vec2Fixed::from_ints(10, 10));
+        order_spawn(&mut world, 1, UnitKind::Vehicle, 20, 20);
+        sim::damage::apply_damage(&mut world, dies, 1000);
+        let mut app = test_app(world);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK * 2));
+        app.update();
+
+        assert_eq!(tick_of(&app), 2);
+        let mut query = app.world_mut().query::<&UnitView>();
+        let mut ids: Vec<UnitId> = query.iter(app.world()).map(|view| view.id).collect();
+        ids.sort_by_key(|id| id.index);
+        assert_eq!(ids.len(), 2);
+        assert_eq!((ids[1].index, ids[1].generation), (1, 1));
     }
 
     #[test]
