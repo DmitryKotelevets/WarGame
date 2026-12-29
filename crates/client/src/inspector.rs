@@ -61,8 +61,9 @@ pub fn point_text(point: Vec2Fixed) -> String {
     format!("{x}, {y}")
 }
 
-/// Что юнит делает, словами.
-fn state_text(unit: &Unit) -> String {
+/// Что юнит делает, словами. Те же слова в подписи над юнитом
+/// (`combat_debug.rs`).
+pub fn state_text(unit: &Unit) -> String {
     match unit.state {
         UnitState::Standing { .. } => "standing".to_string(),
         // Приказ уже есть, а путь ещё ищет очередь.
@@ -75,7 +76,7 @@ fn state_text(unit: &Unit) -> String {
 }
 
 /// Режим юнита словами.
-fn stance_words(stance: Stance) -> &'static str {
+pub fn stance_words(stance: Stance) -> &'static str {
     match stance {
         Stance::Defensive => "defensive",
         Stance::HoldPosition => "hold position",

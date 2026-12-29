@@ -26,8 +26,13 @@ use crate::terrain::corner_height;
 /// на поверхности мерцала бы, споря с ней за пиксели.
 pub const GROUND_LIFT: f32 = 0.05;
 
-/// Из скольких отрезков состоит кольцо на земле.
-const RING_SEGMENTS: u32 = 32;
+/// Из скольких отрезков самое меньшее состоит кольцо на земле.
+const MIN_RING_SEGMENTS: u32 = 32;
+
+/// Наибольшая длина отрезка кольца, метры: сторона клетки. У большого
+/// круга из 32 отрезков каждый был бы в несколько клеток и уходил бы
+/// под холм.
+const MAX_RING_SEGMENT_LENGTH: f32 = CELL_SIZE as f32;
 
 /// На сколько шагов делится путь луча от верха рельефа до высоты 0.
 const RAY_STEPS: u32 = 64;
@@ -170,10 +175,13 @@ fn is_above_ground(map: &Map, point: Vec3) -> bool {
 ///
 /// Плоский круг на склоне уходил бы под землю с верхней стороны.
 pub fn ring_on_ground(map: &Map, centre: Vec3, radius: f32) -> Vec<Vec3> {
+    // `ceil` округляет вверх: отрезки выходят не длиннее наибольшего.
+    let needed = (TAU * radius / MAX_RING_SEGMENT_LENGTH).ceil() as u32;
+    let segments = needed.max(MIN_RING_SEGMENTS);
     let mut points = Vec::new();
-    for index in 0..=RING_SEGMENTS {
+    for index in 0..=segments {
         // `TAU` это полный оборот в радианах.
-        let angle = TAU * index as f32 / RING_SEGMENTS as f32;
+        let angle = TAU * index as f32 / segments as f32;
         let x = centre.x + radius * angle.cos();
         let z = centre.z + radius * angle.sin();
         points.push(Vec3::new(x, ground_height(map, x, z) + GROUND_LIFT, z));
@@ -393,6 +401,29 @@ mod tests {
         let lowest = ring.iter().map(|point| point.y).fold(f32::MAX, f32::min);
         let highest = ring.iter().map(|point| point.y).fold(f32::MIN, f32::max);
         assert!(highest - lowest > 0.1, "{lowest}..{highest}");
+    }
+
+    #[test]
+    fn big_ring_has_short_segments_and_small_rings_keep_theirs() {
+        let mut map = Map::new(64, 64);
+        // Холм на пути круга радиуса 40 вокруг (64, 64): точка (104, 64).
+        map.set_elevation(CellCoord { x: 52, y: 32 }, SimFixed::from_int(4));
+        let centre = Vec3::new(64.0, 0.0, -64.0);
+        let ring = ring_on_ground(&map, centre, 40.0);
+        for pair in ring.windows(2) {
+            let flat = Vec2::new(pair[1].x - pair[0].x, pair[1].z - pair[0].z);
+            assert!(flat.length() <= 2.001, "{pair:?}");
+        }
+        for point in &ring {
+            let lift = point.y - ground_height(&map, point.x, point.z);
+            assert!(close(lift, GROUND_LIFT), "{point}");
+        }
+        assert!(ring.iter().any(|point| point.y > 0.5));
+
+        // До 10 м точек столько же, сколько было всегда.
+        for radius in [0.3, 1.6, 10.0] {
+            assert_eq!(ring_on_ground(&map, centre, radius).len(), 33);
+        }
     }
 
     #[test]

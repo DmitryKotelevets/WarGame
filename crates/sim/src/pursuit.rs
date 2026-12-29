@@ -43,7 +43,8 @@ pub fn stop_distance(range: Fixed) -> Fixed {
 }
 
 /// Предел погони для режима. `None`: юнит в этом режиме с места не сходит.
-fn chase_limit(game_data: &GameData, stance: Stance) -> Option<Fixed> {
+/// Функция открыта для клиента: он рисует этот предел (`combat_debug.rs`).
+pub fn chase_limit(game_data: &GameData, stance: Stance) -> Option<Fixed> {
     let limit = match stance {
         Stance::Defensive => game_data.defensive_chase,
         Stance::Aggressive => game_data.aggressive_chase,

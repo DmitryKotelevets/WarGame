@@ -1,12 +1,15 @@
-//! Отладочные слои: сетка клеток карты и пути юнитов.
+//! Отладочные слои: какие включены, и два из них: сетка клеток карты
+//! и пути юнитов.
 //!
 //! Слои нужны, чтобы глазами проверять поиск пути и движение: видно,
 //! по каким клеткам считает симуляция и куда на самом деле ведёт путь.
 //! Это не интерфейс игрока. Клавиши:
 //! - `G`: сетка клеток;
-//! - `P`: пути юнитов.
+//! - `P`: пути юнитов;
+//! - `L`: линии целей, `C`: радиусы, `U`: состояние над юнитом. Эти три
+//!   слоя рисует `combat_debug.rs`.
 //!
-//! При запуске оба слоя выключены. Симуляцию слои не трогают: клиент
+//! При запуске все слои выключены. Симуляцию слои не трогают: клиент
 //! только читает карту (`World::map`) и пути (`Unit::path`).
 //!
 //! Нарисовано отладочными линиями, как кольца выделения и маркер
@@ -50,6 +53,12 @@ pub struct DebugDraw {
     pub grid: bool,
     /// Пути юнитов.
     pub paths: bool,
+    /// Линии от юнитов к их целям.
+    pub targets: bool,
+    /// Круги дальности оружия и предела погони.
+    pub circles: bool,
+    /// Подписи с состоянием над юнитами.
+    pub labels: bool,
 }
 
 /// Переключает слои клавишами. Работает каждый кадр.
@@ -63,11 +72,20 @@ pub fn toggle(keys: Res<ButtonInput<KeyCode>>, mut debug_draw: ResMut<DebugDraw>
     if keys.just_pressed(KeyCode::KeyP) {
         debug_draw.paths = !debug_draw.paths;
     }
+    if keys.just_pressed(KeyCode::KeyL) {
+        debug_draw.targets = !debug_draw.targets;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        debug_draw.circles = !debug_draw.circles;
+    }
+    if keys.just_pressed(KeyCode::KeyU) {
+        debug_draw.labels = !debug_draw.labels;
+    }
 }
 
 /// Точка на земле под точкой Bevy (`x`, `z`), приподнятая на
 /// `GROUND_LIFT`, чтобы линия не мерцала.
-fn lifted_point(map: &Map, x: f32, z: f32) -> Vec3 {
+pub fn lifted_point(map: &Map, x: f32, z: f32) -> Vec3 {
     Vec3::new(x, ground_height(map, x, z) + GROUND_LIFT, z)
 }
 
@@ -369,7 +387,10 @@ mod tests {
             layers(&app),
             DebugDraw {
                 grid: false,
-                paths: false
+                paths: false,
+                targets: false,
+                circles: false,
+                labels: false,
             }
         );
     }
@@ -392,6 +413,42 @@ mod tests {
         release(&mut app, KeyCode::KeyG);
         assert!(!layers(&app).grid);
         assert!(layers(&app).paths);
+    }
+
+    #[test]
+    fn combat_layers_have_a_key_each() {
+        let mut app = test_app();
+        let off = DebugDraw::default();
+        for (key, only_this) in [
+            (
+                KeyCode::KeyL,
+                DebugDraw {
+                    targets: true,
+                    ..off
+                },
+            ),
+            (
+                KeyCode::KeyC,
+                DebugDraw {
+                    circles: true,
+                    ..off
+                },
+            ),
+            (
+                KeyCode::KeyU,
+                DebugDraw {
+                    labels: true,
+                    ..off
+                },
+            ),
+        ] {
+            frame_with_new_press(&mut app, key);
+            release(&mut app, key);
+            assert_eq!(layers(&app), only_this);
+            frame_with_new_press(&mut app, key);
+            release(&mut app, key);
+            assert_eq!(layers(&app), off);
+        }
     }
 
     #[test]

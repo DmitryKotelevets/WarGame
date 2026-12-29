@@ -19,6 +19,7 @@ use std::process::ExitCode;
 mod camera;
 mod camera_orbit;
 mod camera_pan;
+mod combat_debug;
 mod combat_view;
 mod console;
 mod console_command;
@@ -226,7 +227,7 @@ fn main() -> ExitCode {
         // стареют: каждый след виден хотя бы один кадр.
         .insert_gizmo_config(combat_view::FlashGizmos, combat_view::flash_config())
         .add_systems(Update, (combat_view::draw, combat_view::age).chain())
-        // Отладочные слои: сетка и пути. Клавиши читаются перед
+        // Отладочные слои: сетка, пути, линии целей и круги. Клавиши читаются перед
         // отрисовкой, чтобы слой появился в кадре нажатия. Порядок
         // относительно остальных систем не важен: слои только читают мир.
         .add_systems(
@@ -235,6 +236,8 @@ fn main() -> ExitCode {
                 debug_draw::toggle,
                 debug_draw::draw_grid,
                 debug_draw::draw_paths,
+                combat_debug::draw_targets,
+                combat_debug::draw_circles,
             )
                 .chain(),
         )
@@ -268,8 +271,12 @@ fn main() -> ExitCode {
         // читает свою клавишу и, пока открыта, прячет клавиши от всех
         // систем `Update` (`console.rs`).
         .add_systems(PreUpdate, console::toggle_and_take_keys.after(InputSystems))
-        // Проход egui по главному окну: здесь рисуются отладочные окна.
-        .add_systems(EguiPrimaryContextPass, (inspector::show, console::show))
+        // Проход egui по главному окну: здесь рисуются отладочные окна
+        // и подписи над юнитами.
+        .add_systems(
+            EguiPrimaryContextPass,
+            (combat_debug::draw_labels, inspector::show, console::show),
+        )
         .run();
 
     ExitCode::SUCCESS
