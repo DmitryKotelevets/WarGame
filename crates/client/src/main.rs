@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use std::process::ExitCode;
 
+mod bot;
 mod camera;
 mod camera_orbit;
 mod camera_pan;
@@ -193,7 +194,8 @@ fn main() -> ExitCode {
             ),
         )
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
-        // `chain` задаёт порядок: после шага мира погибшие уходят
+        // `chain` задаёт порядок: сначала приказы противника на этот тик,
+        // потом шаг мира. После шага погибшие уходят
         // из выделения и с экрана, на месте техники встают остовы, юниты, появившиеся
         // на этом тике, получают формы, и только потом позы всех форм
         // запоминаются для отрисовки. События боя живут один тик, поэтому
@@ -201,6 +203,7 @@ fn main() -> ExitCode {
         .add_systems(
             FixedUpdate,
             (
+                bot::command_enemy,
                 simulation::advance,
                 combat_view::collect,
                 selection::forget_dead,

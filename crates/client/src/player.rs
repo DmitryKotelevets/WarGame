@@ -12,5 +12,6 @@ use sim::unit::Side;
 pub const PLAYER_SIDE: Side = Side::First;
 
 /// Сторона противника. Её отряд стоит на карте с начала игры
-/// (`simulation.rs`), новых юнитов создаёт `spawn ... enemy` в консоли.
+/// (`simulation.rs`), командует ей `bot.rs`, он же раз в минуту создаёт
+/// новых юнитов. Ещё их создаёт `spawn ... enemy` в консоли.
 pub const ENEMY_SIDE: Side = Side::Second;
