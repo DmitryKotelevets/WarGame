@@ -5,6 +5,7 @@
 //! Такие же функции есть внутри тестов `pathfinding.rs`
 //! и `path_smoothing.rs`; общий модуль появился на третьем повторении.
 
+use crate::fixed::Fixed;
 use crate::map::{CellCoord, Map};
 use crate::map_text::parse_map;
 use crate::world::World;
@@ -45,4 +46,11 @@ pub fn make_tough(world: &mut World) {
     for unit in world.units.iter_mut() {
         unit.health = health;
     }
+}
+
+/// Отключает погоню без приказа (`pursuit.rs`): для тестов о других
+/// правилах, где стоящие должны оставаться на своих местах.
+pub fn disable_chase(world: &mut World) {
+    world.game_data.defensive_chase = Fixed::ZERO;
+    world.game_data.aggressive_chase = Fixed::ZERO;
 }

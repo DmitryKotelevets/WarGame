@@ -1,6 +1,7 @@
 //! Клавиши режимов для выделенных юнитов:
 //! - `H`: держать позицию (`Stance::HoldPosition`);
-//! - `T`: не открывать огонь (`Stance::HoldFire`).
+//! - `T`: не открывать огонь (`Stance::HoldFire`);
+//! - `V`: агрессивный (`Stance::Aggressive`).
 //!
 //! Повторное нажатие возвращает обычный режим, если в этом режиме уже все
 //! выделенные свои; иначе режим получают все. Так из смешанного отряда
@@ -36,6 +37,8 @@ pub fn give_stance(
         Stance::HoldPosition
     } else if keys.just_pressed(KeyCode::KeyT) {
         Stance::HoldFire
+    } else if keys.just_pressed(KeyCode::KeyV) {
+        Stance::Aggressive
     } else {
         return;
     };
@@ -114,6 +117,7 @@ mod tests {
         for (key, stance) in [
             (KeyCode::KeyH, Stance::HoldPosition),
             (KeyCode::KeyT, Stance::HoldFire),
+            (KeyCode::KeyV, Stance::Aggressive),
         ] {
             let (mut app, _) = test_app();
             press(&mut app, key);

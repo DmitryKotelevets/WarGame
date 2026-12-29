@@ -80,6 +80,7 @@ fn stance_words(stance: Stance) -> &'static str {
         Stance::Defensive => "defensive",
         Stance::HoldPosition => "hold position",
         Stance::HoldFire => "hold fire",
+        Stance::Aggressive => "aggressive",
     }
 }
 
@@ -264,6 +265,7 @@ mod tests {
             (Stance::Defensive, "Stance: defensive"),
             (Stance::HoldPosition, "Stance: hold position"),
             (Stance::HoldFire, "Stance: hold fire"),
+            (Stance::Aggressive, "Stance: aggressive"),
         ] {
             world.units.get_mut(ids[0]).expect("юнит есть").stance = stance;
             assert_eq!(inspector_lines(&[ids[0]], &world)[7], line);

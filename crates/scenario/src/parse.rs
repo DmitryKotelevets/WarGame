@@ -25,8 +25,8 @@
 //! Так же записан список в `attack`, `attack_move` и `stance`. Атаковать своего
 //! не ошибка сценария: такой приказ симуляция пропустит.
 //!
-//! Режимов в строке `stance` три: `defensive`, `hold_position` и `hold_fire`
-//! (`sim::stance`).
+//! Режимов в строке `stance` четыре: `defensive`, `aggressive`,
+//! `hold_position` и `hold_fire` (`sim::stance`).
 //!
 //! В строке `unit` после координат может стоять вид: `infantry` или
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
@@ -499,11 +499,12 @@ fn parse_side(word: &str, line_number: usize) -> Result<Side, String> {
 fn parse_stance(word: &str, line_number: usize) -> Result<Stance, String> {
     match word {
         "defensive" => Ok(Stance::Defensive),
+        "aggressive" => Ok(Stance::Aggressive),
         "hold_position" => Ok(Stance::HoldPosition),
         "hold_fire" => Ok(Stance::HoldFire),
         unknown => Err(format!(
             "line {line_number}: unknown stance '{unknown}', \
-             expected 'defensive', 'hold_position' or 'hold_fire'"
+             expected 'defensive', 'aggressive', 'hold_position' or 'hold_fire'"
         )),
     }
 }
@@ -1088,6 +1089,7 @@ mod tests {
     fn stance_lines_are_parsed() {
         for (word, stance) in [
             ("defensive", Stance::Defensive),
+            ("aggressive", Stance::Aggressive),
             ("hold_position", Stance::HoldPosition),
             ("hold_fire", Stance::HoldFire),
         ] {
@@ -1116,7 +1118,7 @@ mod tests {
             (
                 "at 0 stance hold 1",
                 "line 9: unknown stance 'hold', \
-                 expected 'defensive', 'hold_position' or 'hold_fire'",
+                 expected 'defensive', 'aggressive', 'hold_position' or 'hold_fire'",
             ),
             (
                 "at 0 stance hold_fire 4-5",

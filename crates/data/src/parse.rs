@@ -1,7 +1,8 @@
 //! Разбор файла параметров.
 //!
 //! Файл это записи. Запись начинается строкой `unit <вид>`,
-//! `weapon <имя>` или `wreck vehicle`, дальше идут её параметры, по одному в строке:
+//! `weapon <имя>`, `wreck vehicle` или `stance <режим>`, дальше идут её
+//! параметры, по одному в строке:
 //!
 //! ```text
 //! weapon cannon
@@ -20,6 +21,9 @@
 //!
 //! wreck vehicle          # остов техники, обязателен
 //!     lifetime 60        # сколько секунд он лежит
+//!
+//! stance defensive       # defensive и aggressive, оба обязательны
+//!     chase 10           # как далеко от поста юнит едет к врагу сам, м
 //! ```
 //!
 //! Отступы для красоты, порядок записей и параметров не важен. Всё после
@@ -34,7 +38,7 @@
 //! Поэтому второй `weapon` в той же записи начал бы новую запись, и ошибка
 //! скажет, что у неё нет `range`.
 //!
-//! Формат свой и разбирается вручную, как у карты и сценария: ради трёх
+//! Формат свой и разбирается вручную, как у карты и сценария: ради четырёх
 //! видов записей новый внешний крейт не нужен.
 
 use crate::turn::turning_from_speed;
@@ -55,6 +59,7 @@ enum RecordKind {
     Unit,
     Weapon,
     Wreck,
+    Stance,
 }
 
 /// Строка параметра: имя и значение, ещё текстом.
@@ -119,6 +124,25 @@ pub fn parse_game_data(text: &str) -> Result<GameData, String> {
         }
     }
 
+    let mut defensive_chase: Option<Fixed> = None;
+    let mut aggressive_chase: Option<Fixed> = None;
+    for record in &records {
+        if record.kind != RecordKind::Stance {
+            continue;
+        }
+        let chase = parse_chase(record)?;
+        match record.name {
+            "defensive" => defensive_chase = Some(chase),
+            "aggressive" => aggressive_chase = Some(chase),
+            unknown => {
+                return Err(format!(
+                    "line {}: unknown stance '{unknown}', expected 'defensive' or 'aggressive'",
+                    record.line_number
+                ));
+            }
+        }
+    }
+
     let game_data = GameData {
         infantry: match infantry {
             Some(stats) => stats,
@@ -132,6 +156,14 @@ pub fn parse_game_data(text: &str) -> Result<GameData, String> {
         wreck_ticks: match wreck_ticks {
             Some(ticks) => ticks,
             None => return Err("there is no 'wreck vehicle' record".to_string()),
+        },
+        defensive_chase: match defensive_chase {
+            Some(chase) => chase,
+            None => return Err("there is no 'stance defensive' record".to_string()),
+        },
+        aggressive_chase: match aggressive_chase {
+            Some(chase) => chase,
+            None => return Err("there is no 'stance aggressive' record".to_string()),
         },
     };
     // Границы чисел знает симуляция, второго списка границ здесь нет.
@@ -165,6 +197,7 @@ fn split_into_records(text: &str) -> Result<Vec<Record<'_>>, String> {
         let new_record = match words[0] {
             "unit" => Some(RecordKind::Unit),
             "wreck" => Some(RecordKind::Wreck),
+            "stance" => Some(RecordKind::Stance),
             "weapon" => match records.last() {
                 Some(last) if last.kind == RecordKind::Unit && !has_field(last, "weapon") => None,
                 Some(_) | None => Some(RecordKind::Weapon),
@@ -194,7 +227,7 @@ fn split_into_records(text: &str) -> Result<Vec<Record<'_>>, String> {
             }
             None => {
                 return Err(format!(
-                    "line {line_number}: '{}' stands before the first 'unit', 'weapon' or 'wreck' record",
+                    "line {line_number}: '{}' stands before the first 'unit', 'weapon', 'wreck' or 'stance' record",
                     words[0]
                 ));
             }
@@ -264,6 +297,13 @@ fn parse_wreck(record: &Record) -> Result<u32, String> {
     }
     check_field_names(record, &["lifetime"])?;
     parse_seconds(field(record, "lifetime")?)
+}
+
+/// Запись `stance`: предел погони в единицах мира.
+fn parse_chase(record: &Record) -> Result<Fixed, String> {
+    check_field_names(record, &["chase"])?;
+    let chase = parse_thousandths(field(record, "chase")?)?;
+    Ok(Fixed::from_ratio(chase, 1000))
 }
 
 /// Запись `unit`. `weapon_names` это имена оружия в порядке номеров.
@@ -456,6 +496,10 @@ weapon gun
 health 300
 wreck vehicle
 lifetime 4.01
+stance defensive
+chase 7.5
+stance aggressive
+chase 25
 ";
 
     /// Ошибка разбора `SMALL`, в котором `from` заменено на `to`.
@@ -505,6 +549,8 @@ lifetime 4.01
         );
         // 4,01 с это 120,3 тика, вверх до 121.
         assert_eq!(data.wreck_ticks, 121);
+        assert_eq!(data.defensive_chase, Fixed::from_ratio(15, 2));
+        assert_eq!(data.aggressive_chase, Fixed::from_int(25));
     }
 
     #[test]
@@ -614,7 +660,31 @@ lifetime 4.01
                 "lifetime 100001",
                 "line 21: '100001' is not",
             ),
+            ("chase 7.5", "chase far", "line 23: 'far' is not a number"),
+            ("chase 7.5\n", "", "line 22: 'defensive' has no 'chase'"),
+            ("chase 7.5", "run 7", "line 23: unknown parameter 'run'"),
+            (
+                "stance aggressive",
+                "stance hold_fire",
+                "line 24: unknown stance 'hold_fire'",
+            ),
+            (
+                "stance aggressive",
+                "stance defensive",
+                "line 24: 'defensive' is described twice, first on line 22",
+            ),
+            (
+                "stance defensive\nchase 7.5\n",
+                "",
+                "there is no 'stance defensive' record",
+            ),
+            (
+                "stance aggressive\nchase 25\n",
+                "",
+                "there is no 'stance aggressive' record",
+            ),
             // Границы проверяет симуляция, номера строки у неё нет.
+            ("chase 25", "chase 100.001", "stance aggressive: chase must"),
             (
                 "lifetime 4.01",
                 "lifetime 0",

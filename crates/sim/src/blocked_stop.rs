@@ -24,6 +24,10 @@
 //! на него пришлось бы вечно. Свои по групповому приказу не в счёт:
 //! с ними юнит поменяется местами, и отряд достроится.
 //!
+//! Кто едет к врагу сам, без приказа (`pursuit.rs`), через те же три
+//! секунды прекращает погоню, кто бы его ни держал. Место у него прежнее:
+//! встань он здесь, с каждой погоней его пост сдвигался бы к врагу.
+//!
 //! Остановившийся выходит из группового приказа: иначе обмен местами
 //! (`place_swap.rs`) тут же отдал бы ему чужой путь, и он поехал бы снова.
 //!
@@ -33,7 +37,7 @@
 use crate::enemy_hold::{is_standing, stands_firm};
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::{Unit, UnitId};
+use crate::unit::{AttackReason, Unit, UnitId, UnitState};
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -79,6 +83,8 @@ enum Decision {
     SkipPoint,
     /// Держит враг или свой, который не уступит: бросить приказ.
     Stop,
+    /// Бросить погоню, начатую без приказа. Место юнита в этой точке.
+    EndChase(Vec2Fixed),
 }
 
 /// Система: считает тики без продвижения, останавливает упёршихся
@@ -111,6 +117,10 @@ pub fn stop_blocked_units(world: &mut World, grid: &SpatialGrid) {
                 unit.stand_here();
                 unit.group_order = None;
             }
+            Decision::EndChase(post) => {
+                unit.stand_here();
+                unit.state = UnitState::Standing { post };
+            }
         }
     }
 }
@@ -128,6 +138,13 @@ fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Decision {
             from: unit.progress.from,
             ticks,
         });
+    }
+    if let UnitState::Attacking {
+        reason: AttackReason::OnGuard { post },
+        ..
+    } = unit.state
+    {
+        return Decision::EndChase(post);
     }
     // Срок вышел. Поиск соседей недёшев, поэтому враг ищется только здесь.
     if is_enemy_standing_near(units, grid, unit) {
@@ -180,8 +197,8 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
-    use crate::test_maps::make_tough;
-    use crate::unit::{AttackReason, Side, UnitKind, UnitState};
+    use crate::test_maps::{disable_chase, make_tough};
+    use crate::unit::{Side, UnitKind};
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
         Vec2Fixed::from_ints(x, y)
@@ -226,6 +243,7 @@ mod tests {
     fn blocked_group_stops_in_front_of_the_line_and_does_not_break_it() {
         for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
             let (mut world, line, group) = world_with_a_line_and_a_group(Side::Second, kind);
+            disable_chase(&mut world);
             for _ in 0..1200 {
                 world.step();
             }

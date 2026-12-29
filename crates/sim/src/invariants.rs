@@ -120,10 +120,12 @@ pub fn check_invariants(world: &World) {
                 }
             }
             // По приказу юнит стоит на дальности или едет к цели: верно
-            // и то, и другое. Сам за целью никто не едет.
+            // и то, и другое. Стоявший без приказа тоже подъезжает
+            // к врагу сам (`pursuit.rs`). А кто шёл с атакой, тот встал
+            // и врага не догоняет.
             UnitState::Attacking { reason, .. } => match reason {
-                AttackReason::Ordered => {}
-                AttackReason::OnTheMove { .. } | AttackReason::OnGuard { .. } => {
+                AttackReason::Ordered | AttackReason::OnGuard { .. } => {}
+                AttackReason::OnTheMove { .. } => {
                     if !unit.path.is_empty() {
                         panic!(
                             "invariant violated: unit {:?} fights from its place but has a path",
@@ -155,15 +157,15 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "fights from its place but has a path")]
-    fn guard_with_a_path_breaks_the_invariants() {
+    fn fighter_on_the_move_with_a_path_breaks_the_invariants() {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::from_ints(1, 2));
         let unit = world.units.get_mut(id).expect("юнит только что создан");
         unit.path = vec![Vec2Fixed::from_ints(5, 5)];
         unit.state = UnitState::Attacking {
             target: id,
-            reason: AttackReason::OnGuard {
-                post: Vec2Fixed::from_ints(1, 2),
+            reason: AttackReason::OnTheMove {
+                goal: Vec2Fixed::from_ints(1, 2),
             },
         };
         check_invariants(&world);

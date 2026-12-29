@@ -8,9 +8,11 @@
 //!   как только враг оказался на дальности. Врага, ушедшего с дальности,
 //!   он не догоняет, а едет дальше.
 //!
-//! Стоящий без приказа атакует сам: берёт цель на дальности, но с места
-//! не сходит. Едущий по обычному приказу и возвращающийся на пост врагов
-//! не замечают: приказ важнее инициативы.
+//! Стоящий без приказа атакует сам: берёт цель на дальности, а если таких
+//! нет, подъезжает к врагу, но недалеко от своего поста (`pursuit.rs`).
+//! Возвращающийся на пост отвечает врагу на дальности, но новую погоню
+//! с дороги не начинает. Едущий по обычному приказу врагов не замечает:
+//! приказ важнее инициативы.
 //!
 //! Режим `Stance::HoldFire` отменяет всякую инициативу: юнит сам цель
 //! не берёт, а взятую самостоятельно бросает сразу, не дожидаясь
@@ -33,8 +35,10 @@
 
 use crate::fixed::Fixed;
 use crate::path_queue::PathRequest;
+use crate::pursuit::{Pursuit, choose_pursuit, stop_distance};
 use crate::spatial_grid::SpatialGrid;
 use crate::stance::Stance;
+use crate::straight_way::is_straight_way_clear;
 use crate::target_choice::{aimed_damage, choose_target, is_thinking};
 use crate::turning::turn_towards;
 use crate::unit::{AttackReason, Unit, UnitId, UnitKind, UnitState};
@@ -58,9 +62,12 @@ enum Decision {
     },
     /// Цель далеко: ехать к этой точке, состояние прежнее.
     Chase(Vec2Fixed),
+    /// Ехать к врагу самому, без приказа, по прямой.
+    Pursue { pursuit: Pursuit, post: Vec2Fixed },
     /// Врагов на дальности больше нет: ехать дальше к точке приказа.
     Resume(Vec2Fixed),
-    /// Врагов на дальности больше нет: просто стоять, пост здесь.
+    /// Врагов больше нет: просто стоять, место юнита в `post`. Если он
+    /// не там, туда его отправит `post_return.rs`.
     Calm { post: Vec2Fixed },
     /// Атаковать некого или нечем: встать здесь.
     Stand,
@@ -99,18 +106,24 @@ fn decide(
     is_waiting: bool,
 ) -> Option<Decision> {
     let may_open_fire = match unit.stance {
-        Stance::Defensive | Stance::HoldPosition => true,
+        Stance::Defensive | Stance::HoldPosition | Stance::Aggressive => true,
         Stance::HoldFire => false,
     };
     match unit.state {
-        UnitState::Moving | UnitState::Returning { .. } => None,
-        UnitState::Standing { post } => {
+        UnitState::Moving => None,
+        UnitState::Returning { post } => {
             if !may_open_fire || !is_thinking(world.tick, unit.id) {
                 return None;
             }
             let target = choose_target(world, grid, aimed, unit)?;
             let reason = AttackReason::OnGuard { post };
             Some(Decision::Aim { target, reason })
+        }
+        UnitState::Standing { post } => {
+            if !may_open_fire || !is_thinking(world.tick, unit.id) {
+                return None;
+            }
+            choose_on_guard(world, grid, aimed, unit, post)
         }
         UnitState::AttackMoving => {
             if !may_open_fire || !is_thinking(world.tick, unit.id) {
@@ -134,7 +147,19 @@ fn decide(
                     return decide_chase(world, unit, enemy, range, is_waiting);
                 }
                 AttackReason::OnTheMove { goal } => Decision::Resume(goal),
-                AttackReason::OnGuard { post } => Decision::Calm { post },
+                AttackReason::OnGuard { post } => {
+                    let calm = Decision::Calm { post };
+                    if !may_open_fire {
+                        return Some(calm);
+                    }
+                    if is_thinking(world.tick, unit.id) {
+                        return match choose_on_guard(world, grid, aimed, unit, post) {
+                            Some(decision) => Some(decision),
+                            None => Some(calm),
+                        };
+                    }
+                    return continue_on_guard(world, unit, target, post);
+                }
             };
             if !may_open_fire {
                 return Some(when_calm);
@@ -145,15 +170,78 @@ fn decide(
                     None => Some(when_calm),
                 };
             }
-            // До следующего обдумывания юнит поворачивается за прежней
-            // целью, даже если она ушла с дальности. Цели уже нет: он
-            // просто ждёт.
-            if world.units.get(target).is_some() {
-                Some(Decision::Aim { target, reason })
-            } else {
-                None
-            }
+            keep_aiming(world, target, reason)
         }
+    }
+}
+
+/// До следующего обдумывания юнит поворачивается за прежней целью, даже
+/// если она ушла с дальности. Цели уже нет: он просто ждёт.
+fn keep_aiming(world: &World, target: UnitId, reason: AttackReason) -> Option<Decision> {
+    if world.units.get(target).is_some() {
+        Some(Decision::Aim { target, reason })
+    } else {
+        None
+    }
+}
+
+/// Обдумывание юнита без приказа: стрелять с места, ехать к врагу
+/// или, если это `None`, ничего не делать.
+fn choose_on_guard(
+    world: &World,
+    grid: &SpatialGrid,
+    aimed: &[u64],
+    unit: &Unit,
+    post: Vec2Fixed,
+) -> Option<Decision> {
+    let reason = AttackReason::OnGuard { post };
+    let in_range = choose_target(world, grid, aimed, unit);
+    if let Some(target) = in_range
+        && (unit.path.is_empty() || is_close_enough_to_stop(world, unit, target))
+    {
+        return Some(Decision::Aim { target, reason });
+    }
+    if let Some(pursuit) = choose_pursuit(world, grid, unit, post) {
+        return Some(Decision::Pursue { pursuit, post });
+    }
+    // Подъехать ближе нельзя, но с этого места он достаёт.
+    in_range.map(|target| Decision::Aim { target, reason })
+}
+
+/// Юнит без приказа между обдумываниями: стоящий целится, едущий к врагу
+/// смотрит, не пора ли встать.
+fn continue_on_guard(
+    world: &World,
+    unit: &Unit,
+    target: UnitId,
+    post: Vec2Fixed,
+) -> Option<Decision> {
+    let reason = AttackReason::OnGuard { post };
+    let end = match unit.destination() {
+        Some(end) => end,
+        None => return keep_aiming(world, target, reason),
+    };
+    // Дорогу закрыл остов, или юнита столкнули за угол. Обход искать
+    // нельзя (почему, сказано в `pursuit.rs`), поэтому погоня кончается
+    // здесь, раньше, чем обход запросит `lost_point.rs`.
+    if !is_straight_way_clear(&world.map, unit.position, end) {
+        return Some(Decision::Calm { post });
+    }
+    if world.units.get(target).is_some() && is_close_enough_to_stop(world, unit, target) {
+        return Some(Decision::Aim { target, reason });
+    }
+    None
+}
+
+/// Подъехал ли юнит к живой цели так, что пора встать и стрелять.
+fn is_close_enough_to_stop(world: &World, unit: &Unit, target: UnitId) -> bool {
+    match (world.units.get(target), weapon_range(world, unit.kind)) {
+        (Some(target), Some(range)) => {
+            (target.position - unit.position).length() <= stop_distance(range)
+        }
+        // Оружие могла убрать правка параметров посреди погони.
+        (_, None) => false,
+        (None, Some(_)) => panic!("is_close_enough_to_stop: {target:?} is not in the world"),
     }
 }
 
@@ -166,10 +254,8 @@ fn decide_chase(
     is_waiting: bool,
 ) -> Option<Decision> {
     let is_chasing = is_waiting || !unit.path.is_empty();
-    // Едущий подъезжает чуть ближе дальности: иначе за уходящей целью
-    // он трогался бы и вставал каждый тик.
     let stop_distance = if is_chasing {
-        range * Fixed::from_ratio(19, 20)
+        stop_distance(range)
     } else {
         range
     };
@@ -198,7 +284,11 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
             Some(target) => Some(target.position),
             None => panic!("update_attacks: target {target:?} was in the world a moment ago"),
         },
-        Decision::Chase(_) | Decision::Resume(_) | Decision::Calm { .. } | Decision::Stand => None,
+        Decision::Chase(_)
+        | Decision::Pursue { .. }
+        | Decision::Resume(_)
+        | Decision::Calm { .. }
+        | Decision::Stand => None,
     };
     let unit = match world.units.get_mut(id) {
         Some(unit) => unit,
@@ -223,6 +313,13 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
             target,
             after: Vec::new(),
         }),
+        Decision::Pursue { pursuit, post } => {
+            unit.path = vec![pursuit.point];
+            unit.state = UnitState::Attacking {
+                target: pursuit.target,
+                reason: AttackReason::OnGuard { post },
+            };
+        }
         Decision::Resume(target) => {
             unit.state = UnitState::AttackMoving;
             world.path_queue.add(PathRequest {
@@ -279,7 +376,7 @@ mod tests {
     use crate::command::Command;
     use crate::map::Map;
     use crate::target_choice::THINK_PERIOD_TICKS;
-    use crate::test_maps::make_tough;
+    use crate::test_maps::{disable_chase, make_tough};
     use crate::unit::Side;
 
     fn point(x: i32, y: i32) -> Vec2Fixed {
@@ -321,6 +418,7 @@ mod tests {
     fn attacker_drives_into_range_stops_and_faces_the_target() {
         for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
             let mut world = flat_world();
+            disable_chase(&mut world);
             make_tough(&mut world);
             let attacker = spawn(&mut world, 10, 10, kind, Side::First);
             let target = spawn(&mut world, 90, 40, UnitKind::Infantry, Side::Second);
@@ -379,6 +477,7 @@ mod tests {
     #[test]
     fn attacker_follows_a_target_that_drives_away() {
         let mut world = flat_world();
+        disable_chase(&mut world);
         make_tough(&mut world);
         let attacker = spawn(&mut world, 10, 10, UnitKind::Vehicle, Side::First);
         let target = spawn(&mut world, 30, 10, UnitKind::Infantry, Side::Second);
@@ -648,6 +747,7 @@ mod tests {
     #[test]
     fn guard_pushed_off_its_post_returns_after_the_fight() {
         let mut world = flat_world();
+        disable_chase(&mut world);
         let guard = spawn(&mut world, 43, 40, UnitKind::Infantry, Side::First);
         let enemy = spawn(&mut world, 10, 40, UnitKind::Infantry, Side::Second);
         let post = point(40, 40);

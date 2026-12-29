@@ -17,7 +17,12 @@ use crate::vec2::Vec2Fixed;
 use crate::world::World;
 use proptest::prelude::*;
 
-const ALL_STANCES: [Stance; 3] = [Stance::Defensive, Stance::HoldPosition, Stance::HoldFire];
+const ALL_STANCES: [Stance; 4] = [
+    Stance::Defensive,
+    Stance::HoldPosition,
+    Stance::HoldFire,
+    Stance::Aggressive,
+];
 
 fn point(x: i32, y: i32) -> Vec2Fixed {
     Vec2Fixed::from_ints(x, y)
@@ -599,7 +604,7 @@ proptest! {
             (10i32..54, 10i32..54, any::<bool>(), any::<bool>()), 2..20,
         ),
         orders in prop::collection::vec(
-            (0u32..300, 0usize..6, 0usize..20, (5i32..60, 5i32..60)), 1..20,
+            (0u32..300, 0usize..7, 0usize..20, (5i32..60, 5i32..60)), 1..20,
         ),
     ) {
         let mut hashes = Vec::new();

@@ -8,8 +8,8 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 27                # sim::SIM_VERSION на момент записи
-//! hash ceab05e2d0508b80     # хеш мира после последнего тика
+//! version 28                # sim::SIM_VERSION на момент записи
+//! hash 05f504015b804814     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
@@ -296,7 +296,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0xceab_05e2_d050_8b80;
+    const TWO_UNITS_HASH: u64 = 0x05f5_0401_5b80_4814;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
     /// оба сценария репозитория.
@@ -336,8 +336,8 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 27\n\
-             hash ceab05e2d0508b80\n\
+            "version 28\n\
+             hash 05f504015b804814\n\
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
@@ -443,7 +443,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("ceab05e2d0508b80"), "{message}");
+        assert!(message.contains("05f504015b804814"), "{message}");
     }
 
     #[test]
@@ -526,7 +526,7 @@ mod tests {
         // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
         for word in [
             "2bf63f77",
-            "ceab05e2d0508b800",
+            "05f504015b8048140",
             "2bf63f77e1c6a86g",
             "+bf63f77e1c6a86d",
         ] {
@@ -621,7 +621,8 @@ mod tests {
         let text = "seed 1\nticks 300\nmap maps/flat_64.txt\n\
              unit 3 4\nunit 5 4\nunit 20 4 infantry second\n";
         let stances = "at 0 stance hold_fire 2\n\
-             at 1 stance hold_position 0 1\nat 9 stance defensive 1\n";
+             at 1 stance hold_position 0 1\nat 9 stance defensive 1\n\
+             at 12 stance aggressive 0\n";
         let quiet = parse_scenario(&format!("{text}{stances}")).expect("сценарий правильный");
         let usual = parse_scenario(text).expect("сценарий правильный");
 

@@ -1,4 +1,4 @@
-//! Параметры игры: юниты, оружие и остовы.
+//! Параметры игры: юниты, оружие, остовы и пределы погони.
 //!
 //! `GameData` лежит в мире (`World::game_data`) и входит в хеш: два мира
 //! с разной скоростью танка это разные миры, даже если юниты стоят
@@ -45,6 +45,11 @@ pub struct GameData {
     pub weapons: Vec<WeaponStats>,
     /// Сколько тиков лежит остов техники (`wreck.rs`).
     pub wreck_ticks: u32,
+    /// Как далеко от поста стоящий без приказа отъезжает к врагу
+    /// в режиме `Stance::Defensive`, единиц мира. Ноль: не едет вовсе.
+    pub defensive_chase: Fixed,
+    /// То же в режиме `Stance::Aggressive`.
+    pub aggressive_chase: Fixed,
 }
 
 impl GameData {
@@ -73,6 +78,8 @@ impl GameData {
             ],
             // Минута.
             wreck_ticks: 1800,
+            defensive_chase: Fixed::from_int(10),
+            aggressive_chase: Fixed::from_int(30),
         }
     }
 
@@ -128,6 +135,8 @@ impl GameData {
         if self.wreck_ticks == 0 {
             return Err("wreck vehicle: lifetime must be above 0".to_string());
         }
+        check_chase("defensive", self.defensive_chase)?;
+        check_chase("aggressive", self.aggressive_chase)?;
         Ok(())
     }
 
@@ -140,6 +149,8 @@ impl GameData {
             vehicle,
             weapons,
             wreck_ticks,
+            defensive_chase,
+            aggressive_chase,
         } = self;
         hash_unit_stats(infantry, hasher);
         hash_unit_stats(vehicle, hasher);
@@ -169,7 +180,18 @@ impl GameData {
             }
         }
         hasher.write_u32(*wreck_ticks);
+        hasher.write_i64(defensive_chase.raw());
+        hasher.write_i64(aggressive_chase.raw());
     }
+}
+
+/// Проверяет предел погони режима `name`. Верхняя граница держит поиск
+/// врагов в разумном круге: он тем дороже, чем больше предел.
+fn check_chase(name: &str, chase: Fixed) -> Result<(), String> {
+    if chase < Fixed::ZERO || chase > Fixed::from_int(100) {
+        return Err(format!("stance {name}: chase must be from 0 to 100 m"));
+    }
+    Ok(())
 }
 
 /// Проверяет параметры одного вида; `name` это его имя для сообщения.
@@ -299,7 +321,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 18] = [
+        let edits: [Edit; 20] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -318,6 +340,8 @@ mod tests {
             |data| data.weapons[1].shell_speed = Some(Fixed::from_int(5)),
             |data| data.weapons[1].shell_speed = None,
             |data| data.wreck_ticks = 1801,
+            |data| data.defensive_chase = Fixed::from_int(11),
+            |data| data.aggressive_chase = Fixed::from_int(11),
         ];
         let mut hashes = vec![hash_of(GameData::reference())];
         for edit in edits {
@@ -334,7 +358,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 13] = [
+        let cases: [(Edit, &str); 15] = [
             (
                 |data| data.infantry.max_speed = Fixed::ZERO,
                 "infantry: speed",
@@ -372,6 +396,14 @@ mod tests {
             (|data| data.infantry.max_health = 0, "infantry: health"),
             (|data| data.vehicle.max_health = 0, "vehicle: health"),
             (|data| data.wreck_ticks = 0, "wreck vehicle: lifetime"),
+            (
+                |data| data.defensive_chase = Fixed::from_int(-1),
+                "stance defensive: chase",
+            ),
+            (
+                |data| data.aggressive_chase = Fixed::from_int(101),
+                "stance aggressive: chase",
+            ),
         ];
         for (edit, expected) in cases {
             let mut data = GameData::reference();

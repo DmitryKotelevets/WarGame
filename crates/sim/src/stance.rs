@@ -8,7 +8,9 @@
 //! Здесь только сам режим и его смена. Как он действует:
 //! - `HoldPosition`: `enemy_hold.rs` (свои не сдвигают) и `blocked_stop.rs`
 //!   (упёршийся в такой строй останавливается);
-//! - `HoldFire`: `attack.rs` (сам цель не берёт).
+//! - `HoldFire`: `attack.rs` (сам цель не берёт);
+//! - `Defensive` и `Aggressive`: `pursuit.rs` (сам подъезжает к врагу,
+//!   но не дальше предела от своего поста). Больше ничем они не отличаются.
 
 use crate::hash::StateHasher;
 use crate::unit::{AttackReason, UnitId, UnitState};
@@ -18,13 +20,18 @@ use crate::world::World;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stance {
     /// Обычный, с ним юнит создаётся: стоящий стреляет по врагам
-    /// на дальности, а своим, кто едет мимо, уступает дорогу.
+    /// на дальности и подъезжает к ним недалеко
+    /// (`GameData::defensive_chase`), а своим, кто едет мимо, уступает
+    /// дорогу.
     Defensive,
     /// Держать позицию: как обычный, но стоящего свои не сдвигают.
     HoldPosition,
     /// Не открывать огонь: сам ни на кого не нападает и на огонь
     /// не отвечает.
     HoldFire,
+    /// Агрессивный: как обычный, но подъезжает к врагу издалека
+    /// (`GameData::aggressive_chase`).
+    Aggressive,
 }
 
 impl Stance {
@@ -34,6 +41,7 @@ impl Stance {
             Stance::Defensive => hasher.write_u8(0),
             Stance::HoldPosition => hasher.write_u8(1),
             Stance::HoldFire => hasher.write_u8(2),
+            Stance::Aggressive => hasher.write_u8(3),
         }
     }
 }
@@ -54,7 +62,7 @@ pub fn set_stance(world: &mut World, units: &[UnitId], stance: Stance) {
         unit.stance = stance;
         match stance {
             Stance::HoldPosition => {}
-            Stance::Defensive | Stance::HoldFire => continue,
+            Stance::Defensive | Stance::HoldFire | Stance::Aggressive => continue,
         }
         match unit.state {
             UnitState::Standing { .. } | UnitState::Returning { .. } => {
@@ -64,6 +72,8 @@ pub fn set_stance(world: &mut World, units: &[UnitId], stance: Stance) {
             }
             UnitState::Attacking { target, reason } => match reason {
                 AttackReason::OnGuard { .. } => {
+                    // Он мог ехать к врагу: теперь встаёт.
+                    unit.path.clear();
                     let post = unit.position;
                     let reason = AttackReason::OnGuard { post };
                     unit.state = UnitState::Attacking { target, reason };

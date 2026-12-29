@@ -1,0 +1,114 @@
+//! Погоня: стоящий без приказа сам подъезжает к врагу, до которого
+//! не достаёт, но не дальше предела от своего поста.
+//!
+//! Предел зависит от режима (`stance.rs`) и лежит в параметрах игры.
+//! Здесь выбирается, за кем и в какую точку ехать, а решает и ведёт юнита
+//! `attack.rs`. Обратно на пост его возвращает `post_return.rs`.
+//!
+//! Куда ехать. К врагу, а если он дальше предела от поста, то в точку
+//! на самом пределе, на прямой от поста к врагу. И юнит, и эта точка лежат
+//! в круге вокруг поста, а отрезок между двумя точками круга из него
+//! не выходит. Поэтому юнит не выезжает за предел сам, и отдельное правило
+//! «слишком далеко, назад» не нужно: с ним он метался бы на границе.
+//!
+//! За каким врагом. За ближайшим из тех, кого из круга можно достать:
+//! враг не дальше предела плюс `stop_distance` от поста. Оценка
+//! из `target_choice.rs` здесь не годится, она рассчитана на врагов
+//! на дальности оружия.
+//!
+//! Только по прямой. С обычным поиском пути юнит мог бы пойти в обход
+//! стены, выйти за предел, вернуться на пост и начать сначала. Зато
+//! за угол он не заглянет.
+
+use crate::fixed::Fixed;
+use crate::game_data::GameData;
+use crate::movement::skip_clearance;
+use crate::spatial_grid::SpatialGrid;
+use crate::stance::Stance;
+use crate::unit::{Unit, UnitId};
+use crate::vec2::Vec2Fixed;
+use crate::wide_way::is_wide_way_clear;
+use crate::world::World;
+
+/// За кем и куда ехать.
+pub struct Pursuit {
+    pub target: UnitId,
+    pub point: Vec2Fixed,
+}
+
+/// На каком расстоянии от цели встаёт едущий к ней. Чуть ближе дальности
+/// оружия: иначе за уходящей целью он трогался бы и вставал каждый тик.
+pub fn stop_distance(range: Fixed) -> Fixed {
+    range * Fixed::from_ratio(19, 20)
+}
+
+/// Предел погони для режима. `None`: юнит в этом режиме с места не сходит.
+fn chase_limit(game_data: &GameData, stance: Stance) -> Option<Fixed> {
+    let limit = match stance {
+        Stance::Defensive => game_data.defensive_chase,
+        Stance::Aggressive => game_data.aggressive_chase,
+        Stance::HoldPosition | Stance::HoldFire => return None,
+    };
+    if limit == Fixed::ZERO {
+        None
+    } else {
+        Some(limit)
+    }
+}
+
+/// Погоня для юнита, чьё место в точке `post`. `None`: ехать не за кем,
+/// нельзя или нечем стрелять. Врагов на дальности оружия вызывающий
+/// проверяет раньше: они важнее.
+///
+/// `grid` построена из нынешних позиций.
+pub fn choose_pursuit(
+    world: &World,
+    grid: &SpatialGrid,
+    unit: &Unit,
+    post: Vec2Fixed,
+) -> Option<Pursuit> {
+    let limit = chase_limit(&world.game_data, unit.stance)?;
+    let weapon = world.game_data.weapon_of(unit.kind)?;
+    if weapon.damage == 0 {
+        return None;
+    }
+
+    let mut best: Option<(Pursuit, Fixed)> = None;
+    // Соседи идут по порядку номеров: при равенстве остаётся первый.
+    for id in grid.units_in_radius(post, limit + stop_distance(weapon.range)) {
+        let enemy = match world.units.get(id) {
+            Some(enemy) => enemy,
+            None => panic!("choose_pursuit: {id:?} is not in the world: the grid is stale"),
+        };
+        if enemy.side == unit.side {
+            continue;
+        }
+        let distance = (enemy.position - unit.position).length();
+        let is_nearer = match &best {
+            Some((_, best_distance)) => distance < *best_distance,
+            None => true,
+        };
+        if !is_nearer {
+            continue;
+        }
+        let point = nearest_allowed_point(post, enemy.position, limit);
+        // Дорога проверяется последней: это самая долгая проверка.
+        if is_wide_way_clear(&world.map, unit.position, point, skip_clearance()) {
+            best = Some((Pursuit { target: id, point }, distance));
+        }
+    }
+    best.map(|(pursuit, _)| pursuit)
+}
+
+/// Точка `wanted`, а если она дальше `limit` от поста, то точка
+/// на расстоянии `limit` в ту же сторону.
+fn nearest_allowed_point(post: Vec2Fixed, wanted: Vec2Fixed, limit: Fixed) -> Vec2Fixed {
+    let offset = wanted - post;
+    if offset.length() <= limit {
+        return wanted;
+    }
+    match offset.normalize() {
+        Some(direction) => post + direction.scale(limit),
+        None => panic!("nearest_allowed_point: a vector longer than the limit has no direction"),
+    }
+}

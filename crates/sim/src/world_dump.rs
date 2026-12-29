@@ -359,6 +359,7 @@ pub fn stance_text(stance: Stance) -> &'static str {
         Stance::Defensive => "defensive",
         Stance::HoldPosition => "hold_position",
         Stance::HoldFire => "hold_fire",
+        Stance::Aggressive => "aggressive",
     }
 }
 
@@ -842,6 +843,7 @@ mod tests {
             (Stance::Defensive, "defensive"),
             (Stance::HoldPosition, "hold_position"),
             (Stance::HoldFire, "hold_fire"),
+            (Stance::Aggressive, "aggressive"),
         ] {
             let mut world = World::new(1, Map::new(8, 8));
             let id = world.units.spawn(point(3, 3));

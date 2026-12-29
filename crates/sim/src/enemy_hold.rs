@@ -52,7 +52,7 @@ pub fn stands_firm(unit: &Unit, other: &Unit) -> bool {
 fn is_holding_position(unit: &Unit) -> bool {
     match unit.stance {
         Stance::HoldPosition => true,
-        Stance::Defensive | Stance::HoldFire => false,
+        Stance::Defensive | Stance::HoldFire | Stance::Aggressive => false,
     }
 }
 
@@ -156,7 +156,7 @@ mod tests {
     use crate::command::Command;
     use crate::map::Map;
     use crate::path_queue::PathRequest;
-    use crate::test_maps::make_tough;
+    use crate::test_maps::{disable_chase, make_tough};
     use crate::unit::{Side, UnitId, UnitKind, UnitState};
     use crate::world::World;
     use proptest::prelude::*;
@@ -487,6 +487,7 @@ mod tests {
         for attacker in [UnitKind::Infantry, UnitKind::Vehicle] {
             let mut world = flat_world();
             make_tough(&mut world);
+            disable_chase(&mut world);
             // Шеренга с шагом строя, 2,5 м: 31 пехотинец на 75 м,
             // за 1200 тиков её не обогнуть.
             let mut line = Vec::new();

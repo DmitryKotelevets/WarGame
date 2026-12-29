@@ -47,6 +47,9 @@ pub mod pathfinding;
 pub mod place_path;
 pub mod place_swap;
 pub mod post_return;
+pub mod pursuit;
+#[cfg(test)]
+mod pursuit_tests;
 pub mod rng;
 pub mod shell;
 pub mod spatial_grid;
@@ -78,7 +81,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 27;
+pub const SIM_VERSION: u32 = 28;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

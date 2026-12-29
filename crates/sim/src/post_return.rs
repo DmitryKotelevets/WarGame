@@ -23,7 +23,7 @@
 
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::{Unit, UnitId, UnitState};
+use crate::unit::{AttackReason, Unit, UnitId, UnitState};
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -145,9 +145,18 @@ fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, centre: Ve
         let neighbour = living(units, id);
         let is_on_the_way = match neighbour.state {
             // Ждущий путь пока стоит и никого не толкает.
-            UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => {
-                !neighbour.path.is_empty()
-            }
+            UnitState::Moving
+            | UnitState::AttackMoving
+            | UnitState::Attacking {
+                reason: AttackReason::Ordered | AttackReason::OnTheMove { .. },
+                ..
+            } => !neighbour.path.is_empty(),
+            // К врагу он едет сам, без приказа. Ждать таких нельзя:
+            // в бою рядом кто-нибудь едет почти всегда.
+            UnitState::Attacking {
+                reason: AttackReason::OnGuard { .. },
+                ..
+            } => false,
             UnitState::Standing { .. } | UnitState::Returning { .. } => false,
         };
         if neighbour.side == unit.side && is_on_the_way {
@@ -174,7 +183,6 @@ mod tests {
     use crate::path_queue::PathRequest;
     use crate::place_swap::swap_places;
     use crate::test_maps::map_from;
-    use crate::unit::AttackReason;
     use crate::unit::{Side, Unit, UnitId, UnitKind};
     use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
