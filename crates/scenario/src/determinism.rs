@@ -60,7 +60,7 @@ use sim::map::Map;
 // В шаге 7.9.2 в хеш вошли пределы погони. Прогоны изменились только
 // у `enemy_line.txt` и `attack.txt`: стоящие без приказа подъезжают к врагу.
 // У остальных без этих полей в хеше числа прежние.
-const REFERENCE_HASHES: [(&str, u64); 14] = [
+const REFERENCE_HASHES: [(&str, u64); 17] = [
     // Тот же мир, что в тесте `reference_hash_with_commands` в `sim`.
     ("two_units.txt", 0x05f5_0401_5b80_4814),
     // Посчитан самой программой (macOS, ARM) в шаге 2.11,
@@ -128,6 +128,14 @@ const REFERENCE_HASHES: [(&str, u64); 14] = [
     // Приказы атаки. Посчитан самой программой (macOS, ARM) в шаге 7.3.
     // Независимой сверки нет, поведение проверяет тест ниже.
     ("attack.txt", 0x82d4_5cc9_f8d2_8dcf),
+    // Бой двух отрядов до победы, критерий вехи 7. Посчитан самой
+    // программой (macOS, ARM) в шаге 7.12, как и два следующих. Независимой
+    // сверки нет, поведение проверяет `battle_tests.rs`.
+    ("battle.txt", 0x466e_dbb7_6b6b_2cb8),
+    // Четыре режима: погоня, возвращение, «держать позицию», «не стрелять».
+    ("stances.txt", 0xae33_091b_f4ee_7904),
+    // Остовы закрывают проход, исчезают, и группа едет через него.
+    ("wreck_pass.txt", 0x1420_123d_307b_d4d1),
 ];
 
 /// Папка `scenarios/` в корне репозитория. `CARGO_MANIFEST_DIR` это
@@ -137,8 +145,9 @@ fn scenarios_dir() -> std::path::PathBuf {
 }
 
 /// Читает и разбирает сценарий из папки `scenarios/` и карту, которую
-/// он называет строкой `map`.
-fn load(file_name: &str) -> (Scenario, Map) {
+/// он называет строкой `map`. Видна крейту: ею пользуются и тесты боя
+/// (`battle_tests.rs`).
+pub(crate) fn load(file_name: &str) -> (Scenario, Map) {
     let path = scenarios_dir().join(file_name);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,

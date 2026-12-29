@@ -1,0 +1,41 @@
+# Бой двух отрядов до победы (шаг 7.12): 6 пехотинцев и 4 машины против
+# 6 пехотинцев и 2 машин. Обе стороны идут с атакой навстречу друг другу.
+# Перевес в две машины решает: первая сторона победила со всеми
+# проверенными сидами (тест берёт сиды 1-20).
+# Прогон длиннее боя: к концу исчезают и остовы двух погибших машин.
+#
+# Стороны стоят на юге и на севере, а не на западе и востоке: новая машина
+# смотрит на восток, и восточный отряд терял бы две секунды на разворот.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/battle.txt
+# В окне: cargo run -p client -- scenarios/battle.txt
+
+seed 1
+ticks 2700
+map maps/flat_64.txt
+
+# Первая сторона, на юге: пехота 0-5, машины 6-9.
+unit 40 20 infantry first
+unit 44 20 infantry first
+unit 48 20 infantry first
+unit 52 20 infantry first
+unit 56 20 infantry first
+unit 60 20 infantry first
+unit 42 14 vehicle first
+unit 48 14 vehicle first
+unit 54 14 vehicle first
+unit 60 14 vehicle first
+
+# Вторая сторона, на севере: пехота 10-15, машины 16-17.
+unit 40 108 infantry second
+unit 44 108 infantry second
+unit 48 108 infantry second
+unit 52 108 infantry second
+unit 56 108 infantry second
+unit 60 108 infantry second
+unit 42 114 vehicle second
+unit 48 114 vehicle second
+
+at 0 attack_move 50 108 0-9
+at 0 attack_move 50 20 10-17

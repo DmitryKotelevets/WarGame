@@ -1,0 +1,30 @@
+# Остовы закрывают проход и потом освобождают его (шаг 7.12).
+# Две машины врага стоят в проходе стены шириной в две клетки (x от 84
+# до 88, y от 40 до 42) и не стреляют. Четыре машины их уничтожают,
+# и остовы занимают весь проход: группа едет на север в объезд.
+# Остовы исчезают через минуту после гибели машин, и назад, на тике 3000,
+# группа едет уже через проход.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/wreck_pass.txt
+# В окне: cargo run -p client -- scenarios/wreck_pass.txt
+
+seed 7
+ticks 3600
+map maps/field_big.txt
+
+# Враги в проходе.
+unit 85 41 vehicle second    # 0
+unit 87 41 vehicle second    # 1
+
+# Группа к югу от стены.
+unit 80 12 vehicle first     # 2
+unit 84 12 vehicle first     # 3
+unit 88 12 vehicle first     # 4
+unit 92 12 vehicle first     # 5
+
+at 0 stance hold_fire 0-1
+at 0 attack 0 2-3
+at 0 attack 1 4-5
+at 900 group 86 60 2-5
+at 3000 group 86 20 2-5

@@ -14,7 +14,9 @@
 //! любому внешнему коду: юниты создаются до первого шага, приказы идут
 //! через `World::schedule_command`.
 
-// Только тесты, поэтому модуль собирается лишь при `cargo test`.
+// Только тесты, поэтому эти два модуля собираются лишь при `cargo test`.
+#[cfg(test)]
+mod battle_tests;
 #[cfg(test)]
 mod determinism;
 pub mod files;
