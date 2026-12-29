@@ -8,7 +8,7 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 24                # sim::SIM_VERSION на момент записи
+//! version 25                # sim::SIM_VERSION на момент записи
 //! hash 283e5a6e9476f0f1     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
@@ -330,7 +330,7 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 24\n\
+            "version 25\n\
              hash 283e5a6e9476f0f1\n\
              seed 2026\n\
              ticks 10\n\

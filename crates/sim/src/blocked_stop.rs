@@ -1,4 +1,5 @@
-//! Упёршийся во врага останавливается.
+//! Юнит, который долго не продвигается: упёршийся во врага
+//! останавливается, застрявший среди своих пропускает точку пути.
 //!
 //! Стоящий враг не уступает дорогу (`enemy_hold.rs`), обходить его юниты
 //! пока не умеют. Без этой системы упёршиеся давили бы на строй вечно
@@ -7,9 +8,16 @@
 //! где оказался.
 //!
 //! «Рядом», а не «вплотную»: до врага дотрагивается только передний ряд,
-//! а задние упёрлись в передних, и встать должны все. Враг в условии
-//! обязателен: в очереди к узкому проходу среди своих стоять нормально,
-//! она рассосётся.
+//! а задние упёрлись в передних, и встать должны все.
+//!
+//! Врага рядом нет: юнита держат свои. Бросать приказ незачем, очередь
+//! к узкому проходу рассосётся сама. Но бывает затор, который не рассосётся:
+//! двоим нужна одна точка у угла, они давят друг на друга, ни один до неё
+//! не доходит, а следующую не видит. Поэтому застрявший выбрасывает
+//! ближайшую промежуточную точку и едет к следующей; если она за углом,
+//! обход запросит `lost_point.rs`. Проверять, видна ли следующая,
+//! не нужно: замер показал, что тогда заторы остаются. Последняя точка
+//! это место юнита, она не выбрасывается никогда.
 //!
 //! Остановившийся выходит из группового приказа: иначе обмен местами
 //! (`place_swap.rs`) тут же отдал бы ему чужой путь, и он поехал бы снова.
@@ -58,7 +66,18 @@ impl Progress {
     }
 }
 
-/// Система: считает тики без продвижения и останавливает упёршихся.
+/// Что делать юниту после этого тика.
+enum Decision {
+    /// Ехать или стоять как раньше, отсчёт теперь такой.
+    Continue(Progress),
+    /// Держат свои: выбросить ближайшую точку пути.
+    SkipPoint,
+    /// Держит враг: бросить приказ.
+    Stop,
+}
+
+/// Система: считает тики без продвижения, останавливает упёршихся
+/// во врага и снимает точку пути у застрявших среди своих.
 /// В `World::step()` идёт после столкновений: они могли вернуть юнита
 /// туда, откуда он выехал.
 ///
@@ -66,42 +85,55 @@ impl Progress {
 /// на доли метра, для поиска «рядом» это не важно.
 pub fn stop_blocked_units(world: &mut World, grid: &SpatialGrid) {
     // Проход 1: только чтение.
-    let mut updates: Vec<(UnitId, Progress)> = Vec::new();
+    let mut decisions: Vec<(UnitId, Decision)> = Vec::new();
     for unit in world.units.iter() {
-        updates.push((unit.id, next_progress(&world.units, grid, unit)));
+        decisions.push((unit.id, decide(&world.units, grid, unit)));
     }
 
     // Проход 2: применение.
-    for (id, progress) in updates {
+    for (id, decision) in decisions {
         let unit = match world.units.get_mut(id) {
             Some(unit) => unit,
             None => panic!("stop_blocked_units: {id:?} was in the world a moment ago"),
         };
-        unit.progress = progress;
-        if progress.ticks >= PATIENCE_TICKS {
-            unit.stand_here();
-            unit.group_order = None;
+        match decision {
+            Decision::Continue(progress) => unit.progress = progress,
+            Decision::SkipPoint => {
+                unit.path.remove(0);
+                unit.progress = Progress::starting_at(unit.position);
+            }
+            Decision::Stop => {
+                unit.stand_here();
+                unit.group_order = None;
+            }
         }
     }
 }
 
-/// Отсчёт юнита после этого тика.
-fn next_progress(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Progress {
+/// Решение для одного юнита.
+fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Decision {
     // Никуда не едет или продвинулся: считать заново отсюда.
     let shift = (unit.position - unit.progress.from).length();
     if unit.path.is_empty() || shift > progress_distance() {
-        return Progress::starting_at(unit.position);
+        return Decision::Continue(Progress::starting_at(unit.position));
     }
     let ticks = unit.progress.ticks + 1;
-    // Поиск соседей недёшев, поэтому враг ищется только в конце срока.
-    // Нет его: юнита держат свои, и срок начинается сначала.
-    if ticks >= PATIENCE_TICKS && !is_enemy_standing_near(units, grid, unit) {
-        return Progress::starting_at(unit.position);
+    if ticks < PATIENCE_TICKS {
+        return Decision::Continue(Progress {
+            from: unit.progress.from,
+            ticks,
+        });
     }
-    Progress {
-        from: unit.progress.from,
-        ticks,
+    // Срок вышел. Поиск соседей недёшев, поэтому враг ищется только здесь.
+    if is_enemy_standing_near(units, grid, unit) {
+        return Decision::Stop;
     }
+    if unit.path.len() >= 2 {
+        return Decision::SkipPoint;
+    }
+    // Осталась только последняя точка: ждать дальше, срок начинается
+    // сначала.
+    Decision::Continue(Progress::starting_at(unit.position))
 }
 
 /// Стоит ли рядом с юнитом враг.
