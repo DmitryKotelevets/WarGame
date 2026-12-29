@@ -8,8 +8,8 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 25                # sim::SIM_VERSION на момент записи
-//! hash 283e5a6e9476f0f1     # хеш мира после последнего тика
+//! version 26                # sim::SIM_VERSION на момент записи
+//! hash 8b5e5e445488c054     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
@@ -290,7 +290,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0x283e_5a6e_9476_f0f1;
+    const TWO_UNITS_HASH: u64 = 0x8b5e_5e44_5488_c054;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
     /// оба сценария репозитория.
@@ -330,8 +330,8 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 25\n\
-             hash 283e5a6e9476f0f1\n\
+            "version 26\n\
+             hash 8b5e5e445488c054\n\
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
@@ -437,7 +437,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("283e5a6e9476f0f1"), "{message}");
+        assert!(message.contains("8b5e5e445488c054"), "{message}");
     }
 
     #[test]
@@ -520,7 +520,7 @@ mod tests {
         // Короче 16 цифр, длиннее, не шестнадцатеричная цифра, знак.
         for word in [
             "2bf63f77",
-            "283e5a6e9476f0f10",
+            "8b5e5e445488c0540",
             "2bf63f77e1c6a86g",
             "+bf63f77e1c6a86d",
         ] {

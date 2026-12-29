@@ -141,6 +141,9 @@ fn two_units_pushing_for_the_same_corner_both_arrive() {
 /// через 100 секунд, когда воевать давно не с кем.
 fn still_driving_after_a_battle(seed: i32) -> usize {
     let mut world = World::new(seed as u64, Map::new(64, 64));
+    // Остовы лежат весь прогон: когда они исчезают, разъезжаются и те,
+    // кого проверяет этот тест.
+    world.game_data.wreck_ticks = 100_000;
     let mut attackers = Vec::new();
     let mut defenders = Vec::new();
     for number in 0..60 {

@@ -1,4 +1,9 @@
-//! Остов: подбитая машина навсегда закрывает клетку, в которой погибла.
+//! Остов: подбитая машина закрывает клетку, в которой погибла.
+//!
+//! Лежит он заданное время (`GameData::wreck_ticks`), потом клетка снова
+//! проходима: иначе узкие проходы со временем забились бы навсегда. Срок
+//! записан в самом остове, поэтому правка параметров посреди игры
+//! действует только на новые.
 //!
 //! Остов это обычная непроходимая клетка карты. Поиск пути, зазоры,
 //! выталкивание корпуса и места строя уже умеют стены, и своих правил
@@ -20,6 +25,7 @@
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
 use crate::map::{CELL_SIZE, CellCoord, Map};
+use crate::tick::Tick;
 use crate::unit::{AttackReason, UNIT_RADIUS, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::push_out_of_walls;
@@ -32,6 +38,8 @@ pub struct Wreck {
     pub cell: CellCoord,
     /// Курс, с которым машина погибла.
     pub heading: Vec2Fixed,
+    /// Тик, в конце которого остов исчезнет.
+    pub disappears_at: Tick,
 }
 
 /// Записывает остовы в хеш мира: сначала их число, потом каждый.
@@ -44,12 +52,36 @@ pub fn hash_wrecks(wrecks: &[Wreck], hasher: &mut StateHasher) {
     for wreck in wrecks {
         // Разбор на поля целиком: новое поле без строки в хеше
         // не скомпилируется.
-        let Wreck { cell, heading } = wreck;
+        let Wreck {
+            cell,
+            heading,
+            disappears_at,
+        } = wreck;
         hasher.write_u32(cell.x);
         hasher.write_u32(cell.y);
         hasher.write_i64(heading.x.raw());
         hasher.write_i64(heading.y.raw());
+        hasher.write_u32(disappears_at.raw());
     }
+}
+
+/// Система: убирает остовы, у которых вышел срок, и открывает их клетки.
+/// В `World::step()` идёт перед `leave_wrecks`.
+///
+/// Чужие планы исправлять не нужно: старые пути остались проезжими.
+/// Начатый поиск пути тоже продолжается: найденный им путь верен,
+/// хотя через открытую клетку мог бы быть короче.
+pub fn remove_old_wrecks(world: &mut World) {
+    let tick = world.tick;
+    let map = &mut world.map;
+    // `retain` оставляет в списке те остовы, для которых ответ `true`.
+    world.wrecks.retain(|wreck| {
+        if tick < wreck.disappears_at {
+            return true;
+        }
+        map.set_passable(wreck.cell, true);
+        false
+    });
 }
 
 /// Система: ставит остовы на место техники, погибшей в этом тике.
@@ -59,6 +91,7 @@ pub fn hash_wrecks(wrecks: &[Wreck], hasher: &mut StateHasher) {
 /// убрать юнита из мира можно и без гибели.
 pub fn leave_wrecks(world: &mut World) {
     // Сначала список, потом изменения: они касаются и самих юнитов.
+    let disappears_at = world.tick.after(world.game_data.wreck_ticks);
     let mut new_wrecks: Vec<Wreck> = Vec::new();
     for unit in world.units.iter() {
         if unit.health > 0 {
@@ -73,6 +106,7 @@ pub fn leave_wrecks(world: &mut World) {
             new_wrecks.push(Wreck {
                 cell,
                 heading: unit.heading,
+                disappears_at,
             });
         }
     }

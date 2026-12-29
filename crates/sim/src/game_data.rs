@@ -1,4 +1,4 @@
-//! Параметры игры: юниты и оружие.
+//! Параметры игры: юниты, оружие и остовы.
 //!
 //! `GameData` лежит в мире (`World::game_data`) и входит в хеш: два мира
 //! с разной скоростью танка это разные миры, даже если юниты стоят
@@ -43,6 +43,8 @@ pub struct GameData {
     pub vehicle: UnitStats,
     /// Оружие. Юнит называет своё номером в этом списке.
     pub weapons: Vec<WeaponStats>,
+    /// Сколько тиков лежит остов техники (`wreck.rs`).
+    pub wreck_ticks: u32,
 }
 
 impl GameData {
@@ -69,6 +71,8 @@ impl GameData {
                     shell_speed: Some(Fixed::from_int(4)),
                 },
             ],
+            // Минута.
+            wreck_ticks: 1800,
         }
     }
 
@@ -121,6 +125,9 @@ impl GameData {
                 ));
             }
         }
+        if self.wreck_ticks == 0 {
+            return Err("wreck vehicle: lifetime must be above 0".to_string());
+        }
         Ok(())
     }
 
@@ -132,6 +139,7 @@ impl GameData {
             infantry,
             vehicle,
             weapons,
+            wreck_ticks,
         } = self;
         hash_unit_stats(infantry, hasher);
         hash_unit_stats(vehicle, hasher);
@@ -160,6 +168,7 @@ impl GameData {
                 }
             }
         }
+        hasher.write_u32(*wreck_ticks);
     }
 }
 
@@ -290,7 +299,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 17] = [
+        let edits: [Edit; 18] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -308,6 +317,7 @@ mod tests {
             |data| data.weapons.push(data.weapons[0]),
             |data| data.weapons[1].shell_speed = Some(Fixed::from_int(5)),
             |data| data.weapons[1].shell_speed = None,
+            |data| data.wreck_ticks = 1801,
         ];
         let mut hashes = vec![hash_of(GameData::reference())];
         for edit in edits {
@@ -324,7 +334,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 12] = [
+        let cases: [(Edit, &str); 13] = [
             (
                 |data| data.infantry.max_speed = Fixed::ZERO,
                 "infantry: speed",
@@ -361,6 +371,7 @@ mod tests {
             ),
             (|data| data.infantry.max_health = 0, "infantry: health"),
             (|data| data.vehicle.max_health = 0, "vehicle: health"),
+            (|data| data.wreck_ticks = 0, "wreck vehicle: lifetime"),
         ];
         for (edit, expected) in cases {
             let mut data = GameData::reference();

@@ -72,10 +72,14 @@ pub fn check_invariants(world: &World) {
         }
     }
 
-    // Остов это непроходимая клетка, и двух остовов в клетке не бывает.
+    // Остов это непроходимая клетка, двух остовов в клетке не бывает,
+    // и тот, у кого вышел срок, уже убран.
     for (index, wreck) in wrecks.iter().enumerate() {
         if map.is_passable(wreck.cell) {
             panic!("invariant violated: passable cell under a wreck: {wreck:?}");
+        }
+        if wreck.disappears_at < *tick {
+            panic!("invariant violated: overdue wreck at {tick:?}: {wreck:?}");
         }
         for later in &wrecks[index + 1..] {
             if later.cell == wreck.cell {

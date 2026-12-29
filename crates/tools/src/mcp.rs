@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(advanced["result"]["isError"], false);
         assert_eq!(
             advanced["result"]["content"][0]["text"],
-            "tick 10, units 2\nhash 283e5a6e9476f0f1"
+            "tick 10, units 2\nhash 8b5e5e445488c054"
         );
     }
 

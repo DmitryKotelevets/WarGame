@@ -192,7 +192,7 @@ fn main() -> ExitCode {
                 combat_view::collect,
                 selection::forget_dead,
                 unit_shapes::remove_dead,
-                wreck_view::add_new_wrecks,
+                wreck_view::sync_wrecks,
                 unit_shapes::add_new_units,
                 unit_view::record_positions,
             )

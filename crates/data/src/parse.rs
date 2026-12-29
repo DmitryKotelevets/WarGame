@@ -1,7 +1,7 @@
 //! Разбор файла параметров.
 //!
-//! Файл это записи. Запись начинается строкой `unit <вид>` или
-//! `weapon <имя>`, дальше идут её параметры, по одному в строке:
+//! Файл это записи. Запись начинается строкой `unit <вид>`,
+//! `weapon <имя>` или `wreck vehicle`, дальше идут её параметры, по одному в строке:
 //!
 //! ```text
 //! weapon cannon
@@ -17,6 +17,9 @@
 //!     weight 20
 //!     weapon cannon      # имя оружия, или none
 //!     health 300         # здоровье целого юнита, целое
+//!
+//! wreck vehicle          # остов техники, обязателен
+//!     lifetime 60        # сколько секунд он лежит
 //! ```
 //!
 //! Отступы для красоты, порядок записей и параметров не важен. Всё после
@@ -31,7 +34,7 @@
 //! Поэтому второй `weapon` в той же записи начал бы новую запись, и ошибка
 //! скажет, что у неё нет `range`.
 //!
-//! Формат свой и разбирается вручную, как у карты и сценария: ради двух
+//! Формат свой и разбирается вручную, как у карты и сценария: ради трёх
 //! видов записей новый внешний крейт не нужен.
 
 use crate::turn::turning_from_speed;
@@ -51,6 +54,7 @@ const MAX_NUMBER: i32 = 100_000;
 enum RecordKind {
     Unit,
     Weapon,
+    Wreck,
 }
 
 /// Строка параметра: имя и значение, ещё текстом.
@@ -108,6 +112,13 @@ pub fn parse_game_data(text: &str) -> Result<GameData, String> {
         }
     }
 
+    let mut wreck_ticks: Option<u32> = None;
+    for record in &records {
+        if record.kind == RecordKind::Wreck {
+            wreck_ticks = Some(parse_wreck(record)?);
+        }
+    }
+
     let game_data = GameData {
         infantry: match infantry {
             Some(stats) => stats,
@@ -118,6 +129,10 @@ pub fn parse_game_data(text: &str) -> Result<GameData, String> {
             None => return Err("there is no 'unit vehicle' record".to_string()),
         },
         weapons,
+        wreck_ticks: match wreck_ticks {
+            Some(ticks) => ticks,
+            None => return Err("there is no 'wreck vehicle' record".to_string()),
+        },
     };
     // Границы чисел знает симуляция, второго списка границ здесь нет.
     game_data.check()?;
@@ -149,6 +164,7 @@ fn split_into_records(text: &str) -> Result<Vec<Record<'_>>, String> {
         // у которого оружия ещё нет, это параметр.
         let new_record = match words[0] {
             "unit" => Some(RecordKind::Unit),
+            "wreck" => Some(RecordKind::Wreck),
             "weapon" => match records.last() {
                 Some(last) if last.kind == RecordKind::Unit && !has_field(last, "weapon") => None,
                 Some(_) | None => Some(RecordKind::Weapon),
@@ -178,7 +194,7 @@ fn split_into_records(text: &str) -> Result<Vec<Record<'_>>, String> {
             }
             None => {
                 return Err(format!(
-                    "line {line_number}: '{}' stands before the first 'unit' or 'weapon' record",
+                    "line {line_number}: '{}' stands before the first 'unit', 'weapon' or 'wreck' record",
                     words[0]
                 ));
             }
@@ -220,7 +236,6 @@ fn check_names_are_unique(records: &[Record]) -> Result<(), String> {
 fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
     check_field_names(record, &["range", "reload", "damage", "shell_speed"])?;
     let range = parse_thousandths(field(record, "range")?)?;
-    let reload = parse_thousandths(field(record, "reload")?)?;
     let shell_field = field(record, "shell_speed")?;
     let shell_speed = if shell_field.value == "instant" {
         None
@@ -232,12 +247,23 @@ fn parse_weapon(record: &Record) -> Result<WeaponStats, String> {
 
     Ok(WeaponStats {
         range: Fixed::from_ratio(range, 1000),
-        // Секунды в тики с округлением вверх: оружие не стреляет чаще, чем
-        // написано, и ненулевое время не превращается в ноль тиков.
-        reload_ticks: (reload.unsigned_abs() * sim::TICKS_PER_SECOND).div_ceil(1000),
+        reload_ticks: parse_seconds(field(record, "reload")?)?,
         damage: parse_whole(field(record, "damage")?)?,
         shell_speed,
     })
+}
+
+/// Запись `wreck`: сколько тиков лежит остов.
+fn parse_wreck(record: &Record) -> Result<u32, String> {
+    // Пехота остова не оставляет, других видов техники нет.
+    if record.name != "vehicle" {
+        return Err(format!(
+            "line {}: unknown wreck '{}', expected 'vehicle'",
+            record.line_number, record.name
+        ));
+    }
+    check_field_names(record, &["lifetime"])?;
+    parse_seconds(field(record, "lifetime")?)
 }
 
 /// Запись `unit`. `weapon_names` это имена оружия в порядке номеров.
@@ -344,6 +370,15 @@ fn field<'a, 'b>(record: &'b Record<'a>, name: &str) -> Result<&'b Field<'a>, St
     }
 }
 
+/// Время в секундах, переведённое в тики с округлением вверх: оружие
+/// не стреляет чаще, чем написано, и ненулевое время не превращается
+/// в ноль тиков.
+fn parse_seconds(field: &Field) -> Result<u32, String> {
+    let thousandths = parse_thousandths(field)?.unsigned_abs();
+    // Наибольшее число файла здесь ещё помещается в `u32`.
+    Ok((thousandths * sim::TICKS_PER_SECOND).div_ceil(1000))
+}
+
 /// Целое число от нуля: урон и здоровье.
 fn parse_whole(field: &Field) -> Result<u32, String> {
     match field.value.parse::<u32>() {
@@ -419,6 +454,8 @@ turn 90
 weight 20.5
 weapon gun
 health 300
+wreck vehicle
+lifetime 4.01
 ";
 
     /// Ошибка разбора `SMALL`, в котором `from` заменено на `to`.
@@ -466,6 +503,8 @@ health 300
                 shell_speed: Some(Fixed::from_int(4)),
             }]
         );
+        // 4,01 с это 120,3 тика, вверх до 121.
+        assert_eq!(data.wreck_ticks, 121);
     }
 
     #[test]
@@ -545,7 +584,42 @@ health 300
                 "shell_speed 20",
                 "weapon 0: shell_speed must be from 30 to 300",
             ),
+            (
+                "lifetime 4.01",
+                "lifetime x",
+                "line 21: 'x' is not a number",
+            ),
+            (
+                "lifetime 4.01\n",
+                "",
+                "line 20: 'vehicle' has no 'lifetime'",
+            ),
+            (
+                "lifetime 4.01",
+                "life 4",
+                "line 21: unknown parameter 'life'",
+            ),
+            (
+                "wreck vehicle",
+                "wreck infantry",
+                "line 20: unknown wreck 'infantry'",
+            ),
+            (
+                "wreck vehicle\nlifetime 4.01\n",
+                "",
+                "there is no 'wreck vehicle' record",
+            ),
+            (
+                "lifetime 4.01",
+                "lifetime 100001",
+                "line 21: '100001' is not",
+            ),
             // Границы проверяет симуляция, номера строки у неё нет.
+            (
+                "lifetime 4.01",
+                "lifetime 0",
+                "wreck vehicle: lifetime must be",
+            ),
             ("speed 15", "speed 31", "unit vehicle: speed must be"),
             ("weight 20.5", "weight 0", "unit vehicle: weight must be"),
             (

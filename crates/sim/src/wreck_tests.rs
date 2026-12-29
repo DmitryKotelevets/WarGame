@@ -10,6 +10,7 @@ use crate::fixed::Fixed;
 use crate::group_request::{GroupMember, GroupRequest};
 use crate::map::{CellCoord, Map};
 use crate::path_queue::{PathRequest, Waiting, process_with_budget};
+use crate::tick::Tick;
 use crate::unit::{AttackReason, Side, UNIT_RADIUS, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::body_fits;
@@ -81,13 +82,14 @@ fn dead_vehicle_leaves_a_wreck_in_its_cell() {
     let expected = Wreck {
         cell: cell(10, 30),
         heading,
+        disappears_at: Tick::from_raw(world.game_data.wreck_ticks),
     };
     assert_eq!(world.wrecks, vec![expected]);
     // Непроходимой стала ровно одна клетка.
     let mut map = Map::new(64, 64);
     map.set_passable(cell(10, 30), false);
     assert_eq!(world.map, map);
-    // Остов один и остаётся навсегда.
+    // Остов один и лежит на месте.
     step_many(&mut world, 100);
     assert_eq!(world.wrecks.len(), 1);
     assert_eq!(world.map, map);

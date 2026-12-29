@@ -222,6 +222,7 @@ mod tests {
             wrecks.push(Wreck {
                 cell: cell(x, 0),
                 heading: Vec2Fixed::from_ints(1, 0),
+                disappears_at: crate::tick::Tick::ZERO,
             });
         }
         let picture = map_picture(&map, &units_at(1, 1, 1), &wrecks);

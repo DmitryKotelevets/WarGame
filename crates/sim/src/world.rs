@@ -362,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x5996_6a79_3699_2561));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x75f2_aa93_8865_b2c4));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -493,6 +493,7 @@ mod tests {
         let wreck = Wreck {
             cell: CellCoord { x: 2, y: 3 },
             heading: Vec2Fixed::from_ints(1, 0),
+            disappears_at: Tick::from_raw(5),
         };
         let mut hashes = vec![world.hash()];
         for wreck in [
@@ -511,6 +512,10 @@ mod tests {
             },
             Wreck {
                 heading: Vec2Fixed::from_ints(1, 1),
+                ..wreck
+            },
+            Wreck {
+                disappears_at: Tick::from_raw(6),
                 ..wreck
             },
         ] {
@@ -603,7 +608,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x283e_5a6e_9476_f0f1));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x8b5e_5e44_5488_c054));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

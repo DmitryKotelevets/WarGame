@@ -69,11 +69,13 @@ pub mod world;
 pub mod world_dump;
 pub mod wreck;
 #[cfg(test)]
+mod wreck_lifetime_tests;
+#[cfg(test)]
 mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 25;
+pub const SIM_VERSION: u32 = 26;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

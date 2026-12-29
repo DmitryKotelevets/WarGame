@@ -73,10 +73,11 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("wrecks {}\n", world.wrecks.len()));
     for wreck in &world.wrecks {
         text.push_str(&format!(
-            "  cell {}, {}, heading {}\n",
+            "  cell {}, {}, heading {}, disappears at tick {}\n",
             wreck.cell.x,
             wreck.cell.y,
-            point_text(wreck.heading)
+            point_text(wreck.heading),
+            wreck.disappears_at.raw()
         ));
     }
 
@@ -773,6 +774,7 @@ mod tests {
         world.wrecks.push(crate::wreck::Wreck {
             cell: crate::map::CellCoord { x: 2, y: 5 },
             heading: point(1, 0),
+            disappears_at: Tick::from_raw(70),
         });
         world.events.push(WorldEvent::Shot(Shot {
             shooter: id,
@@ -796,7 +798,7 @@ mod tests {
         let lines = "shells 1\n\
              \x20 at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left, damage 60\n\
              wrecks 1\n\
-             \x20 cell 2, 5, heading (1.0000, 0.0000)\n\
+             \x20 cell 2, 5, heading (1.0000, 0.0000), disappears at tick 70\n\
              events 3\n\
              \x20 unit 0 gen 0 shot at unit 0 gen 0 from (3.0000, 5.0000) to (6.0000, 7.0000)\n\
              \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 60\n\

@@ -6,34 +6,43 @@
 //! мешает проехать. Сдвиг не больше полутора метров, и его прикрывает
 //! вспышка гибели.
 //!
-//! Список остовов в мире только растёт, поэтому сверять его с экраном
-//! поштучно не нужно: новые это те, что идут после уже нарисованных.
+//! Остов в мире лежит ограниченное время, поэтому каждая форма помнит
+//! свой остов: форма без остова удаляется, остов без формы её получает.
+//! Исчезает остов сразу, без анимации.
 
 use bevy::prelude::*;
+use sim::wreck::Wreck;
 
 use crate::simulation::SimWorld;
 use crate::unit_pose::hull_pose;
 use crate::unit_shapes::UnitShapes;
 
-/// Метка на форме остова.
+/// Форма остова на экране и сам остов, который она показывает.
 #[derive(Component)]
-pub struct WreckView;
+pub struct WreckView(pub Wreck);
 
-/// Создаёт формы новым остовам. Работает в `FixedUpdate` после шага мира:
-/// остов появляется в том же тике, в котором исчезает форма машины.
-pub fn add_new_wrecks(
+/// Приводит формы остовов в соответствие с миром. Работает в `FixedUpdate`
+/// после шага мира: остов появляется в том же тике, в котором исчезает
+/// форма машины.
+pub fn sync_wrecks(
     mut commands: Commands,
     sim_world: Res<SimWorld>,
     shapes: Res<UnitShapes>,
-    views: Query<&WreckView>,
+    views: Query<(Entity, &WreckView)>,
 ) {
     let world = &sim_world.world;
-    let shown = views.iter().count();
-    // `skip` пропускает первые `shown` остовов: они уже на экране.
-    for wreck in world.wrecks.iter().skip(shown) {
+    for (entity, view) in &views {
+        if !world.wrecks.contains(&view.0) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for wreck in &world.wrecks {
+        if views.iter().any(|(_, view)| view.0 == *wreck) {
+            continue;
+        }
         let pose = hull_pose(&world.map, world.map.cell_center(wreck.cell), wreck.heading);
         commands.spawn((
-            WreckView,
+            WreckView(*wreck),
             Mesh3d(shapes.vehicle_mesh.clone()),
             MeshMaterial3d(shapes.wreck_material.clone()),
             Transform::from_translation(pose.centre).with_rotation(pose.rotation),
@@ -64,7 +73,7 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .add_systems(Startup, setup)
-            .add_systems(FixedUpdate, (advance, remove_dead, add_new_wrecks).chain());
+            .add_systems(FixedUpdate, (advance, remove_dead, sync_wrecks).chain());
         app.update();
         app
     }
@@ -115,5 +124,33 @@ mod tests {
         kill(&mut app, other);
         app.update();
         assert_eq!(wreck_places(&mut app).len(), 2);
+    }
+
+    #[test]
+    fn wreck_leaves_the_screen_on_the_tick_it_disappears() {
+        let mut world = sim::world::World::new(1, Map::new(16, 16));
+        world.game_data.wreck_ticks = 5;
+        let place = Vec2Fixed::from_ints(4, 4);
+        let first = world.create_unit(place, UnitKind::Vehicle, Side::First);
+        let place = Vec2Fixed::from_ints(20, 20);
+        let second = world.create_unit(place, UnitKind::Vehicle, Side::First);
+        let mut app = test_app(world);
+        kill(&mut app, first);
+        app.update();
+        app.update();
+        kill(&mut app, second);
+        let mut counts = Vec::new();
+        for _ in 0..7 {
+            app.update();
+            let shown = wreck_places(&mut app);
+            let world = &app.world().resource::<SimWorld>().world;
+            assert_eq!(shown.len(), world.wrecks.len());
+            counts.push(shown.len());
+            if shown.len() == 1 {
+                // Первым ушёл первый: остался остов клетки (10, 10).
+                assert_eq!((shown[0].x, shown[0].z), (21.0, -21.0));
+            }
+        }
+        assert_eq!(counts, [2, 2, 2, 1, 1, 0, 0]);
     }
 }
