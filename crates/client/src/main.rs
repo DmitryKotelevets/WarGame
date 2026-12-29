@@ -29,6 +29,8 @@ mod data_file;
 mod debug_draw;
 mod ground_height;
 mod inspector;
+mod key_layout;
+mod menu;
 mod order_marker;
 mod orders;
 mod overlay;
@@ -165,6 +167,7 @@ fn main() -> ExitCode {
         .init_resource::<inspector::PointerOverUi>()
         .init_resource::<debug_draw::DebugDraw>()
         .init_resource::<console::Console>()
+        .init_resource::<menu::Menu>()
         .init_resource::<combat_view::CombatEffects>()
         .init_resource::<console_history::ConsoleHistory>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
@@ -249,17 +252,19 @@ fn main() -> ExitCode {
         // Приказ читает точку на земле и выделение. Маркер приказа
         // рисуется сразу за приказом, в том же кадре, и только потом
         // стареет: в кадре клика он виден в полном размере.
+        // Пока открыто меню, ввод камеры, выделение и приказы не работают
+        // (`run_if`), а остальное рисуется как обычно.
         .add_systems(
             Update,
             (
-                camera_pan::pan,
-                camera_orbit::zoom_and_turn,
+                camera_pan::pan.run_if(menu::is_closed),
+                camera_orbit::zoom_and_turn.run_if(menu::is_closed),
                 camera::place,
                 cursor::track,
                 inspector::track_pointer_over_ui,
-                selection_drag::select_with_mouse,
+                selection_drag::select_with_mouse.run_if(menu::is_closed),
                 selection_drag::show_box,
-                orders::give_orders,
+                orders::give_orders.run_if(menu::is_closed),
                 stance_keys::give_stance,
                 order_marker::draw,
                 order_marker::age,
@@ -269,13 +274,24 @@ fn main() -> ExitCode {
         // PreUpdate: до систем кадра. `InputSystems` это системы Bevy,
         // которые заполняют состояние клавиш; сразу после них консоль
         // читает свою клавишу и, пока открыта, прячет клавиши от всех
-        // систем `Update` (`console.rs`).
-        .add_systems(PreUpdate, console::toggle_and_take_keys.after(InputSystems))
-        // Проход egui по главному окну: здесь рисуются отладочные окна
-        // и подписи над юнитами.
+        // систем `Update` (`console.rs`). Меню делает то же и стоит первым:
+        // открытое, оно прячет клавишу и от консоли (`menu.rs`).
+        .add_systems(
+            PreUpdate,
+            (menu::toggle_and_take_keys, console::toggle_and_take_keys)
+                .chain()
+                .after(InputSystems),
+        )
+        // Проход egui по главному окну: здесь рисуются отладочные окна,
+        // подписи над юнитами и меню.
         .add_systems(
             EguiPrimaryContextPass,
-            (combat_debug::draw_labels, inspector::show, console::show),
+            (
+                combat_debug::draw_labels,
+                inspector::show,
+                console::show,
+                menu::show,
+            ),
         )
         .run();
 
