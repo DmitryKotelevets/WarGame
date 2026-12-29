@@ -114,18 +114,22 @@ pub fn unit_pose(map: &Map, unit: &Unit) -> UnitPose {
             centre: standing_position(map, unit.position),
             rotation: upright_rotation(yaw),
         },
-        UnitKind::Vehicle => {
-            let ground_point = on_ground(map, world_position(unit.position));
-            let rotation = hull_rotation(map, ground_point, yaw);
-            // Центр формы поднят над землёй вдоль верха корпуса, а не
-            // по вертикали: тогда середина дна остаётся на земле
-            // и корпус на склоне не уходит в неё краем.
-            let hull_up = rotation * Vec3::Y;
-            UnitPose {
-                centre: ground_point + hull_up * (CUBE_SIZE / 2.0),
-                rotation,
-            }
-        }
+        UnitKind::Vehicle => hull_pose(map, unit.position, unit.heading),
+    }
+}
+
+/// Поза корпуса техники в точке `position` с курсом `heading`. Нужна
+/// и юниту, и остову (`wreck_view.rs`).
+pub fn hull_pose(map: &Map, position: Vec2Fixed, heading: Vec2Fixed) -> UnitPose {
+    let ground_point = on_ground(map, world_position(position));
+    let rotation = hull_rotation(map, ground_point, heading_yaw(heading));
+    // Центр формы поднят над землёй вдоль верха корпуса, а не
+    // по вертикали: тогда середина дна остаётся на земле
+    // и корпус на склоне не уходит в неё краем.
+    let hull_up = rotation * Vec3::Y;
+    UnitPose {
+        centre: ground_point + hull_up * (CUBE_SIZE / 2.0),
+        rotation,
     }
 }
 

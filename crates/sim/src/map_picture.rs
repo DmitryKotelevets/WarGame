@@ -13,6 +13,9 @@
 //! край карты (наибольший y), как в файле и на экране. Рисунок карты без
 //! юнитов можно вставить в блок `cells` файла как есть.
 //!
+//! `x` это остов подбитой техники: клетка непроходима, но не стена
+//! (`wreck.rs`). В файле карты такого символа нет.
+//!
 //! Юниты рисуются поверх клеток: `u` один юнит, цифра от `2` до `9`
 //! несколько, `+` десять и больше. Символ юнита закрывает символ клетки,
 //! даже `#`: юнит в стене это ошибка, и её должно быть видно.
@@ -22,13 +25,14 @@
 
 use crate::map::{CellCoord, Map};
 use crate::unit_store::UnitStore;
+use crate::wreck::Wreck;
 
 /// Рисунок карты с юнитами. Каждый ряд клеток это строка с `\n` в конце.
 ///
 /// Юниты вне карты на рисунок не попадают. Если такие есть, после рисунка
 /// идёт строка `units outside the map: N`. Юниты, отмеченные на удаление,
 /// рисуются как обычные: до конца шага они в мире есть.
-pub fn map_picture(map: &Map, units: &UnitStore) -> String {
+pub fn map_picture(map: &Map, units: &UnitStore, wrecks: &[Wreck]) -> String {
     let size_x = map.size_x() as usize;
     let size_y = map.size_y() as usize;
 
@@ -53,7 +57,14 @@ pub fn map_picture(map: &Map, units: &UnitStore) -> String {
         for x in 0..map.size_x() {
             let cell = CellCoord { x, y };
             let index = y as usize * size_x + x as usize;
-            picture.push(cell_symbol(map.is_passable(cell), units_in_cell[index]));
+            let ground = if map.is_passable(cell) {
+                '.'
+            } else if wrecks.iter().any(|wreck| wreck.cell == cell) {
+                'x'
+            } else {
+                '#'
+            };
+            picture.push(cell_symbol(ground, units_in_cell[index]));
         }
         picture.push('\n');
     }
@@ -64,16 +75,10 @@ pub fn map_picture(map: &Map, units: &UnitStore) -> String {
     picture
 }
 
-/// Символ одной клетки по её проходимости и числу юнитов в ней.
-fn cell_symbol(passable: bool, unit_count: u32) -> char {
+/// Символ одной клетки: сама клетка (`ground`) или юниты поверх неё.
+fn cell_symbol(ground: char, unit_count: u32) -> char {
     match unit_count {
-        0 => {
-            if passable {
-                '.'
-            } else {
-                '#'
-            }
-        }
+        0 => ground,
         1 => 'u',
         2..=9 => {
             // Цифра как символ. `None` здесь невозможен: число от 2 до 9
@@ -118,7 +123,7 @@ mod tests {
 
     #[test]
     fn flat_map_without_units() {
-        let picture = map_picture(&Map::new(3, 2), &UnitStore::new());
+        let picture = map_picture(&Map::new(3, 2), &UnitStore::new(), &[]);
         assert_eq!(picture, "...\n...\n");
     }
 
@@ -126,11 +131,11 @@ mod tests {
     fn far_row_is_drawn_first() {
         let mut map = Map::new(3, 2);
         map.set_passable(cell(0, 1), false);
-        assert_eq!(map_picture(&map, &UnitStore::new()), "#..\n...\n");
+        assert_eq!(map_picture(&map, &UnitStore::new(), &[]), "#..\n...\n");
 
         let mut map = Map::new(3, 2);
         map.set_passable(cell(2, 0), false);
-        assert_eq!(map_picture(&map, &UnitStore::new()), "...\n..#\n");
+        assert_eq!(map_picture(&map, &UnitStore::new(), &[]), "...\n..#\n");
     }
 
     #[test]
@@ -139,13 +144,13 @@ mod tests {
         let map = map_of(&format!(
             "size 8 3\ncells\n{cells}heights\n00000000\n00120000\n00000000\n"
         ));
-        assert_eq!(map_picture(&map, &UnitStore::new()), cells);
+        assert_eq!(map_picture(&map, &UnitStore::new(), &[]), cells);
     }
 
     #[test]
     fn picture_of_the_example_map_can_be_parsed_back() {
         let map = map_of(include_str!("../../../maps/example.txt"));
-        let picture = map_picture(&map, &UnitStore::new());
+        let picture = map_picture(&map, &UnitStore::new(), &[]);
         assert_eq!(picture.lines().count(), 8);
 
         // Рисунок годится как блок `cells`: проходимость после разбора
@@ -165,7 +170,7 @@ mod tests {
     #[test]
     fn single_unit_is_drawn_in_its_cell() {
         // Клетка 2 на 2: точка (5, 1) лежит в клетке (2, 0).
-        let picture = map_picture(&Map::new(3, 2), &units_at(5, 1, 1));
+        let picture = map_picture(&Map::new(3, 2), &units_at(5, 1, 1), &[]);
         assert_eq!(picture, "...\n..u\n");
     }
 
@@ -173,17 +178,17 @@ mod tests {
     fn unit_on_a_border_is_drawn_in_the_further_cell() {
         // Точка (2, 2) это общий угол четырёх клеток; она принадлежит
         // правой верхней из них, клетке (1, 1).
-        let picture = map_picture(&Map::new(3, 2), &units_at(2, 2, 1));
+        let picture = map_picture(&Map::new(3, 2), &units_at(2, 2, 1), &[]);
         assert_eq!(picture, ".u.\n...\n");
     }
 
     #[test]
     fn several_units_in_one_cell_are_counted() {
         let map = Map::new(3, 2);
-        assert_eq!(map_picture(&map, &units_at(1, 1, 2)), "...\n2..\n");
-        assert_eq!(map_picture(&map, &units_at(1, 1, 9)), "...\n9..\n");
-        assert_eq!(map_picture(&map, &units_at(1, 1, 10)), "...\n+..\n");
-        assert_eq!(map_picture(&map, &units_at(1, 1, 12)), "...\n+..\n");
+        assert_eq!(map_picture(&map, &units_at(1, 1, 2), &[]), "...\n2..\n");
+        assert_eq!(map_picture(&map, &units_at(1, 1, 9), &[]), "...\n9..\n");
+        assert_eq!(map_picture(&map, &units_at(1, 1, 10), &[]), "...\n+..\n");
+        assert_eq!(map_picture(&map, &units_at(1, 1, 12), &[]), "...\n+..\n");
     }
 
     #[test]
@@ -195,7 +200,7 @@ mod tests {
             Fixed::from_ratio(1, 2),
             Fixed::from_ratio(3, 2),
         ));
-        assert_eq!(map_picture(&Map::new(3, 2), &units), "..u\n3..\n");
+        assert_eq!(map_picture(&Map::new(3, 2), &units, &[]), "..u\n3..\n");
     }
 
     #[test]
@@ -203,7 +208,24 @@ mod tests {
         let mut map = Map::new(3, 2);
         map.set_passable(cell(0, 0), false);
         map.set_passable(cell(1, 0), false);
-        assert_eq!(map_picture(&map, &units_at(1, 1, 1)), "...\nu#.\n");
+        assert_eq!(map_picture(&map, &units_at(1, 1, 1), &[]), "...\nu#.\n");
+    }
+
+    #[test]
+    fn wreck_differs_from_a_wall_and_is_hidden_by_a_unit() {
+        let mut map = Map::new(3, 2);
+        for x in 0..3 {
+            map.set_passable(cell(x, 0), false);
+        }
+        let mut wrecks = Vec::new();
+        for x in 0..2 {
+            wrecks.push(Wreck {
+                cell: cell(x, 0),
+                heading: Vec2Fixed::from_ints(1, 0),
+            });
+        }
+        let picture = map_picture(&map, &units_at(1, 1, 1), &wrecks);
+        assert_eq!(picture, "...\nux#\n");
     }
 
     #[test]
@@ -213,7 +235,7 @@ mod tests {
         // Правый край карте не принадлежит.
         units.spawn(Vec2Fixed::from_ints(6, 1));
         units.spawn(Vec2Fixed::from_ints(3, 3));
-        let picture = map_picture(&Map::new(3, 2), &units);
+        let picture = map_picture(&Map::new(3, 2), &units, &[]);
         assert_eq!(picture, ".u.\n...\nunits outside the map: 2\n");
     }
 
@@ -223,9 +245,9 @@ mod tests {
         let mut units = UnitStore::new();
         let id = units.spawn(Vec2Fixed::from_ints(1, 1));
         units.mark_for_removal(id);
-        assert_eq!(map_picture(&map, &units), "...\nu..\n");
+        assert_eq!(map_picture(&map, &units, &[]), "...\nu..\n");
 
         units.remove_marked();
-        assert_eq!(map_picture(&map, &units), "...\n...\n");
+        assert_eq!(map_picture(&map, &units, &[]), "...\n...\n");
     }
 }

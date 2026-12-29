@@ -47,6 +47,7 @@ pub fn check_invariants(world: &World) {
         next_group_order: _,
         game_data,
         shells,
+        wrecks,
         // Правил нет: события никто в симуляции не читает.
         events: _,
     } = world;
@@ -68,6 +69,18 @@ pub fn check_invariants(world: &World) {
     for shell in shells {
         if shell.ticks_left == 0 || shell.step == Vec2Fixed::ZERO {
             panic!("invariant violated: dead shell in the world: {shell:?}");
+        }
+    }
+
+    // Остов это непроходимая клетка, и двух остовов в клетке не бывает.
+    for (index, wreck) in wrecks.iter().enumerate() {
+        if map.is_passable(wreck.cell) {
+            panic!("invariant violated: passable cell under a wreck: {wreck:?}");
+        }
+        for later in &wrecks[index + 1..] {
+            if later.cell == wreck.cell {
+                panic!("invariant violated: two wrecks in one cell: {wreck:?}");
+            }
         }
     }
 

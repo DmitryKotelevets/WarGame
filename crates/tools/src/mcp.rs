@@ -276,6 +276,7 @@ fn tools_list_result() -> Value {
                 "name": "map_picture",
                 "description": "The map drawn with characters, top row is \
                                 the largest y: '.' passable, '#' obstacle, \
+                                'x' vehicle wreck (impassable), \
                                 'u' one unit, '2'-'9' several units, '+' ten \
                                 or more.",
                 "inputSchema": { "type": "object", "additionalProperties": false },
@@ -607,7 +608,7 @@ mod tests {
         assert_eq!(advanced["result"]["isError"], false);
         assert_eq!(
             advanced["result"]["content"][0]["text"],
-            "tick 10, units 2\nhash 2edd668d7d287d51"
+            "tick 10, units 2\nhash 283e5a6e9476f0f1"
         );
     }
 

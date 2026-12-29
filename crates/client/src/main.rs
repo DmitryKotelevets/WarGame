@@ -42,6 +42,7 @@ mod terrain;
 mod unit_pose;
 mod unit_shapes;
 mod unit_view;
+mod wreck_view;
 
 /// Название в заголовке окна. Название игры ещё не выбрано (открытый
 /// вопрос в docs/decisions.md), поэтому пока рабочее. На английском,
@@ -180,7 +181,7 @@ fn main() -> ExitCode {
         )
         // FixedUpdate: с постоянной частотой тиков. Здесь идёт симуляция.
         // `chain` задаёт порядок: после шага мира погибшие уходят
-        // из выделения и с экрана, юниты, появившиеся
+        // из выделения и с экрана, на месте техники встают остовы, юниты, появившиеся
         // на этом тике, получают формы, и только потом позы всех форм
         // запоминаются для отрисовки. События боя живут один тик, поэтому
         // собираются здесь же, а не раз в кадр.
@@ -191,6 +192,7 @@ fn main() -> ExitCode {
                 combat_view::collect,
                 selection::forget_dead,
                 unit_shapes::remove_dead,
+                wreck_view::add_new_wrecks,
                 unit_shapes::add_new_units,
                 unit_view::record_positions,
             )

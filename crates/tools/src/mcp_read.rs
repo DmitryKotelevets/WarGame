@@ -52,7 +52,7 @@ pub fn unit_state(state: &ServerState, arguments: &Value) -> Result<String, Stri
 /// Инструмент `map_picture`: карта символами с юнитами на ней.
 pub fn map_picture(state: &ServerState) -> Result<String, String> {
     let world = loaded_world(state)?;
-    let picture = sim::map_picture::map_picture(&world.map, &world.units);
+    let picture = sim::map_picture::map_picture(&world.map, &world.units, &world.wrecks);
     // Первая строка та же, что печатает `tools map`.
     Ok(format!(
         "map {} x {} cells\n{}",
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(text, dump.trim_end());
         assert!(
             text.starts_with(&format!(
-                "sim v{}, tick 10\nhash 2edd668d7d287d51\n",
+                "sim v{}, tick 10\nhash 283e5a6e9476f0f1\n",
                 sim::SIM_VERSION
             )),
             "{text}"
@@ -134,7 +134,7 @@ mod tests {
         let state = state_with("scenarios/two_units.txt", 10);
         assert_eq!(
             hash(&state),
-            Ok("tick 10\nhash 2edd668d7d287d51".to_string())
+            Ok("tick 10\nhash 283e5a6e9476f0f1".to_string())
         );
     }
 
@@ -194,7 +194,7 @@ mod tests {
         let world = world_of(&state);
         let text = map_picture(&state).expect("мир загружен");
 
-        let picture = sim::map_picture::map_picture(&world.map, &world.units);
+        let picture = sim::map_picture::map_picture(&world.map, &world.units, &world.wrecks);
         assert_eq!(
             text,
             format!(

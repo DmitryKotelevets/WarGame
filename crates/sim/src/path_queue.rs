@@ -47,6 +47,7 @@ use crate::unit::{UnitId, UnitState};
 use crate::unit_path::{connect_ends, points_from_cells};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
+use crate::wreck::{clear_path, move_aside};
 
 /// Сколько клеток поиск пути раскрывает за один тик на все запросы
 /// вместе. Число предварительное, не измеренное: подбирается замером
@@ -212,6 +213,32 @@ impl PathQueue {
         self.requests.remove(index);
         if index == 0 {
             self.active = None;
+        }
+    }
+
+    /// Клетка `cell` только что стала непроходимой: исправляет точки
+    /// запросов (`wreck.rs`) и начинает поиск заново. Начатый поиск мог
+    /// уже пройти через неё.
+    pub fn clear_cell(&mut self, map: &Map, cell: CellCoord) {
+        self.active = None;
+        for waiting in &mut self.requests {
+            match waiting {
+                Waiting::Unit(request) => {
+                    // Цель и остаток пути это один путь, разрезанный
+                    // на части: исправляется он целиком.
+                    let mut path = vec![request.target];
+                    path.append(&mut request.after);
+                    clear_path(map, cell, &mut path);
+                    request.target = path.remove(0);
+                    request.after = path;
+                }
+                Waiting::Group(group) => {
+                    move_aside(map, cell, &mut group.target);
+                    for member in &mut group.members {
+                        move_aside(map, cell, &mut member.place);
+                    }
+                }
+            }
         }
     }
 

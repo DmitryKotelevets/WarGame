@@ -32,10 +32,10 @@ use crate::path_queue::PathRequest;
 use crate::spatial_grid::SpatialGrid;
 use crate::target_choice::{aimed_damage, choose_target, is_thinking};
 use crate::turning::turn_towards;
-use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
+use crate::unit::{AttackReason, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
-use crate::wall_push::push_out_of_walls;
 use crate::world::World;
+use crate::wreck::nearest_free_point;
 
 /// На сколько цель должна отойти от конца пути, чтобы искать новый.
 /// Намного меньше дальности оружия: юнит встанет раньше, чем доедет
@@ -170,9 +170,9 @@ fn decide_chase(
     if is_waiting {
         return None;
     }
-    // К врагу у стены вплотную не подъехать, поэтому точка отодвигается,
-    // как у обычного приказа.
-    let point = push_out_of_walls(&world.map, enemy.position, UNIT_RADIUS);
+    // К врагу у стены вплотную не подъехать, а внутрь стены пути нет:
+    // враг стоит там, если остов появился прямо под ним.
+    let point = nearest_free_point(&world.map, enemy.position);
     match unit.destination() {
         Some(end) if (end - point).length() <= repath_distance() => None,
         Some(_) | None => Some(Decision::Chase(point)),

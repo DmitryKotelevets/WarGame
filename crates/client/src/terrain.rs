@@ -183,7 +183,8 @@ pub fn obstacle_cells(map: &Map) -> Vec<CellCoord> {
 }
 
 /// Создаёт землю и блоки препятствий. Выполняется один раз при запуске:
-/// карта во время игры пока не меняется (до вехи 10).
+/// стены во время игры пока не меняются (до вехи 10), а остовы рисует
+/// `wreck_view.rs`.
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,

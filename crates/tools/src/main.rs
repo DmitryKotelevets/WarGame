@@ -155,7 +155,7 @@ fn map_command(map_path: &str) -> Result<String, String> {
     // Команда рисует саму карту, без сценария, поэтому юнитов на
     // рисунке нет: хранилище пустое.
     let units = sim::unit_store::UnitStore::new();
-    let picture = sim::map_picture::map_picture(&map, &units);
+    let picture = sim::map_picture::map_picture(&map, &units, &[]);
     // Рисунок кончается переводом строки, а `main` добавит свой:
     // лишний убираем.
     Ok(format!(

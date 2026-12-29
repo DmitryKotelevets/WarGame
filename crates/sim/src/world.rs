@@ -23,6 +23,7 @@ use crate::tick::Tick;
 use crate::unit::{Side, UnitId, UnitKind};
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
+use crate::wreck::{Wreck, hash_wrecks};
 
 /// Всё состояние симуляции.
 pub struct World {
@@ -51,6 +52,9 @@ pub struct World {
     pub game_data: GameData,
     /// Снаряды в полёте, в порядке выстрелов (`shell.rs`).
     pub shells: Vec<Shell>,
+    /// Остовы подбитой техники, в порядке гибели (`wreck.rs`). Клетка
+    /// каждого непроходима в `map`.
+    pub wrecks: Vec<Wreck>,
     /// Что случилось за последний тик (`event.rs`). Это выход симуляции:
     /// системы его только пополняют, и в хеш он не входит.
     pub events: Vec<WorldEvent>,
@@ -83,6 +87,7 @@ impl World {
             next_group_order: 0,
             game_data,
             shells: Vec::new(),
+            wrecks: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -119,7 +124,7 @@ impl World {
     ///
     /// Порядок записи: тик, генератор, юниты, очередь команд, очередь
     /// запросов пути, номер следующего группового приказа, параметры
-    /// юнитов и оружия, снаряды, карта.
+    /// юнитов и оружия, снаряды, остовы, карта.
     /// Порядок это часть формата
     /// хеша: менять его можно только вместе с эталоном в тесте
     /// `reference_hash`.
@@ -136,6 +141,7 @@ impl World {
             next_group_order,
             game_data,
             shells,
+            wrecks,
             // Не состояние, а выход: на будущее мира не влияет.
             events: _,
         } = self;
@@ -149,6 +155,7 @@ impl World {
         hasher.write_u32(*next_group_order);
         game_data.hash_into(&mut hasher);
         hash_shells(shells, &mut hasher);
+        hash_wrecks(wrecks, &mut hasher);
         map.hash_into(&mut hasher);
         hasher.finish()
     }
@@ -226,6 +233,7 @@ mod tests {
         hasher.write_u32(world.next_group_order);
         world.game_data.hash_into(&mut hasher);
         hash_shells(&world.shells, &mut hasher);
+        hash_wrecks(&world.wrecks, &mut hasher);
         world.map.hash_into(&mut hasher);
         assert_eq!(world.hash(), hasher.finish());
     }
@@ -354,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x444f_1a3b_bc1f_8b41));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x5996_6a79_3699_2561));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -480,6 +488,43 @@ mod tests {
     }
 
     #[test]
+    fn hash_depends_on_wrecks() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let wreck = Wreck {
+            cell: CellCoord { x: 2, y: 3 },
+            heading: Vec2Fixed::from_ints(1, 0),
+        };
+        let mut hashes = vec![world.hash()];
+        for wreck in [
+            wreck,
+            Wreck {
+                cell: CellCoord { x: 1, y: 3 },
+                ..wreck
+            },
+            Wreck {
+                cell: CellCoord { x: 2, y: 4 },
+                ..wreck
+            },
+            Wreck {
+                heading: Vec2Fixed::from_ints(0, 0),
+                ..wreck
+            },
+            Wreck {
+                heading: Vec2Fixed::from_ints(1, 1),
+                ..wreck
+            },
+        ] {
+            world.wrecks = vec![wreck];
+            hashes.push(world.hash());
+        }
+        for first in 0..hashes.len() {
+            for second in (first + 1)..hashes.len() {
+                assert_ne!(hashes[first], hashes[second], "{first} и {second}");
+            }
+        }
+    }
+
+    #[test]
     fn hash_depends_on_move_target() {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
@@ -558,7 +603,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x2edd_668d_7d28_7d51));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x283e_5a6e_9476_f0f1));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

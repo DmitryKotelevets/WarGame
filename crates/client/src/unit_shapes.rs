@@ -42,6 +42,9 @@ const ENEMY_COLOR: Color = Color::srgb(0.8, 0.25, 0.2);
 /// Цвет «носа»: тёмный, заметен на светлой форме.
 const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
 
+/// Цвет остова: гарь. Чья была машина, уже не важно.
+const WRECK_COLOR: Color = Color::srgb(0.1, 0.09, 0.08);
+
 /// Общие формы и материалы юнитов. `Handle` это указатель на форму
 /// или материал в хранилище Bevy.
 #[derive(Resource)]
@@ -52,6 +55,7 @@ pub struct UnitShapes {
     pub material: Handle<StandardMaterial>,
     pub enemy_material: Handle<StandardMaterial>,
     pub nose_material: Handle<StandardMaterial>,
+    pub wreck_material: Handle<StandardMaterial>,
 }
 
 /// Создаёт формы и материалы. Вызывается один раз при запуске.
@@ -75,6 +79,7 @@ pub fn new_unit_shapes(
         material: materials.add(SHAPE_COLOR),
         enemy_material: materials.add(ENEMY_COLOR),
         nose_material: materials.add(NOSE_COLOR),
+        wreck_material: materials.add(WRECK_COLOR),
     }
 }
 
