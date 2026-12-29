@@ -14,6 +14,7 @@
 //!                        # групповой приказ «идите в (40, 30)»
 //! at 6 attack 4 0-2       # юниты 0, 1, 2 получают «атакуйте юнита 4»
 //! at 6 attack_move 40 30 0-2 # они же: «идите с атакой в (40, 30)»
+//! at 6 stance hold_position 0-2 # они же: держать позицию
 //! at 7 spawn 20 30 vehicle # на тике 7 в точке (20, 30) создаётся техника
 //! ```
 //!
@@ -21,8 +22,11 @@
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
 //! подряд можно записать диапазоном `A-B`, оба конца входят. Хотя бы один
 //! юнит нужен. Повторы не запрещены: их пропускает сама симуляция.
-//! Так же записан список в `attack` и `attack_move`. Атаковать своего
+//! Так же записан список в `attack`, `attack_move` и `stance`. Атаковать своего
 //! не ошибка сценария: такой приказ симуляция пропустит.
+//!
+//! Режимов в строке `stance` три: `defensive`, `hold_position` и `hold_fire`
+//! (`sim::stance`).
 //!
 //! В строке `unit` после координат может стоять вид: `infantry` или
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
@@ -48,13 +52,14 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: девять видов строк не стоят
+//! Формат свой и разбирается вручную: десять видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
 //! запоминает его имя. Карту читает `files.rs`, мир из сценария строит
 //! `run.rs`.
 
+use sim::stance::Stance;
 use sim::tick::Tick;
 use sim::unit::{Side, UnitKind};
 use sim::vec2::Vec2Fixed;
@@ -101,6 +106,9 @@ pub enum ScenarioAction {
         units: Vec<usize>,
         target: Vec2Fixed,
     },
+    /// Строка `at <tick> stance <stance> <units...>`: «ведите себя так»,
+    /// станет `Command::SetStance`.
+    SetStance { units: Vec<usize>, stance: Stance },
     /// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`: «создать
     /// юнит», станет `Command::SpawnUnit`.
     Spawn {
@@ -215,6 +223,11 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     order_lines.push(line_number);
                     continue;
                 }
+                if words.len() >= 3 && words[2] == "stance" {
+                    orders.push(parse_stance_order(&words, line_number)?);
+                    order_lines.push(line_number);
+                    continue;
+                }
                 // Создание юнита тоже: вид в конце необязателен.
                 if words.len() >= 3 && words[2] == "spawn" {
                     orders.push(parse_spawn_order(&words, line_number)?);
@@ -294,6 +307,14 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
             } => {
                 for unit in group {
                     check_unit_exists("attack_move", *unit, units.len(), *line_number)?;
+                }
+            }
+            ScenarioAction::SetStance {
+                units: group,
+                stance: _,
+            } => {
+                for unit in group {
+                    check_unit_exists("stance", *unit, units.len(), *line_number)?;
                 }
             }
             ScenarioAction::Spawn {
@@ -379,6 +400,23 @@ fn parse_attack_move_order(words: &[&str], line_number: usize) -> Result<Scenari
     })
 }
 
+/// Строка `at <tick> stance <stance> <units...>`, уже разбитая на слова.
+fn parse_stance_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() < 5 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> stance <stance> <units...>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let stance = parse_stance(words[3], line_number)?;
+    let units = parse_unit_list(&words[4..], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::SetStance { units, stance },
+    })
+}
+
 /// Список юнитов приказа: номера и диапазоны `A-B`, уже раскрытые.
 fn parse_unit_list(words: &[&str], line_number: usize) -> Result<Vec<usize>, String> {
     let mut units = Vec::new();
@@ -452,6 +490,20 @@ fn parse_side(word: &str, line_number: usize) -> Result<Side, String> {
         "second" => Ok(Side::Second),
         unknown => Err(format!(
             "line {line_number}: unknown side '{unknown}', expected 'first' or 'second'"
+        )),
+    }
+}
+
+/// Режим из одного слова. Слова те же, что печатает дамп мира
+/// (`sim::world_dump::stance_text`) и пишет реплей.
+fn parse_stance(word: &str, line_number: usize) -> Result<Stance, String> {
+    match word {
+        "defensive" => Ok(Stance::Defensive),
+        "hold_position" => Ok(Stance::HoldPosition),
+        "hold_fire" => Ok(Stance::HoldFire),
+        unknown => Err(format!(
+            "line {line_number}: unknown stance '{unknown}', \
+             expected 'defensive', 'hold_position' or 'hold_fire'"
         )),
     }
 }
@@ -868,6 +920,7 @@ mod tests {
             ScenarioAction::Move { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::Attack { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::AttackMove { .. } => panic!("ожидался групповой приказ"),
+            ScenarioAction::SetStance { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::Spawn { .. } => panic!("ожидался групповой приказ"),
         }
     }
@@ -918,6 +971,7 @@ mod tests {
                 ScenarioAction::MoveGroup { .. } => kinds.push("group"),
                 ScenarioAction::Attack { .. } => kinds.push("attack"),
                 ScenarioAction::AttackMove { .. } => kinds.push("attack_move"),
+                ScenarioAction::SetStance { .. } => kinds.push("stance"),
                 ScenarioAction::Spawn { .. } => kinds.push("spawn"),
             }
         }
@@ -1031,6 +1085,49 @@ mod tests {
     }
 
     #[test]
+    fn stance_lines_are_parsed() {
+        for (word, stance) in [
+            ("defensive", Stance::Defensive),
+            ("hold_position", Stance::HoldPosition),
+            ("hold_fire", Stance::HoldFire),
+        ] {
+            let text = with_five_units(&format!("at 6 stance {word} 4 0-2"));
+            let scenario = parse_scenario(&text).expect("сценарий правильный");
+            assert_eq!(
+                scenario.orders,
+                vec![ScenarioOrder {
+                    tick: Tick::from_raw(6),
+                    action: ScenarioAction::SetStance {
+                        units: vec![4, 0, 1, 2],
+                        stance,
+                    },
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn stance_line_errors_name_the_line() {
+        for (line, message) in [
+            (
+                "at 0 stance hold_fire",
+                "line 9: expected 'at <tick> stance <stance> <units...>'",
+            ),
+            (
+                "at 0 stance hold 1",
+                "line 9: unknown stance 'hold', \
+                 expected 'defensive', 'hold_position' or 'hold_fire'",
+            ),
+            (
+                "at 0 stance hold_fire 4-5",
+                "line 9: stance refers to unit 5, but the scenario has 5 units",
+            ),
+        ] {
+            assert_eq!(error_of(&with_five_units(line)), message);
+        }
+    }
+
+    #[test]
     fn spawn_line_is_parsed() {
         assert_eq!(
             only_order("at 5 spawn 10 20 vehicle"),
@@ -1087,6 +1184,7 @@ mod tests {
                 ScenarioAction::MoveGroup { .. } => "group",
                 ScenarioAction::Attack { .. } => "attack",
                 ScenarioAction::AttackMove { .. } => "attack_move",
+                ScenarioAction::SetStance { .. } => "stance",
                 ScenarioAction::Spawn { .. } => "spawn",
             });
         }

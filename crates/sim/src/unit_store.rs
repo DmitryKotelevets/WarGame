@@ -19,6 +19,7 @@ use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::hash::StateHasher;
+use crate::stance::Stance;
 use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
 use crate::unit_stats::reference_stats;
 use crate::vec2::Vec2Fixed;
@@ -127,6 +128,7 @@ impl UnitStore {
             health,
             // Новый юнит заряжен.
             reload_left: 0,
+            stance: Stance::Defensive,
         });
         id
     }

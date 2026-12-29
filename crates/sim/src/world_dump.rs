@@ -20,6 +20,7 @@
 use crate::command::Command;
 use crate::event::WorldEvent;
 use crate::path_queue::Waiting;
+use crate::stance::Stance;
 use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -47,14 +48,15 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("units {}\n", world.units.len()));
     for unit in world.units.iter() {
         text.push_str(&format!(
-            "  {}: {} at {}, {}, {}, side {}, health {}\n",
+            "  {}: {} at {}, {}, {}, side {}, health {}, stance {}\n",
             unit_name(unit.id),
             kind_text(unit.kind),
             point_text(unit.position),
             place_text(world, unit.position),
             activity_text(world, unit),
             side_text(unit.side),
-            unit.health
+            unit.health,
+            stance_text(unit.stance)
         ));
     }
 
@@ -161,6 +163,12 @@ pub fn world_dump(world: &World) -> String {
             Command::SetGameData(_) => {
                 text.push_str(&format!("  tick {}: set game data\n", scheduled.tick.raw()));
             }
+            Command::SetStance { units, stance } => text.push_str(&format!(
+                "  tick {}: stance {} for a group of {}\n",
+                scheduled.tick.raw(),
+                stance_text(*stance),
+                units.len()
+            )),
         }
     }
 
@@ -236,6 +244,7 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         unit.reload_left,
         world.game_data.reload_ticks_of(unit.kind)
     ));
+    text.push_str(&format!("stance {}\n", stance_text(unit.stance)));
 
     text.push_str(&format!("path {}\n", count_text(unit.path.len(), "point")));
     for point in &unit.path {
@@ -303,6 +312,15 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
             Command::SetGameData(_) => {
                 // Параметры меняются у всех, а не у этого юнита.
             }
+            Command::SetStance { units, stance } => {
+                if units.contains(&unit.id) {
+                    command_lines.push(format!(
+                        "  tick {}: stance {}\n",
+                        scheduled.tick.raw(),
+                        stance_text(*stance)
+                    ));
+                }
+            }
         }
     }
     text.push_str(&format!("commands {}\n", command_lines.len()));
@@ -332,6 +350,15 @@ pub fn side_text(side: Side) -> &'static str {
     match side {
         Side::First => "first",
         Side::Second => "second",
+    }
+}
+
+/// Слово режима. Те же слова читает и пишет сценарий, как и слова вида.
+pub fn stance_text(stance: Stance) -> &'static str {
+    match stance {
+        Stance::Defensive => "defensive",
+        Stance::HoldPosition => "hold_position",
+        Stance::HoldFire => "hold_fire",
     }
 }
 
@@ -510,8 +537,8 @@ mod tests {
             + "map 8 x 8 cells\n\
                units 2\n\
                \x20 unit 0 gen 0: infantry at (2.0000, 1.0000), cell (1, 0), \
-               moving to (11.0000, 1.0000), 1 path point, side first, health 40\n\
-               \x20 unit 1 gen 0: infantry at (-5.0000, 6.0000), outside the map, standing, side first, health 40\n\
+               moving to (11.0000, 1.0000), 1 path point, side first, health 40, stance defensive\n\
+               \x20 unit 1 gen 0: infantry at (-5.0000, 6.0000), outside the map, standing, side first, health 40, stance defensive\n\
                shells 0\n\
                wrecks 0\n\
                events 0\n\
@@ -532,7 +559,7 @@ mod tests {
             .drive_along(vec![point(3, 3), point(5, 3), point(7, 7)]);
         let dump = world_dump(&world);
         assert!(
-            dump.contains("moving to (7.0000, 7.0000), 3 path points, side first, health 40\n"),
+            dump.contains("moving to (7.0000, 7.0000), 3 path points, side first, health 40, stance defensive\n"),
             "{dump}"
         );
     }
@@ -625,8 +652,8 @@ mod tests {
         assert!(
             dump.contains(
                 "units 2\n\
-                 \x20 unit 0 gen 0: infantry at (1.0000, 1.0000), cell (0, 0), waiting for a path, side first, health 40\n\
-                 \x20 unit 1 gen 0: infantry at (1.0000, 5.0000), cell (0, 2), waiting for a path, side first, health 40\n\
+                 \x20 unit 0 gen 0: infantry at (1.0000, 1.0000), cell (0, 0), waiting for a path, side first, health 40, stance defensive\n\
+                 \x20 unit 1 gen 0: infantry at (1.0000, 5.0000), cell (0, 2), waiting for a path, side first, health 40, stance defensive\n\
                  shells 0\n\
                  wrecks 0\n\
                  events 0\n\
@@ -662,7 +689,7 @@ mod tests {
         let dump = world_dump(&world);
         assert!(
             dump.contains(
-                "  unit 0 gen 0: infantry at (-0.2500, 2.5000), outside the map, standing, side first, health 40\n"
+                "  unit 0 gen 0: infantry at (-0.2500, 2.5000), outside the map, standing, side first, health 40, stance defensive\n"
             ),
             "{dump}"
         );
@@ -712,6 +739,7 @@ mod tests {
              side first\n\
              health 40 of 40\n\
              reload 0 of 30 ticks\n\
+             stance defensive\n\
              path 0 points\n\
              path request none\n\
              commands 0\n"
@@ -727,8 +755,8 @@ mod tests {
         assert!(
             dump.contains(
                 "units 2\n\
-                 \x20 unit 0 gen 0: vehicle at (3.0000, 3.0000), cell (1, 1), standing, side first, health 300\n\
-                 \x20 unit 1 gen 0: infantry at (7.0000, 3.0000), cell (3, 1), standing, side first, health 40\n"
+                 \x20 unit 0 gen 0: vehicle at (3.0000, 3.0000), cell (1, 1), standing, side first, health 300, stance defensive\n\
+                 \x20 unit 1 gen 0: infantry at (7.0000, 3.0000), cell (3, 1), standing, side first, health 40, stance defensive\n"
             ),
             "{dump}"
         );
@@ -809,6 +837,35 @@ mod tests {
     }
 
     #[test]
+    fn stance_and_its_command_are_shown() {
+        for (stance, word) in [
+            (Stance::Defensive, "defensive"),
+            (Stance::HoldPosition, "hold_position"),
+            (Stance::HoldFire, "hold_fire"),
+        ] {
+            let mut world = World::new(1, Map::new(8, 8));
+            let id = world.units.spawn(point(3, 3));
+            let other = world.units.spawn(point(7, 3));
+            world.units.get_mut(id).expect("юнит есть").stance = stance;
+            let units = vec![id];
+            world.schedule_command(Tick::from_raw(4), Command::SetStance { units, stance });
+
+            let dump = world_dump(&world);
+            let line = format!("health 40, stance {word}\n");
+            assert!(dump.contains(&line), "{dump}");
+            let line = format!("  tick 4: stance {word} for a group of 1\n");
+            assert!(dump.contains(&line), "{dump}");
+
+            let dump = unit_dump(&world, unit_of(&world, id));
+            assert!(dump.contains(&format!("\nstance {word}\n")), "{dump}");
+            let line = format!("commands 1\n  tick 4: stance {word}\n");
+            assert!(dump.contains(&line), "{dump}");
+            let dump = unit_dump(&world, unit_of(&world, other));
+            assert!(dump.contains("commands 0\n"), "{dump}");
+        }
+    }
+
+    #[test]
     fn side_and_health_are_shown() {
         let mut world = World::new(1, Map::new(8, 8));
         let id = world.create_unit(point(3, 5), UnitKind::Vehicle, Side::Second);
@@ -816,7 +873,7 @@ mod tests {
 
         let dump = world_dump(&world);
         assert!(
-            dump.contains("standing, side second, health 120\n"),
+            dump.contains("standing, side second, health 120, stance defensive\n"),
             "{dump}"
         );
         let dump = unit_dump(&world, unit_of(&world, id));

@@ -15,6 +15,7 @@
 use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
+use crate::stance::Stance;
 use crate::vec2::Vec2Fixed;
 
 /// Радиус, с которым создаётся любой юнит: 1 единица мира, как у куба
@@ -160,6 +161,8 @@ pub struct Unit {
     /// Через сколько тиков оружие выстрелит снова. Ноль: заряжено. Не больше
     /// перезарядки своего оружия, у безоружного всегда ноль (`firing.rs`).
     pub reload_left: u32,
+    /// Как юнит ведёт себя без приказа (`stance.rs`).
+    pub stance: Stance,
 }
 
 impl Unit {
@@ -207,6 +210,7 @@ impl Unit {
             side,
             health,
             reload_left,
+            stance,
         } = self;
         let UnitId { index, generation } = *id;
         let Vec2Fixed { x, y } = *position;
@@ -304,5 +308,6 @@ impl Unit {
         side.hash_into(hasher);
         hasher.write_u32(*health);
         hasher.write_u32(*reload_left);
+        stance.hash_into(hasher);
     }
 }

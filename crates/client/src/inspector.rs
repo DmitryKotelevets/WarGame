@@ -23,6 +23,7 @@
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, egui};
+use sim::stance::Stance;
 use sim::unit::{Unit, UnitId, UnitState};
 use sim::vec2::Vec2Fixed;
 use sim::world::World as SimulationWorld;
@@ -73,6 +74,15 @@ fn state_text(unit: &Unit) -> String {
     }
 }
 
+/// Режим юнита словами.
+fn stance_words(stance: Stance) -> &'static str {
+    match stance {
+        Stance::Defensive => "defensive",
+        Stance::HoldPosition => "hold position",
+        Stance::HoldFire => "hold fire",
+    }
+}
+
 /// Строки окна инспектора. Пустой список: показывать нечего, окна нет.
 ///
 /// Юнит из выделения, которого нет в мире, это паника: погибших
@@ -108,6 +118,7 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
             unit.health,
             world.game_data.unit_stats(unit.kind).max_health
         ),
+        format!("Stance: {}", stance_words(unit.stance)),
     ]
 }
 
@@ -192,6 +203,7 @@ mod tests {
                 "State: standing",
                 "Side: first",
                 "Health: 40 / 40",
+                "Stance: defensive",
             ]
         );
     }
@@ -243,6 +255,19 @@ mod tests {
         assert_eq!(lines[4], "State: moving");
         // За шаг юнит сдвинулся с места.
         assert_ne!(lines[2], "Position: 3.00, 4.00");
+    }
+
+    #[test]
+    fn every_stance_has_its_own_words() {
+        let (mut world, ids) = world_with_three_units();
+        for (stance, line) in [
+            (Stance::Defensive, "Stance: defensive"),
+            (Stance::HoldPosition, "Stance: hold position"),
+            (Stance::HoldFire, "Stance: hold fire"),
+        ] {
+            world.units.get_mut(ids[0]).expect("юнит есть").stance = stance;
+            assert_eq!(inspector_lines(&[ids[0]], &world)[7], line);
+        }
     }
 
     #[test]

@@ -72,7 +72,7 @@ pub fn sim_point(point: Vec3) -> Vec2Fixed {
 ///
 /// Симуляция не проверяет, чей приказ пришёл, поэтому чужих отсеивает
 /// клиент. В выделение чужой попадает кликом.
-fn own_units(selected: &[UnitId], units: &UnitStore) -> Vec<UnitId> {
+pub fn own_units(selected: &[UnitId], units: &UnitStore) -> Vec<UnitId> {
     let mut own = Vec::new();
     for id in selected {
         match units.get(*id) {
@@ -167,7 +167,8 @@ pub fn give_orders(
         Command::MoveTo { .. }
         | Command::MoveGroup { .. }
         | Command::SpawnUnit { .. }
-        | Command::SetGameData(_) => false,
+        | Command::SetGameData(_)
+        | Command::SetStance { .. } => false,
     };
 
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе

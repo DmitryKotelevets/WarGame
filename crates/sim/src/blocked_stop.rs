@@ -19,13 +19,18 @@
 //! не нужно: замер показал, что тогда заторы остаются. Последняя точка
 //! это место юнита, она не выбрасывается никогда.
 //!
+//! Если осталась только она, а рядом стоит свой, который держит позицию
+//! (`stance.rs`), юнит тоже бросает приказ: такого не сдвинуть, и давить
+//! на него пришлось бы вечно. Свои по групповому приказу не в счёт:
+//! с ними юнит поменяется местами, и отряд достроится.
+//!
 //! Остановившийся выходит из группового приказа: иначе обмен местами
 //! (`place_swap.rs`) тут же отдал бы ему чужой путь, и он поехал бы снова.
 //!
 //! Для детерминизма: сначала решения для всех по одним и тем же
 //! позициям, потом они применяются.
 
-use crate::enemy_hold::is_standing;
+use crate::enemy_hold::{is_standing, stands_firm};
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
 use crate::unit::{Unit, UnitId};
@@ -43,7 +48,7 @@ fn progress_distance() -> Fixed {
     Fixed::ONE
 }
 
-/// В каком радиусе ищется стоящий враг. Подобрано замером: при 10 и 15
+/// В каком радиусе ищется стоящий враг или свой, который держит позицию. Подобрано замером: при 10 и 15
 /// толпа перед шеренгой успокаивается не раньше, чем при 6.
 fn enemy_distance() -> Fixed {
     Fixed::from_int(6)
@@ -72,7 +77,7 @@ enum Decision {
     Continue(Progress),
     /// Держат свои: выбросить ближайшую точку пути.
     SkipPoint,
-    /// Держит враг: бросить приказ.
+    /// Держит враг или свой, который не уступит: бросить приказ.
     Stop,
 }
 
@@ -131,6 +136,9 @@ fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Decision {
     if unit.path.len() >= 2 {
         return Decision::SkipPoint;
     }
+    if is_other_group_holding_near(units, grid, unit) {
+        return Decision::Stop;
+    }
     // Осталась только последняя точка: ждать дальше, срок начинается
     // сначала.
     Decision::Continue(Progress::starting_at(unit.position))
@@ -144,6 +152,23 @@ fn is_enemy_standing_near(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) ->
             None => panic!("stop_blocked_units: {id:?} is not in the world: the grid is stale"),
         };
         if other.side != unit.side && is_standing(other) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Стоит ли рядом с юнитом свой не из его группы, который держит позицию.
+fn is_other_group_holding_near(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> bool {
+    for id in grid.units_in_radius(unit.position, enemy_distance()) {
+        let other = match units.get(id) {
+            Some(other) => other,
+            None => panic!("stop_blocked_units: {id:?} is not in the world: the grid is stale"),
+        };
+        // Без номера приказ личный: двое таких не одна группа.
+        let is_same_group = unit.group_order.is_some() && unit.group_order == other.group_order;
+        // Сам юнит едет, поэтому себя он здесь не найдёт.
+        if other.side == unit.side && !is_same_group && stands_firm(other, unit) {
             return true;
         }
     }

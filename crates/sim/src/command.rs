@@ -21,6 +21,7 @@ use crate::group_request::{GroupMember, GroupRequest};
 use crate::hash::StateHasher;
 use crate::path_queue::PathRequest;
 use crate::spawn::spawn_unit;
+use crate::stance::{Stance, set_stance};
 use crate::tick::Tick;
 use crate::unit::{Side, UNIT_RADIUS, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -74,6 +75,9 @@ pub enum Command {
     /// иначе каждая команда, и короткий `MoveTo` тоже, занимала бы
     /// столько же места, сколько все параметры игры.
     SetGameData(Box<GameData>),
+    /// «Ведите себя так»: юниты получают режим `stance`. Приказ, который
+    /// они выполняют, не отменяется. Правила в `stance.rs`.
+    SetStance { units: Vec<UnitId>, stance: Stance },
 }
 
 /// Команда вместе с тиком, на котором её нужно применить.
@@ -229,6 +233,11 @@ impl CommandQueue {
                     hasher.write_i64(x.raw());
                     hasher.write_i64(y.raw());
                 }
+                Command::SetStance { units, stance } => {
+                    hasher.write_u8(6);
+                    hash_units(units, hasher);
+                    stance.hash_into(hasher);
+                }
             }
         }
     }
@@ -332,6 +341,7 @@ pub fn apply_commands(world: &mut World) {
             } => spawn_unit(world, kind, side, position),
             // `*` достаёт параметры из `Box`: дальше ими владеет мир.
             Command::SetGameData(game_data) => set_game_data(world, *game_data),
+            Command::SetStance { units, stance } => set_stance(world, &units, stance),
         }
     }
 }

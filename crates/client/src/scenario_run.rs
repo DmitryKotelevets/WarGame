@@ -216,7 +216,7 @@ mod tests {
         }
         assert_eq!(world.hash(), expected.hash);
         // Эталон из `crates/scenario/src/determinism.rs`.
-        assert_eq!(world.hash().to_string(), "8b5e5e445488c054");
+        assert_eq!(world.hash().to_string(), "ceab05e2d0508b80");
     }
 
     #[test]

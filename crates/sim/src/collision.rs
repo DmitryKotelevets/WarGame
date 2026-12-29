@@ -22,9 +22,10 @@
 //! Проход за тик один. Юнит, зажатый между соседями, получает толчки
 //! с разных сторон, и после прохода наложения могут остаться: толпа
 //! расходится за несколько тиков. Стоящий и едущий одного веса толкаются
-//! поровну, если они свои.
+//! поровну, если они свои и стоящий не держит позицию.
 //!
-//! Стоящий враг едущему не уступает вовсе: правила в `enemy_hold.rs`.
+//! Стоящий враг едущему не уступает вовсе, как и свой, который держит
+//! позицию: правила в `enemy_hold.rs`.
 //!
 //! Стены: толчок, который привёл бы центр юнита из проходимой клетки
 //! в непроходимую, отменяется целиком. После толчков корпус каждого
@@ -33,7 +34,7 @@
 //! последнее, что меняет позицию за тик, поэтому после шага корпус
 //! в стене не бывает.
 
-use crate::enemy_hold::{cancel_pushes_into_enemies, is_enemy_holding, is_push_kept, is_standing};
+use crate::enemy_hold::{cancel_pushes_into_holding, is_one_holding, is_push_kept, stands_firm};
 use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
@@ -60,7 +61,7 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
 
     // Сумма толчков каждого юнита, по номеру его ячейки. У свободных
     // ячеек и у юнитов без соседей остаётся ноль. Толчки от пар
-    // со стоящим врагом складываются отдельно: остальные толчки могут
+    // с тем, кто не уступает, складываются отдельно: остальные толчки могут
     // быть отменены, эти нет.
     let mut kept_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
     let mut other_pushes = vec![Vec2Fixed::ZERO; world.units.slot_count()];
@@ -100,9 +101,9 @@ pub fn resolve_collisions(world: &mut World, grid: &SpatialGrid) {
         }
     }
 
-    // Проход 2: тоже только чтение юнитов. Свои не вдавливают юнита
-    // в стоящего врага.
-    cancel_pushes_into_enemies(
+    // Проход 2: тоже только чтение юнитов. Толчки не вдавливают
+    // юнита в того, кто не уступает.
+    cancel_pushes_into_holding(
         &world.units,
         grid,
         max_radius,
@@ -145,15 +146,15 @@ fn pair_pushes(
     // Вместе они расходятся ровно до касания (с точностью до округления
     // к нулю).
     let overlap = radius_sum - distance;
-    let (first_share, second_share) = if is_enemy_holding(first, second) {
-        // Стоящий враг не двигается, едущий отъезжает на всё наложение.
-        if is_standing(first) {
+    let (first_share, second_share) = if is_one_holding(first, second) {
+        // Кто не уступает, не двигается, другой отъезжает на всё наложение.
+        if stands_firm(first, second) {
             (Fixed::ZERO, overlap)
         } else {
             (overlap, Fixed::ZERO)
         }
-    } else if first.side != second.side && is_standing(first) && is_standing(second) {
-        // Два стоящих врага расходятся поровну, вес не важен: иначе
+    } else if stands_firm(first, second) && stands_firm(second, first) {
+        // Двое, кто не уступает, расходятся поровну, вес не важен: иначе
         // машина, вставшая вплотную к пехоте врага, отодвигала бы её
         // и всё-таки сдвигала строй.
         let half = overlap / Fixed::from_int(2);

@@ -1,15 +1,18 @@
-//! Стоящий враг не уступает дорогу: его нельзя ни сдвинуть, ни обойти
-//! сквозь сомкнутый строй.
+//! Кто не уступает дорогу: стоящий враг и стоящий свой, который держит
+//! позицию (`Stance::HoldPosition`). Такого нельзя ни сдвинуть, ни пройти
+//! сквозь сомкнутый строй таких.
 //!
-//! Своих юнит расталкивает (`collision.rs`), и для своих это удобно:
+//! Остальных своих юнит расталкивает (`collision.rs`), и для своих это удобно:
 //! толпа не запирает сама себя. С врагом так нельзя: любой отряд проезжал
-//! бы сквозь строй противника, раздвигая его. Правил два:
+//! бы сквозь строй противника, раздвигая его. А режим «держать позицию»
+//! нужен как раз затем, чтобы так же стоять и среди своих. Кто кому
+//! не уступает, решает `stands_firm`, правила для врагов и своих одни:
 //!
-//! 1. В паре врагов, где один едет, а другой стоит, едущий отъезжает
-//!    на всё наложение, стоящий не двигается. Вес не важен.
-//! 2. Толчки от своих и от едущих врагов не вдавливают юнита глубже
-//!    в стоящего врага: остаётся только та часть толчка, что ведёт вдоль
-//!    него, а между двумя врагами не остаётся ничего. Без этого строй
+//! 1. В паре, где не уступает один, другой отъезжает на всё наложение,
+//!    а этот не двигается. Вес не важен.
+//! 2. Остальные толчки не вдавливают юнита глубже в того, кто ему
+//!    не уступает: остаётся только та часть толчка, что ведёт вдоль
+//!    него, а между двумя такими не остаётся ничего. Без этого строй
 //!    не сдвигается, но протекает: задние вдавливают передних в щели
 //!    между стоящими. Так же отменяется толчок в стену. Правило защищает
 //!    и того, кто сам стоит: иначе задние проталкивали бы сквозь строй
@@ -17,8 +20,12 @@
 //!
 //! Стоит тот, у кого путь пуст, в том числе ждущий путь в очереди.
 //! Возвращающийся на пост едет. Если оба врага едут, наложение делится
-//! по весу, как у своих. Если оба стоят, то поровну, и отменить такой
-//! толчок нельзя: иначе двое, оказавшиеся в одной точке, не разошлись бы.
+//! по весу, как у обычных своих. Если не уступают оба, то поровну,
+//! и отменить такой толчок нельзя: иначе двое, оказавшиеся в одной точке,
+//! не разошлись бы.
+//!
+//! Обмен местами в группе (`place_swap.rs`) удерживающего с места снимает:
+//! его место тут же занимает сосед, а без обмена отряд запирал бы сам себя.
 //!
 //! Для детерминизма: оба правила смотрят только на позиции до толчков,
 //! поэтому результат не зависит от порядка обхода.
@@ -26,6 +33,7 @@
 use crate::avoidance::slot_of;
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
+use crate::stance::Stance;
 use crate::unit::Unit;
 use crate::unit_store::UnitStore;
 use crate::vec2::Vec2Fixed;
@@ -35,24 +43,37 @@ pub fn is_standing(unit: &Unit) -> bool {
     unit.path.is_empty()
 }
 
-/// Действует ли на пару правило 1: это враги, один стоит, другой едет.
-pub fn is_enemy_holding(first: &Unit, second: &Unit) -> bool {
-    first.side != second.side && is_standing(first) != is_standing(second)
+/// Не уступает ли `unit` дорогу юниту `other`: он стоит, и это враг
+/// или свой, который держит позицию.
+pub fn stands_firm(unit: &Unit, other: &Unit) -> bool {
+    is_standing(unit) && (unit.side != other.side || is_holding_position(unit))
 }
 
-/// Остаётся ли толчок пары в силе при любом исходе правила 2: это враги,
-/// и хотя бы один из них стоит.
+fn is_holding_position(unit: &Unit) -> bool {
+    match unit.stance {
+        Stance::HoldPosition => true,
+        Stance::Defensive | Stance::HoldFire => false,
+    }
+}
+
+/// Действует ли на пару правило 1: один не уступает, другой уступает.
+pub fn is_one_holding(first: &Unit, second: &Unit) -> bool {
+    stands_firm(first, second) != stands_firm(second, first)
+}
+
+/// Остаётся ли толчок пары в силе при любом исходе правила 2: хотя бы один
+/// не уступает.
 pub fn is_push_kept(first: &Unit, second: &Unit) -> bool {
-    first.side != second.side && (is_standing(first) || is_standing(second))
+    stands_firm(first, second) || stands_firm(second, first)
 }
 
 /// Правило 2: оставляет в `other_pushes` только то, что не вдавливает
-/// юнита глубже в стоящего врага.
+/// юнита глубже в того, кто ему не уступает.
 ///
 /// `kept_pushes` это толчки пар, для которых верно `is_push_kept`. Оба списка
 /// идут по номеру ячейки юнита. `grid` построена из нынешних позиций,
 /// `max_radius` это наибольший радиус юнита в мире.
-pub fn cancel_pushes_into_enemies(
+pub fn cancel_pushes_into_holding(
     units: &UnitStore,
     grid: &SpatialGrid,
     max_radius: Fixed,
@@ -67,14 +88,14 @@ pub fn cancel_pushes_into_enemies(
         // Где юнит окажется без остальных толчков.
         let without = unit.position + kept_pushes[slot];
         let push = other_pushes[slot];
-        let blocking = enemies_in_the_way(units, grid, max_radius, unit, without, push);
+        let blocking = holding_in_the_way(units, grid, max_radius, unit, without, push);
         other_pushes[slot] = match blocking.as_slice() {
             [] => push,
-            // Враг один: остаётся та часть толчка, что ведёт вдоль него.
+            // Такой один: остаётся та часть толчка, что ведёт вдоль него.
             // Она не должна упереться в следующего.
-            [enemy] => {
-                let along = without_part_towards(push, *enemy - without);
-                if enemies_in_the_way(units, grid, max_radius, unit, without, along).is_empty() {
+            [holding] => {
+                let along = without_part_towards(push, *holding - without);
+                if holding_in_the_way(units, grid, max_radius, unit, without, along).is_empty() {
                     along
                 } else {
                     Vec2Fixed::ZERO
@@ -86,9 +107,9 @@ pub fn cancel_pushes_into_enemies(
     }
 }
 
-/// Позиции стоящих врагов, в которых толчок `push` из точки `without`
+/// Позиции тех, кто не уступает юниту `unit` и в кого толчок `push` из точки `without`
 /// вдавил бы юнита глубже, чем он там уже сидит.
-fn enemies_in_the_way(
+fn holding_in_the_way(
     units: &UnitStore,
     grid: &SpatialGrid,
     max_radius: Fixed,
@@ -102,15 +123,15 @@ fn enemies_in_the_way(
         let other = match units.get(id) {
             Some(other) => other,
             None => panic!(
-                "cancel_pushes_into_enemies: grid holds {id:?}, the store does not: \
+                "cancel_pushes_into_holding: grid holds {id:?}, the store does not: \
                  the grid is stale"
             ),
         };
-        if other.side == unit.side || !is_standing(other) {
+        if other.id == unit.id || !stands_firm(other, unit) {
             continue;
         }
         let distance = (with - other.position).length();
-        // Толчок вдоль врага или прочь от него не мешает, даже если
+        // Толчок вдоль него или прочь от него не мешает, даже если
         // наложение ещё осталось.
         if distance < unit.radius + other.radius && distance < (without - other.position).length() {
             found.push(other.position);
@@ -123,7 +144,7 @@ fn enemies_in_the_way(
 fn without_part_towards(push: Vec2Fixed, towards: Vec2Fixed) -> Vec2Fixed {
     match towards.normalize() {
         Some(direction) => push - direction.scale(direction.dot(push)),
-        // Юнит ровно в центре врага: «вдоль» не определено.
+        // Юнит ровно в центре соседа: «вдоль» не определено.
         None => Vec2Fixed::ZERO,
     }
 }

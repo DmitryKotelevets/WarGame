@@ -3,7 +3,7 @@
 //! Здесь юнит только занимает позицию, стреляет он в `firing.rs`.
 //! Два приказа:
 //! - `Command::Attack`, «атакуй этого»: юнит едет за целью, куда бы она
-//!   ни ушла, пока цель есть в мире. Предел преследования это шаг 7.9.
+//!   ни ушла, пока цель есть в мире.
 //! - `Command::AttackMove`, «иди с атакой»: юнит едет к точке и встаёт,
 //!   как только враг оказался на дальности. Врага, ушедшего с дальности,
 //!   он не догоняет, а едет дальше.
@@ -11,6 +11,10 @@
 //! Стоящий без приказа атакует сам: берёт цель на дальности, но с места
 //! не сходит. Едущий по обычному приказу и возвращающийся на пост врагов
 //! не замечают: приказ важнее инициативы.
+//!
+//! Режим `Stance::HoldFire` отменяет всякую инициативу: юнит сам цель
+//! не берёт, а взятую самостоятельно бросает сразу, не дожидаясь
+//! обдумывания. Приказ `Command::Attack` он выполняет.
 //!
 //! Кого атаковать, если цель не названа приказом, решает
 //! `target_choice.rs`, раз в несколько тиков. Поворот к цели и погоня
@@ -30,6 +34,7 @@
 use crate::fixed::Fixed;
 use crate::path_queue::PathRequest;
 use crate::spatial_grid::SpatialGrid;
+use crate::stance::Stance;
 use crate::target_choice::{aimed_damage, choose_target, is_thinking};
 use crate::turning::turn_towards;
 use crate::unit::{AttackReason, Unit, UnitId, UnitKind, UnitState};
@@ -93,10 +98,14 @@ fn decide(
     unit: &Unit,
     is_waiting: bool,
 ) -> Option<Decision> {
+    let may_open_fire = match unit.stance {
+        Stance::Defensive | Stance::HoldPosition => true,
+        Stance::HoldFire => false,
+    };
     match unit.state {
         UnitState::Moving | UnitState::Returning { .. } => None,
         UnitState::Standing { post } => {
-            if !is_thinking(world.tick, unit.id) {
+            if !may_open_fire || !is_thinking(world.tick, unit.id) {
                 return None;
             }
             let target = choose_target(world, grid, aimed, unit)?;
@@ -104,7 +113,7 @@ fn decide(
             Some(Decision::Aim { target, reason })
         }
         UnitState::AttackMoving => {
-            if !is_thinking(world.tick, unit.id) {
+            if !may_open_fire || !is_thinking(world.tick, unit.id) {
                 return None;
             }
             // Пока путь ищется, конца пути нет, и запомнить, куда ехать
@@ -127,6 +136,9 @@ fn decide(
                 AttackReason::OnTheMove { goal } => Decision::Resume(goal),
                 AttackReason::OnGuard { post } => Decision::Calm { post },
             };
+            if !may_open_fire {
+                return Some(when_calm);
+            }
             if is_thinking(world.tick, unit.id) {
                 return match choose_target(world, grid, aimed, unit) {
                     Some(target) => Some(Decision::Aim { target, reason }),

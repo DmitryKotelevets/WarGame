@@ -38,6 +38,7 @@ mod selection;
 mod selection_drag;
 mod shell_view;
 mod simulation;
+mod stance_keys;
 mod terrain;
 mod unit_pose;
 mod unit_shapes;
@@ -256,6 +257,7 @@ fn main() -> ExitCode {
                 selection_drag::select_with_mouse,
                 selection_drag::show_box,
                 orders::give_orders,
+                stance_keys::give_stance,
                 order_marker::draw,
                 order_marker::age,
             )
