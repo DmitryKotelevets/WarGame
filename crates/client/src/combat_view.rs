@@ -90,6 +90,14 @@ pub struct CombatEffects {
     collected: Option<Tick>,
 }
 
+#[cfg(test)]
+impl CombatEffects {
+    /// Нет ни следов, ни памяти о собранном тике. Для теста рестарта.
+    pub fn is_empty(&self) -> bool {
+        self.tracers.is_empty() && self.flashes.is_empty() && self.collected.is_none()
+    }
+}
+
 /// Превращает события последнего тика в следы. Работает в `FixedUpdate`
 /// после шага мира.
 pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {

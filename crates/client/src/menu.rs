@@ -1,6 +1,7 @@
 //! Меню игры: `Esc` открывает его, а на странице клавиш возвращает назад.
 //!
-//! Пункты: список клавиш (`key_layout.rs`), продолжить, выйти. Внешний вид
+//! Пункты: список клавиш (`key_layout.rs`), продолжить, начать заново
+//! (`restart.rs`), выйти. Внешний вид
 //! временный: рисует egui, как отладочные окна (решение № 33). Чем рисовать
 //! интерфейс игрока, решит веха 13, а настоящее главное меню это шаг 18.1.
 //!
@@ -22,6 +23,7 @@ use bevy_egui::{EguiContexts, egui};
 
 use crate::console::Console;
 use crate::key_layout::KEY_GROUPS;
+use crate::restart::RestartRequest;
 use crate::selection_drag::SelectionDrag;
 
 /// Наименьшая ширина кнопок меню в логических пикселях.
@@ -115,6 +117,7 @@ pub fn show(
     mut contexts: EguiContexts,
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
+    mut restart: ResMut<RestartRequest>,
     mut exit: MessageWriter<AppExit>,
 ) -> Result {
     if menu.page == MenuPage::Closed {
@@ -133,6 +136,11 @@ pub fn show(
                     menu.page = MenuPage::Keys;
                 }
                 if ui.button("Resume").clicked() {
+                    close(&mut menu, &mut time);
+                }
+                if ui.button("Restart").clicked() {
+                    // Сам рестарт пройдёт в начале следующего кадра.
+                    restart.requested = true;
                     close(&mut menu, &mut time);
                 }
                 if ui.button("Quit").clicked() {

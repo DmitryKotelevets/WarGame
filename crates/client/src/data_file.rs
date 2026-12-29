@@ -51,6 +51,10 @@ pub struct DataFile {
     seen: Result<String, String>,
     timer: Timer,
     pub status: DataStatus,
+    /// Последние исправные параметры из файла. С ними начинается игра
+    /// после рестарта (`restart.rs`): в мире они могли ещё не действовать,
+    /// если команда ждала в очереди.
+    pub game_data: GameData,
 }
 
 /// Читает файл целиком. Ошибка это сообщение на английском, с именем файла.
@@ -79,6 +83,8 @@ pub fn load(path: &str) -> Result<(DataFile, GameData), String> {
         seen: Ok(text),
         timer: Timer::new(CHECK_PERIOD, TimerMode::Repeating),
         status: DataStatus::Unchanged,
+        // `clone`: одни параметры уходят в мир, другие остаются здесь.
+        game_data: game_data.clone(),
     };
     Ok((file, game_data))
 }
@@ -116,6 +122,7 @@ pub fn watch(
     file.seen = now;
     file.status = match parsed {
         Ok(game_data) => {
+            file.game_data = game_data.clone();
             let tick = sim_world.world.tick;
             let command = Command::SetGameData(Box::new(game_data));
             sim_world.world.schedule_command(tick, command);
@@ -259,6 +266,21 @@ mod tests {
         check_file(&mut app);
         assert_eq!(queued_commands(&app), 1);
         assert_eq!(status(&app), DataStatus::Reloaded { tick: 0 });
+    }
+
+    #[test]
+    fn last_good_data_is_remembered() {
+        let file = TemporaryFile::new("last_good");
+        let mut app = app_with(&file);
+        let weight = |app: &App| app.world().resource::<DataFile>().game_data.infantry.weight;
+        assert_eq!(weight(&app), Fixed::from_int(1));
+        // Мир ещё не сделал ни шага, а новые числа уже здесь.
+        file.write(&heavier_infantry());
+        check_file(&mut app);
+        assert_eq!(weight(&app), Fixed::from_int(2));
+        file.write("unit infantry\nspeed fast\n");
+        check_file(&mut app);
+        assert_eq!(weight(&app), Fixed::from_int(2));
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod order_marker;
 mod orders;
 mod overlay;
 mod player;
+mod restart;
 mod scenario_run;
 mod scene;
 mod selection;
@@ -56,6 +57,8 @@ const GAME_TITLE: &str = "RTS (working title)";
 /// С чего начинается игра: мир и, если запущен сценарий, его прогон.
 struct Start {
     sim_world: simulation::SimWorld,
+    /// Из чего мир построен: по этому его построит заново рестарт.
+    start_point: restart::StartPoint,
     run: Option<scenario_run::ScenarioRun>,
     /// Файл параметров, за которым клиент следит. У прогона сценария его
     /// нет: параметры там образцовые.
@@ -67,7 +70,9 @@ fn start_game() -> Result<Start, String> {
     let map = simulation::load_map(simulation::MAP_PATH)?;
     let (data_file, game_data) = data_file::load(data_file::DATA_PATH)?;
     Ok(Start {
-        sim_world: simulation::new_sim_world(map, game_data),
+        // `clone`: карта мира дальше живёт своей жизнью, исходная остаётся.
+        sim_world: simulation::new_sim_world(map.clone(), game_data),
+        start_point: restart::StartPoint::Game { map },
         run: None,
         data_file: Some(data_file),
     })
@@ -80,9 +85,10 @@ fn start_scenario(path: &str) -> Result<Start, String> {
     // репозитория, как в `tools`.
     let (scenario, map) = scenario_run::load(std::path::Path::new(""), path)?;
     let run = scenario_run::new_scenario_run(path, &scenario);
-    let world = scenario::run::build_world(&scenario, map);
+    let world = scenario::run::build_world(&scenario, map.clone());
     Ok(Start {
         sim_world: simulation::SimWorld { world },
+        start_point: restart::StartPoint::Scenario { scenario, map },
         run: Some(run),
         data_file: None,
     })
@@ -158,6 +164,7 @@ fn main() -> ExitCode {
         .add_plugins(EguiPlugin::default())
         .insert_resource(tick_time)
         .insert_resource(start.sim_world)
+        .insert_resource(start.start_point)
         .insert_resource(ground_rect)
         .insert_resource(ground_top)
         .init_resource::<cursor::CursorGround>()
@@ -168,6 +175,7 @@ fn main() -> ExitCode {
         .init_resource::<debug_draw::DebugDraw>()
         .init_resource::<console::Console>()
         .init_resource::<menu::Menu>()
+        .init_resource::<restart::RestartRequest>()
         .init_resource::<combat_view::CombatEffects>()
         .init_resource::<console_history::ConsoleHistory>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
@@ -282,6 +290,8 @@ fn main() -> ExitCode {
                 .chain()
                 .after(InputSystems),
         )
+        // Рестарт из меню: до тиков кадра, поэтому они идут уже в новом мире.
+        .add_systems(PreUpdate, restart::restart.run_if(restart::is_requested))
         // Проход egui по главному окну: здесь рисуются отладочные окна,
         // подписи над юнитами и меню.
         .add_systems(
