@@ -152,12 +152,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         // Люди считают строки с единицы.
         let line_number = index + 1;
 
-        // Отрезаем комментарий и делим остаток на слова.
-        let content = match line.find('#') {
-            Some(comment_start) => &line[..comment_start],
-            None => line,
-        };
-        let words: Vec<&str> = content.split_whitespace().collect();
+        let words = words_of(line);
         if words.is_empty() {
             continue;
         }
@@ -206,56 +201,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                 });
             }
             "at" => {
-                // Групповой приказ разбирается отдельно: у него слов
-                // не шесть, а сколько угодно.
-                if words.len() >= 3 && words[2] == "group" {
-                    orders.push(parse_group_order(&words, line_number)?);
-                    order_lines.push(line_number);
-                    continue;
-                }
-                if words.len() >= 3 && words[2] == "attack" {
-                    orders.push(parse_attack_order(&words, line_number)?);
-                    order_lines.push(line_number);
-                    continue;
-                }
-                if words.len() >= 3 && words[2] == "attack_move" {
-                    orders.push(parse_attack_move_order(&words, line_number)?);
-                    order_lines.push(line_number);
-                    continue;
-                }
-                if words.len() >= 3 && words[2] == "stance" {
-                    orders.push(parse_stance_order(&words, line_number)?);
-                    order_lines.push(line_number);
-                    continue;
-                }
-                // Создание юнита тоже: вид в конце необязателен.
-                if words.len() >= 3 && words[2] == "spawn" {
-                    orders.push(parse_spawn_order(&words, line_number)?);
-                    order_lines.push(line_number);
-                    continue;
-                }
-                if words.len() != 6 || words[2] != "move" {
-                    return Err(format!(
-                        "line {line_number}: expected 'at <tick> move <unit> <x> <y>'"
-                    ));
-                }
-                let tick = parse_u32(words[1], line_number)?;
-                let unit_number = parse_unsigned(words[3], line_number)?;
-                let unit = match usize::try_from(unit_number) {
-                    Ok(unit) => unit,
-                    Err(_) => {
-                        return Err(format!("line {line_number}: {unit_number} is too large"));
-                    }
-                };
-                let x = parse_coordinate(words[4], line_number)?;
-                let y = parse_coordinate(words[5], line_number)?;
-                orders.push(ScenarioOrder {
-                    tick: Tick::from_raw(tick),
-                    action: ScenarioAction::Move {
-                        unit,
-                        target: Vec2Fixed::from_ints(x, y),
-                    },
-                });
+                orders.push(parse_order(&words, line_number)?);
                 order_lines.push(line_number);
             }
             unknown => {
@@ -333,6 +279,76 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         map_path,
         units,
         orders,
+    })
+}
+
+/// Разбирает текст из одних приказов: те же строки `at`, что в сценарии,
+/// без `seed`, `map` и `unit`. Так приказы посреди прогона отдаёт
+/// MCP-сервер. Каждый приказ идёт с номером своей строки.
+///
+/// Есть ли юниты с такими номерами, здесь не проверяется: это знает
+/// только тот, у кого мир.
+pub fn parse_orders(text: &str) -> Result<Vec<(usize, ScenarioOrder)>, String> {
+    let mut orders = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line_number = index + 1;
+        let words = words_of(line);
+        if words.is_empty() {
+            continue;
+        }
+        if words[0] != "at" {
+            return Err(format!(
+                "line {line_number}: expected an order starting with 'at', found '{}'",
+                words[0]
+            ));
+        }
+        orders.push((line_number, parse_order(&words, line_number)?));
+    }
+    Ok(orders)
+}
+
+/// Слова строки без комментария. Пустой список: в строке ничего нет.
+fn words_of(line: &str) -> Vec<&str> {
+    let content = match line.find('#') {
+        Some(comment_start) => &line[..comment_start],
+        None => line,
+    };
+    content.split_whitespace().collect()
+}
+
+/// Строка `at` любого вида, уже разбитая на слова. Вид это третье слово.
+fn parse_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    // Третьего слова может не быть: такая строка попадает к `move`,
+    // и он сообщает, чего не хватает.
+    match words.get(2) {
+        Some(&"group") => parse_group_order(words, line_number),
+        Some(&"attack") => parse_attack_order(words, line_number),
+        Some(&"attack_move") => parse_attack_move_order(words, line_number),
+        Some(&"stance") => parse_stance_order(words, line_number),
+        Some(&"spawn") => parse_spawn_order(words, line_number),
+        Some(_) | None => parse_move_order(words, line_number),
+    }
+}
+
+/// Строка `at <tick> move <unit> <x> <y>`, уже разбитая на слова. Сюда же
+/// попадает строка с незнакомым видом приказа: она получает ту же ошибку.
+fn parse_move_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() != 6 || words[2] != "move" {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> move <unit> <x> <y>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let unit = parse_unit_number(words[3], line_number)?;
+    let x = parse_coordinate(words[4], line_number)?;
+    let y = parse_coordinate(words[5], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::Move {
+            unit,
+            target: Vec2Fixed::from_ints(x, y),
+        },
     })
 }
 

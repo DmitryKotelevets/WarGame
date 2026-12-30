@@ -15,7 +15,8 @@
 //!
 //! В этом файле протокол, список инструментов и выбор инструмента
 //! по имени. Сами инструменты лежат рядом: загрузка и шаги
-//! в `mcp_tools.rs`, чтение мира в `mcp_read.rs`.
+//! в `mcp_tools.rs`, приказы в `mcp_orders.rs`, чтение мира и журнала
+//! событий в `mcp_read.rs`.
 //!
 //! Протокол написан вручную поверх `serde_json`, по ревизии MCP
 //! 2025-11-25 (с рукопожатием `initialize`). Нам нужны четыре метода,
@@ -26,9 +27,11 @@
 //! метод, неизвестный инструмент) это ошибка JSON-RPC. Неудача самого
 //! инструмента это обычный ответ с `isError: true`.
 
+use crate::mcp_orders;
 use crate::mcp_read;
 use crate::mcp_tools;
 use serde_json::{Value, json};
+use sim::event::WorldEvent;
 use sim::hash::WorldHash;
 use sim::tick::Tick;
 use sim::world::World;
@@ -64,6 +67,19 @@ pub struct ServerState {
     /// Что должно получиться, если мир загружен из реплея. `None` для
     /// сценария и для реплея, записанного другой версией симуляции.
     pub replay_check: Option<ReplayCheck>,
+    /// Все события с загрузки мира, по порядку. Мир помнит только события
+    /// последнего тика, поэтому `advance` переписывает их сюда после
+    /// каждого шага. Предела нет: событие занимает около 60 байт.
+    pub event_log: Vec<LoggedEvent>,
+}
+
+/// Событие вместе с тиком, на котором оно случилось.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LoggedEvent {
+    /// Тик, который считался, а не тик мира после шага: приказ `at 117`
+    /// и выстрел, сделанный по нему сразу, стоят под одним номером.
+    pub tick: Tick,
+    pub event: WorldEvent,
 }
 
 /// Обещание реплея: на этом тике у мира должен быть этот хеш.
@@ -80,6 +96,7 @@ impl ServerState {
             world: None,
             root: PathBuf::new(),
             replay_check: None,
+            event_log: Vec::new(),
         }
     }
 }
@@ -287,6 +304,54 @@ fn tools_list_result() -> Value {
                                 hashes mean equal worlds.",
                 "inputSchema": { "type": "object", "additionalProperties": false },
             },
+            {
+                "name": "give_orders",
+                "description": "Queue orders for units of either side, in the \
+                                scenario file format, one per line: \
+                                'at <tick> move <unit> <x> <y>', \
+                                'at <tick> group <x> <y> <units...>', \
+                                'at <tick> attack <target> <units...>', \
+                                'at <tick> attack_move <x> <y> <units...>', \
+                                'at <tick> stance <defensive|aggressive|\
+                                hold_position|hold_fire> <units...>', \
+                                'at <tick> spawn <x> <y> [infantry|vehicle \
+                                [first|second]]'. Units are numbers from \
+                                world_state, a list may hold ranges: '0 2-4'. \
+                                The tick must not be in the past; the current \
+                                tick is applied by the next step. If any line \
+                                is bad, nothing is queued. Does not step.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "orders": {
+                            "type": "string",
+                            "description": "Order lines, e.g. \
+                                            'at 0 attack_move 50 108 0-9'",
+                        },
+                    },
+                    "required": ["orders"],
+                    "additionalProperties": false,
+                },
+            },
+            {
+                "name": "events",
+                "description": "Shots, hits and deaths of the last ticks: \
+                                totals and one line per event, oldest first. \
+                                Only the latest lines are listed if there are \
+                                too many; the totals always cover all of them.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ticks": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "How many last ticks to cover",
+                        },
+                    },
+                    "required": ["ticks"],
+                    "additionalProperties": false,
+                },
+            },
         ],
     })
 }
@@ -332,6 +397,8 @@ fn call_tool(state: &mut ServerState, params: Option<&Value>) -> Result<Value, R
         "load_scenario" => mcp_tools::load_scenario(state, arguments),
         "load_replay" => mcp_tools::load_replay(state, arguments),
         "advance" => mcp_tools::advance(state, arguments),
+        "give_orders" => mcp_orders::give_orders(state, arguments),
+        "events" => mcp_read::events(state, arguments),
         "world_state" => mcp_read::world_state(state),
         "unit_state" => mcp_read::unit_state(state, arguments),
         "map_picture" => mcp_read::map_picture(state),
@@ -484,6 +551,32 @@ mod tests {
     }
 
     #[test]
+    fn orders_and_events_are_called_by_name() {
+        let mut state = state_with_world();
+        let mut call_with = |tool: &str, arguments: Value| {
+            let response = request(
+                &mut state,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": arguments },
+                }),
+            );
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["content"][0]["text"].clone()
+        };
+        assert_eq!(
+            call_with("give_orders", json!({ "orders": "at 10 move 0 3 3" })),
+            "queued 1 orders, world tick 10"
+        );
+        assert_eq!(
+            call_with("events", json!({ "ticks": 4 })),
+            "ticks 6 to 9: shots 0, hits 0, died 0"
+        );
+    }
+
+    #[test]
     fn tools_list_names_every_tool_with_a_schema() {
         let mut state = ServerState::new();
         let response = request(
@@ -510,6 +603,8 @@ mod tests {
                 "unit_state",
                 "map_picture",
                 "hash",
+                "give_orders",
+                "events",
             ]
         );
         assert_eq!(tools[5]["inputSchema"]["required"], json!(["index"]));

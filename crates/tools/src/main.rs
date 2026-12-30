@@ -30,6 +30,7 @@
 //! и покрыта тестами.
 
 mod mcp;
+mod mcp_orders;
 mod mcp_read;
 mod mcp_tools;
 

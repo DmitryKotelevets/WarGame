@@ -21,6 +21,7 @@ use sim::map::Map;
 use sim::tick::Tick;
 use sim::unit::UnitId;
 use sim::world::World;
+use std::collections::BTreeMap;
 
 /// Чем закончился прогон.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,58 +47,70 @@ pub fn build_world(scenario: &Scenario, map: Map) -> World {
     let mut world = World::new(scenario.seed, map);
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
-    // это индекс в этом списке.
-    let mut unit_ids = Vec::new();
-    for unit in &scenario.units {
-        unit_ids.push(world.create_unit(unit.position, unit.kind, unit.side));
+    // это ключ в `unit_ids`.
+    let mut unit_ids = BTreeMap::new();
+    for (number, unit) in scenario.units.iter().enumerate() {
+        let id = world.create_unit(unit.position, unit.kind, unit.side);
+        unit_ids.insert(number, id);
     }
 
     // Все приказы ставятся в очередь заранее, до первого шага. Что номер
     // юнита существует, уже проверил `parse_scenario`; для сценария,
-    // собранного в обход него, индексация ниже даст панику.
+    // собранного в обход него, `command_of` даст панику.
     for order in &scenario.orders {
-        let command = match &order.action {
-            ScenarioAction::Move { unit, target } => Command::MoveTo {
-                unit: unit_ids[*unit],
-                target: *target,
-            },
-            ScenarioAction::MoveGroup { units, target } => Command::MoveGroup {
-                units: ids_of(units, &unit_ids),
-                target: *target,
-            },
-            ScenarioAction::Attack { units, target } => Command::Attack {
-                units: ids_of(units, &unit_ids),
-                target: unit_ids[*target],
-            },
-            ScenarioAction::AttackMove { units, target } => Command::AttackMove {
-                units: ids_of(units, &unit_ids),
-                target: *target,
-            },
-            ScenarioAction::SetStance { units, stance } => Command::SetStance {
-                units: ids_of(units, &unit_ids),
-                stance: *stance,
-            },
-            ScenarioAction::Spawn {
-                position,
-                kind,
-                side,
-            } => Command::SpawnUnit {
-                kind: *kind,
-                side: *side,
-                position: *position,
-            },
-        };
+        let command = command_of(&order.action, &unit_ids);
         world.schedule_command(order.tick, command);
     }
 
     world
 }
 
-/// Номера юнитов сценария в настоящие идентификаторы, в том же порядке.
-fn ids_of(numbers: &[usize], unit_ids: &[UnitId]) -> Vec<UnitId> {
+/// Приказ сценария в команду симуляции: номера юнитов заменяются
+/// настоящими идентификаторами из `unit_ids`.
+///
+/// Общая для сценария и MCP-сервера. У сценария номер это место строки
+/// `unit`, у сервера номер ячейки живого юнита, поэтому номера могут идти
+/// с пропусками, и здесь `BTreeMap`, а не список. Что все номера в ней
+/// есть, проверяет вызывающий; недостающий номер это паника.
+pub fn command_of(action: &ScenarioAction, unit_ids: &BTreeMap<usize, UnitId>) -> Command {
+    match action {
+        ScenarioAction::Move { unit, target } => Command::MoveTo {
+            unit: unit_ids[unit],
+            target: *target,
+        },
+        ScenarioAction::MoveGroup { units, target } => Command::MoveGroup {
+            units: ids_of(units, unit_ids),
+            target: *target,
+        },
+        ScenarioAction::Attack { units, target } => Command::Attack {
+            units: ids_of(units, unit_ids),
+            target: unit_ids[target],
+        },
+        ScenarioAction::AttackMove { units, target } => Command::AttackMove {
+            units: ids_of(units, unit_ids),
+            target: *target,
+        },
+        ScenarioAction::SetStance { units, stance } => Command::SetStance {
+            units: ids_of(units, unit_ids),
+            stance: *stance,
+        },
+        ScenarioAction::Spawn {
+            position,
+            kind,
+            side,
+        } => Command::SpawnUnit {
+            kind: *kind,
+            side: *side,
+            position: *position,
+        },
+    }
+}
+
+/// Номера юнитов в настоящие идентификаторы, в том же порядке.
+fn ids_of(numbers: &[usize], unit_ids: &BTreeMap<usize, UnitId>) -> Vec<UnitId> {
     let mut ids = Vec::new();
     for number in numbers {
-        ids.push(unit_ids[*number]);
+        ids.push(unit_ids[number]);
     }
     ids
 }

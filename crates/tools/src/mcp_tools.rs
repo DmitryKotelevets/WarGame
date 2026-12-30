@@ -13,7 +13,7 @@
 //! Аргументы проверяются до того, как тронут мир: неудачный вызов
 //! оставляет состояние сервера прежним.
 
-use crate::mcp::{ReplayCheck, ServerState};
+use crate::mcp::{LoggedEvent, ReplayCheck, ServerState};
 use scenario::files;
 use scenario::parse::Scenario;
 use scenario::replay::parse_replay;
@@ -49,6 +49,7 @@ pub fn load_scenario(state: &mut ServerState, arguments: &Value) -> Result<Strin
     // неудачная загрузка оставляет прежний мир.
     state.world = Some(build_world(&scenario, map));
     state.replay_check = None;
+    state.event_log.clear();
 
     Ok(format!(
         "loaded scenario '{path}'\n{}",
@@ -105,6 +106,7 @@ fn load_replay_text(state: &mut ServerState, name: &str, text: &str) -> Result<S
 
     state.world = Some(build_world(&replay.scenario, map));
     state.replay_check = replay_check;
+    state.event_log.clear();
 
     Ok(format!(
         "loaded replay '{name}'\n{}\n{replay_line}",
@@ -127,7 +129,15 @@ pub fn advance(state: &mut ServerState, arguments: &Value) -> Result<String, Str
     // Строка о сверке с реплеем, если его тик пройден в этом вызове.
     let mut replay_line: Option<String> = None;
     for _ in 0..ticks {
+        // Номер берётся до шага: после него `world.tick` уже следующий.
+        let tick = world.tick;
         world.step();
+        for event in &world.events {
+            state.event_log.push(LoggedEvent {
+                tick,
+                event: *event,
+            });
+        }
         // Сверка стоит внутри цикла: тик реплея может оказаться
         // в середине большого шага, а хеш нужен именно на нём.
         if let Some(check) = &state.replay_check

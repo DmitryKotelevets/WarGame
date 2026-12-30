@@ -87,28 +87,7 @@ pub fn world_dump(world: &World) -> String {
     // кто сейчас стрелял и попал.
     text.push_str(&format!("events {}\n", world.events.len()));
     for event in &world.events {
-        match event {
-            WorldEvent::Shot(shot) => text.push_str(&format!(
-                "  {} shot at {} from {} to {}\n",
-                unit_name(shot.shooter),
-                unit_name(shot.target),
-                point_text(shot.from),
-                point_text(shot.to)
-            )),
-            WorldEvent::Hit(hit) => text.push_str(&format!(
-                "  {} hit {} at {}, damage {}\n",
-                unit_name(hit.shooter),
-                unit_name(hit.target),
-                point_text(hit.position),
-                hit.damage
-            )),
-            WorldEvent::Died(died) => text.push_str(&format!(
-                "  {} died, {} at {}\n",
-                unit_name(died.unit),
-                kind_text(died.kind),
-                point_text(died.position)
-            )),
-        }
+        text.push_str(&format!("  {}\n", event_text(event)));
     }
 
     let commands = world.commands.scheduled();
@@ -329,6 +308,33 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     }
 
     text
+}
+
+/// Одно событие строкой, без отступа и перевода строки. Открыта для
+/// журнала событий MCP-сервера: там и в дампе события пишутся одинаково.
+pub fn event_text(event: &WorldEvent) -> String {
+    match event {
+        WorldEvent::Shot(shot) => format!(
+            "{} shot at {} from {} to {}",
+            unit_name(shot.shooter),
+            unit_name(shot.target),
+            point_text(shot.from),
+            point_text(shot.to)
+        ),
+        WorldEvent::Hit(hit) => format!(
+            "{} hit {} at {}, damage {}",
+            unit_name(hit.shooter),
+            unit_name(hit.target),
+            point_text(hit.position),
+            hit.damage
+        ),
+        WorldEvent::Died(died) => format!(
+            "{} died, {} at {}",
+            unit_name(died.unit),
+            kind_text(died.kind),
+            point_text(died.position)
+        ),
+    }
 }
 
 /// Имя юнита в тексте: номер ячейки и поколение.
