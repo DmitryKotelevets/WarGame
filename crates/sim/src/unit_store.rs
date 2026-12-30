@@ -118,6 +118,7 @@ impl UnitStore {
             kind,
             position,
             heading: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
+            aim: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
             speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
@@ -311,6 +312,19 @@ impl UnitStore {
                             "invariant violated: unit heading is not a unit vector \
                              (slot {index}, unit id {:?}, heading {:?})",
                             unit.id, unit.heading
+                        );
+                    }
+                    // Ствол тоже вектор длины 1, а без башни он смотрит
+                    // туда же, куда корпус.
+                    let aim_error = (unit.aim.length() - Fixed::ONE).abs();
+                    let has_turret = game_data.unit_stats(unit.kind).turret.is_some();
+                    if aim_error > Fixed::from_ratio(1, 100)
+                        || (!has_turret && unit.aim != unit.heading)
+                    {
+                        panic!(
+                            "invariant violated: bad unit aim \
+                             (slot {index}, unit id {:?}, aim {:?}, heading {:?})",
+                            unit.id, unit.aim, unit.heading
                         );
                     }
                     // Правило 7: скорость от нуля до наибольшей для вида.

@@ -1,8 +1,8 @@
 //! Выстрелы: кто из атакующих стреляет в этом тике и чем.
 //!
 //! Стреляет юнит, который стоит и атакует, если цель на дальности, оружие
-//! заряжено и юнит смотрит почти на цель. Кого атаковать и как к нему
-//! повернуться, решает `attack.rs`.
+//! заряжено и ствол (`Unit::aim`) смотрит почти на цель. Кого атаковать,
+//! решает `attack.rs`, ствол поворачивает `turret.rs`.
 //!
 //! Пушка выпускает снаряд, дальше им занимается `shell.rs`. Он летит
 //! с упреждением: туда, где цель окажется через время полёта,
@@ -28,8 +28,8 @@ use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
 /// Косинус угла, при котором юнит уже может стрелять: 10°. Запас нужен,
-/// потому что курс смотрит на цель, а снаряд летит с упреждением,
-/// чуть в сторону. Ствол отдельно от корпуса появится в шаге 8.1.
+/// потому что ствол смотрит на цель, а снаряд летит с упреждением,
+/// чуть в сторону.
 fn fire_cone_cos() -> Fixed {
     Fixed::from_ratio(984_808, 1_000_000)
 }
@@ -113,10 +113,10 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     if distance > weapon.range {
         return None;
     }
-    // Цель в той же точке: направления к ней нет, стрелять можно любым
-    // курсом.
+    // Цель в той же точке: направления к ней нет, ствол может
+    // смотреть куда угодно.
     if let Some(direction) = to_target.normalize()
-        && unit.heading.dot(direction) < fire_cone_cos()
+        && unit.aim.dot(direction) < fire_cone_cos()
     {
         return None;
     }
@@ -145,7 +145,7 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     let aim = lead_point(unit.position, target, speed);
     let direction = match (aim - unit.position).normalize() {
         Some(direction) => direction,
-        None => unit.heading,
+        None => unit.aim,
     };
     // Снаряд летит на полторы дальности: цель может уезжать, и на самом
     // краю ему нужно догнать её. Плюс один тик вместо округления вверх.
@@ -239,7 +239,8 @@ mod tests {
         let ticks = shot_ticks(&mut world, 60);
         assert_eq!(ticks.len(), 1);
         assert!((25..=30).contains(&ticks[0]), "{ticks:?}");
-        assert!(unit(&world, shooter).heading.y > Fixed::ZERO);
+        assert!(unit(&world, shooter).aim.y > Fixed::ZERO);
+        assert_eq!(unit(&world, shooter).heading, point(1, 0));
     }
 
     #[test]
@@ -275,7 +276,7 @@ mod tests {
             world.units.get_mut(target).expect("есть").position = point(61, 60);
         }));
         assert!(!fires(|world, shooter, _| {
-            world.units.get_mut(shooter).expect("есть").heading = point(0, 1);
+            world.units.get_mut(shooter).expect("есть").aim = point(0, 1);
         }));
         assert!(!fires(|world, shooter, _| {
             world.units.get_mut(shooter).expect("есть").path = vec![point(50, 60)];

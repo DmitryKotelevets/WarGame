@@ -77,7 +77,7 @@ pub enum UnitState {
     /// Едет по приказу «иди с атакой»: как `Moving`, но встанет, когда
     /// враг окажется на дальности оружия (`attack.rs`).
     AttackMoving,
-    /// Атакует юнита `target`. Путь пуст: стоит лицом к цели. Не пуст:
+    /// Атакует юнита `target`. Путь пуст: стоит и целится. Не пуст:
     /// едет к ней.
     Attacking {
         target: UnitId,
@@ -130,6 +130,9 @@ pub struct Unit {
     /// до округления). Стоящий юнит хранит курс, с которым остановился;
     /// у нового юнита курс (1, 0).
     pub heading: Vec2Fixed,
+    /// Куда смотрит ствол: вектор длины 1 в осях мира. У вида без башни
+    /// равен `heading`. Ведёт его `turret.rs`.
+    pub aim: Vec2Fixed,
     /// Сколько единиц мира юнит проезжает за тик сейчас. От нуля
     /// до `max_speed` своего вида; у стоящего ноль.
     pub speed: Fixed,
@@ -202,6 +205,7 @@ impl Unit {
             kind,
             position,
             heading,
+            aim,
             speed,
             radius,
             path,
@@ -232,6 +236,9 @@ impl Unit {
         } = *heading;
         hasher.write_i64(heading_x.raw());
         hasher.write_i64(heading_y.raw());
+        let Vec2Fixed { x: aim_x, y: aim_y } = *aim;
+        hasher.write_i64(aim_x.raw());
+        hasher.write_i64(aim_y.raw());
         hasher.write_i64(speed.raw());
         hasher.write_i64(radius.raw());
         // Сначала число точек пути, потом сами точки: иначе путь

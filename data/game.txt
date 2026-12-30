@@ -9,7 +9,9 @@
 # Формат описан в crates/data/src/parse.rs. Кратко:
 #   speed         скорость, м/с, не больше 30
 #   acceleration  разгон, м/с за секунду, или instant
-#   turn          поворот, градусов в секунду, или instant
+#   turn          поворот корпуса, градусов в секунду, или instant
+#   turret        поворот башни, градусов в секунду, instant или none:
+#                 башни нет, юнит целится корпусом
 #   weight        вес: в столкновении легкий отъезжает дальше тяжелого
 #   weapon        имя оружия или none
 #   health        здоровье целого юнита, целое число
@@ -41,6 +43,7 @@ unit infantry
     speed 7.5
     acceleration instant
     turn instant
+    turret none
     weight 1
     weapon rifle
     health 40
@@ -49,6 +52,7 @@ unit vehicle
     speed 10
     acceleration 7.5
     turn 90
+    turret 60
     weight 20
     weapon cannon
     health 300

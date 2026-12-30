@@ -9,7 +9,7 @@
 //! Сверка, а не события симуляции: события «юнит создан» в `sim` нет,
 //! а сверка с самим миром не ошибётся, даже если событие пропущено.
 //!
-//! Сами формы (цилиндр пехоты, корпус техники, «нос») и материалы
+//! Сами формы (цилиндр пехоты, корпус, башня и ствол техники, «нос») и материалы
 //! создаются один раз и лежат в ресурсе `UnitShapes`: каждая сущность
 //! держит указатель на общую форму, а не свою копию. Размеры форм
 //! и расчёт позы описаны в `unit_pose`.
@@ -20,6 +20,10 @@ use sim::unit::{Unit, UnitId, UnitKind};
 
 use crate::player::PLAYER_SIDE;
 use crate::simulation::SimWorld;
+use crate::turret_view::{
+    BARREL_LENGTH, BARREL_THICKNESS, TURRET_HEIGHT, TURRET_SIDE, TurretView, barrel_offset,
+    turret_offset, turret_rotation,
+};
 use crate::unit_pose::{
     INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
     VEHICLE_LENGTH, VEHICLE_WIDTH, nose_offset, unit_pose, vehicle_mesh_offset,
@@ -52,6 +56,8 @@ pub struct UnitShapes {
     pub infantry_mesh: Handle<Mesh>,
     pub vehicle_mesh: Handle<Mesh>,
     pub nose_mesh: Handle<Mesh>,
+    pub turret_mesh: Handle<Mesh>,
+    pub barrel_mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
     pub enemy_material: Handle<StandardMaterial>,
     pub nose_material: Handle<StandardMaterial>,
@@ -71,11 +77,16 @@ pub fn new_unit_shapes(
     let hull = Cuboid::new(VEHICLE_LENGTH, VEHICLE_HEIGHT, VEHICLE_WIDTH);
     let vehicle_mesh = meshes.add(Mesh::from(hull).translated_by(vehicle_mesh_offset()));
     let nose_mesh = meshes.add(Cuboid::new(NOSE_LENGTH, NOSE_HEIGHT, NOSE_WIDTH));
+    let turret_mesh = meshes.add(Cuboid::new(TURRET_SIDE, TURRET_HEIGHT, TURRET_SIDE));
+    let barrel = Cuboid::new(BARREL_LENGTH, BARREL_THICKNESS, BARREL_THICKNESS);
+    let barrel_mesh = meshes.add(barrel);
 
     UnitShapes {
         infantry_mesh,
         vehicle_mesh,
         nose_mesh,
+        turret_mesh,
+        barrel_mesh,
         material: materials.add(SHAPE_COLOR),
         enemy_material: materials.add(ENEMY_COLOR),
         nose_material: materials.add(NOSE_COLOR),
@@ -110,7 +121,7 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             current: pose.rotation,
         },
         Mesh3d(mesh),
-        MeshMaterial3d(material),
+        MeshMaterial3d(material.clone()),
         Transform::from_translation(pose.centre).with_rotation(pose.rotation),
         // «Нос» это дочерняя сущность: её место задано относительно
         // формы, и Bevy сам двигает и поворачивает её вместе с формой.
@@ -123,6 +134,29 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
     if is_enemy {
         shape.insert(EnemyShape);
     }
+    match unit.kind {
+        UnitKind::Infantry => {}
+        UnitKind::Vehicle => {
+            // Башня того же цвета, что корпус, ствол тёмный, как «нос».
+            // Ствол дочерний у башни и поворачивается вместе с ней.
+            let rotation = turret_rotation(unit);
+            shape.with_child((
+                TurretView {
+                    id: unit.id,
+                    previous: rotation,
+                    current: rotation,
+                },
+                Mesh3d(shapes.turret_mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(turret_offset()).with_rotation(rotation),
+                children![(
+                    Mesh3d(shapes.barrel_mesh.clone()),
+                    MeshMaterial3d(shapes.nose_material.clone()),
+                    Transform::from_translation(barrel_offset()),
+                )],
+            ));
+        }
+    }
 }
 
 /// Убирает формы юнитов, которых в мире больше нет. Работает
@@ -134,7 +168,7 @@ pub fn remove_dead(
 ) {
     for (entity, view) in &views {
         if sim_world.world.units.get(view.id).is_none() {
-            // Вместе с формой уходит и её «нос»: `despawn` удаляет сущность
+            // Вместе с формой уходят её «нос» и башня: `despawn` удаляет сущность
             // со всеми дочерними.
             commands.entity(entity).despawn();
         }
@@ -279,8 +313,8 @@ mod tests {
             assert_eq!(facing.current, pose.rotation);
             assert_eq!(facing.previous, pose.rotation);
             assert_eq!(transform.translation, pose.centre);
-            // Один дочерний «нос».
-            assert_eq!(children.len(), 1);
+            // Дочерние «нос» и башня.
+            assert_eq!(children.len(), 2);
         }
         assert!(found, "у нового юнита есть форма");
     }

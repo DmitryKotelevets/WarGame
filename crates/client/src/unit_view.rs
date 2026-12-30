@@ -1,8 +1,8 @@
 //! Отрисовка юнитов: форма на каждый юнит и плавное движение между тиками.
 //!
 //! Пехота это цилиндр, техника это длинный низкий корпус; у обоих сверху
-//! спереди тёмный брусок, «нос», по которому виден курс. Размеры форм
-//! и расчёт позы (центр и поворот) лежат в `unit_pose`. В именах
+//! спереди тёмный брусок, «нос», по которому виден курс. У техники ещё
+//! и башня со стволом (`turret_view`). Размеры форм и расчёт позы (центр и поворот) лежат в `unit_pose`. В именах
 //! и комментариях ниже форма по-прежнему называется кубом: так она
 //! появилась, и выделение до сих пор ищет юнит по коробке `CUBE_SIZE`.
 //!
@@ -371,11 +371,11 @@ mod tests {
     }
 
     #[test]
-    fn every_unit_gets_one_shape_with_a_nose() {
+    fn vehicle_gets_one_shape_with_a_nose_and_a_turret() {
         let mut app = turning_vehicle_app(TICK);
         let mut shapes = app.world_mut().query::<(&UnitView, &Children)>();
         let (_, children) = shapes.single(app.world()).expect("форма одна");
-        assert_eq!(children.len(), 1);
+        assert_eq!(children.len(), 2);
     }
 
     #[test]

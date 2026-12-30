@@ -14,7 +14,8 @@
 //! unit vehicle           # infantry или vehicle, оба обязательны
 //!     speed 7.5          # м/с
 //!     acceleration 7.5   # м/с за секунду, или instant
-//!     turn 90            # градусов в секунду, или instant
+//!     turn 90            # поворот корпуса, градусов в секунду, или instant
+//!     turret 60          # поворот башни, так же, или none: башни нет
 //!     weight 20
 //!     weapon cannon      # имя оружия, или none
 //!     health 300         # здоровье целого юнита, целое
@@ -314,6 +315,7 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
             "speed",
             "acceleration",
             "turn",
+            "turret",
             "weight",
             "weapon",
             "health",
@@ -335,20 +337,12 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
         Fixed::from_ratio(parse_thousandths(acceleration_field)?, 1000 * TICKS * TICKS)
     };
 
-    let turn_field = field(record, "turn")?;
-    let turning = if turn_field.value == "instant" {
-        Turning::Instant
+    let turning = parse_turning(field(record, "turn")?)?;
+    let turret_field = field(record, "turret")?;
+    let turret = if turret_field.value == "none" {
+        None
     } else {
-        let turn = parse_thousandths(turn_field)?;
-        // Снизу: шаг в тысячные доли градуса утонул бы в округлении.
-        // Сверху: дальше быстрее только `instant`.
-        if !(5_000..=900_000).contains(&turn) {
-            return Err(format!(
-                "line {}: turn must be from 5 to 900 degrees per second, or 'instant'",
-                turn_field.line_number
-            ));
-        }
-        turning_from_speed(turn)
+        Some(parse_turning(turret_field)?)
     };
 
     let weight = parse_thousandths(field(record, "weight")?)?;
@@ -377,10 +371,28 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
         max_speed,
         acceleration,
         turning,
+        turret,
         weight: Fixed::from_ratio(weight, 1000),
         weapon,
         max_health: parse_whole(field(record, "health")?)?,
     })
+}
+
+/// Скорость поворота корпуса или башни: градусы в секунду или `instant`.
+fn parse_turning(field: &Field) -> Result<Turning, String> {
+    if field.value == "instant" {
+        return Ok(Turning::Instant);
+    }
+    let speed = parse_thousandths(field)?;
+    // Снизу: шаг в тысячные доли градуса утонул бы в округлении.
+    // Сверху: дальше быстрее только `instant`.
+    if !(5_000..=900_000).contains(&speed) {
+        return Err(format!(
+            "line {}: {} must be from 5 to 900 degrees per second, or 'instant'",
+            field.line_number, field.name
+        ));
+    }
+    Ok(turning_from_speed(speed))
 }
 
 /// Ошибка, если в записи есть параметр не из списка: скорее всего
@@ -484,6 +496,7 @@ unit infantry
 speed 7.5
 acceleration instant
 turn instant
+turret none
 weight 1
 weapon none
 health 40
@@ -491,6 +504,7 @@ unit vehicle
 speed 15
 acceleration 7.5
 turn 90
+turret 60
 weight 20.5
 weapon gun
 health 300
@@ -527,6 +541,7 @@ chase 25
                 max_speed: Fixed::from_ratio(1, 4),
                 acceleration: Fixed::from_ratio(1, 4),
                 turning: Turning::Instant,
+                turret: None,
                 weight: Fixed::ONE,
                 weapon: None,
                 max_health: 40,
@@ -534,6 +549,7 @@ chase 25
         );
         assert_eq!(data.vehicle.max_speed, Fixed::from_ratio(1, 2));
         assert_eq!(data.vehicle.acceleration, Fixed::from_ratio(1, 120));
+        assert_eq!(data.vehicle.turret, Some(turning_from_speed(60_000)));
         assert_eq!(data.vehicle.weight, Fixed::from_ratio(41, 2));
         assert_eq!(data.vehicle.weapon, Some(WeaponId(0)));
         assert_eq!(data.vehicle.max_health, 300);
@@ -561,6 +577,13 @@ chase 25
     }
 
     #[test]
+    fn instant_turret_is_a_turret() {
+        let text = SMALL.replace("turret 60", "turret instant");
+        let data = parse_game_data(&text).expect("текст правильный");
+        assert_eq!(data.vehicle.turret, Some(Turning::Instant));
+    }
+
+    #[test]
     fn order_comments_and_line_endings_do_not_matter() {
         // Записи юнитов раньше оружия, комментарии, строки как в Windows.
         let units_start = SMALL.find("unit infantry").expect("запись есть");
@@ -572,38 +595,45 @@ chase 25
     #[test]
     fn errors_name_the_line_and_the_reason() {
         let cases = [
-            ("speed 15", "speed fast", "line 14: 'fast' is not a number"),
-            ("speed 15", "speed -15", "line 14: '-15' is not a number"),
-            ("speed 15", "speed +15", "line 14: '+15' is not a number"),
-            ("speed 15", "speed 1.2345", "line 14: '1.2345' is not"),
-            ("speed 15", "speed 15.", "line 14: '15.' is not a number"),
-            ("speed 15", "speed 100001", "line 14: '100001' is not"),
-            ("speed 15", "speed", "line 14: expected two words"),
-            ("speed 15", "speed 15 m", "line 14: expected two words"),
-            ("speed 15", "sped 15", "line 14: unknown parameter 'sped'"),
-            ("speed 15\n", "", "line 13: 'vehicle' has no 'speed'"),
-            ("turn 90", "speed 9", "line 16: 'speed' is given twice"),
-            ("turn 90", "turn 1", "line 16: turn must be from 5 to 900"),
-            ("turn 90", "turn 901", "line 16: turn must be from 5 to 900"),
+            ("speed 15", "speed fast", "line 15: 'fast' is not a number"),
+            ("speed 15", "speed -15", "line 15: '-15' is not a number"),
+            ("speed 15", "speed +15", "line 15: '+15' is not a number"),
+            ("speed 15", "speed 1.2345", "line 15: '1.2345' is not"),
+            ("speed 15", "speed 15.", "line 15: '15.' is not a number"),
+            ("speed 15", "speed 100001", "line 15: '100001' is not"),
+            ("speed 15", "speed", "line 15: expected two words"),
+            ("speed 15", "speed 15 m", "line 15: expected two words"),
+            ("speed 15", "sped 15", "line 15: unknown parameter 'sped'"),
+            ("speed 15\n", "", "line 14: 'vehicle' has no 'speed'"),
+            ("turn 90", "speed 9", "line 17: 'speed' is given twice"),
+            ("turn 90", "turn 1", "line 17: turn must be from 5 to 900"),
+            ("turn 90", "turn 901", "line 17: turn must be from 5 to 900"),
+            (
+                "turret 60",
+                "turret 4",
+                "line 18: turret must be from 5 to 900",
+            ),
+            ("turret 60", "turret no", "line 18: 'no' is not a number"),
+            ("turret 60\n", "", "line 14: 'vehicle' has no 'turret'"),
             ("damage 3", "damage 3.5", "line 4: '3.5' is not a whole"),
-            ("health 300", "health 3.5", "line 19: '3.5' is not a whole"),
-            ("health 300\n", "", "line 13: 'vehicle' has no 'health'"),
+            ("health 300", "health 3.5", "line 21: '3.5' is not a whole"),
+            ("health 300\n", "", "line 14: 'vehicle' has no 'health'"),
             ("health 300", "health 0", "unit vehicle: health must be"),
             (
                 "weapon none",
                 "weapon bow",
-                "line 11: there is no weapon 'bow'",
+                "line 12: there is no weapon 'bow'",
             ),
             ("weapon none\n", "", "line 6: 'infantry' has no 'weapon'"),
             (
                 "unit vehicle",
                 "unit tank",
-                "line 13: unknown unit kind 'tank'",
+                "line 14: unknown unit kind 'tank'",
             ),
             (
                 "unit vehicle",
                 "unit infantry",
-                "line 13: 'infantry' is described twice, first on line 6",
+                "line 14: 'infantry' is described twice, first on line 6",
             ),
             (
                 "weapon gun\nrange",
@@ -633,22 +663,22 @@ chase 25
             (
                 "lifetime 4.01",
                 "lifetime x",
-                "line 21: 'x' is not a number",
+                "line 23: 'x' is not a number",
             ),
             (
                 "lifetime 4.01\n",
                 "",
-                "line 20: 'vehicle' has no 'lifetime'",
+                "line 22: 'vehicle' has no 'lifetime'",
             ),
             (
                 "lifetime 4.01",
                 "life 4",
-                "line 21: unknown parameter 'life'",
+                "line 23: unknown parameter 'life'",
             ),
             (
                 "wreck vehicle",
                 "wreck infantry",
-                "line 20: unknown wreck 'infantry'",
+                "line 22: unknown wreck 'infantry'",
             ),
             (
                 "wreck vehicle\nlifetime 4.01\n",
@@ -658,20 +688,20 @@ chase 25
             (
                 "lifetime 4.01",
                 "lifetime 100001",
-                "line 21: '100001' is not",
+                "line 23: '100001' is not",
             ),
-            ("chase 7.5", "chase far", "line 23: 'far' is not a number"),
-            ("chase 7.5\n", "", "line 22: 'defensive' has no 'chase'"),
-            ("chase 7.5", "run 7", "line 23: unknown parameter 'run'"),
+            ("chase 7.5", "chase far", "line 25: 'far' is not a number"),
+            ("chase 7.5\n", "", "line 24: 'defensive' has no 'chase'"),
+            ("chase 7.5", "run 7", "line 25: unknown parameter 'run'"),
             (
                 "stance aggressive",
                 "stance hold_fire",
-                "line 24: unknown stance 'hold_fire'",
+                "line 26: unknown stance 'hold_fire'",
             ),
             (
                 "stance aggressive",
                 "stance defensive",
-                "line 24: 'defensive' is described twice, first on line 22",
+                "line 26: 'defensive' is described twice, first on line 24",
             ),
             (
                 "stance defensive\nchase 7.5\n",

@@ -1,4 +1,4 @@
-//! Параметры вида юнитов: скорость, разгон, поворот, вес, оружие, здоровье.
+//! Параметры вида юнитов: скорость, разгон, поворот, башня, вес, оружие, здоровье.
 //!
 //! Здесь описано, какие параметры бывают, и записан один их набор,
 //! **образцовый** (`reference_stats`). На образцовых числах стоят тесты,
@@ -21,7 +21,7 @@ use crate::fixed::Fixed;
 use crate::game_data::WeaponId;
 use crate::unit::UnitKind;
 
-/// Как юнит меняет курс.
+/// Как поворачивается корпус или башня.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Turning {
     /// Мгновенно: курс сразу равен желаемому направлению.
@@ -48,6 +48,9 @@ pub struct UnitStats {
     /// На сколько скорость растёт за тик при разгоне.
     pub acceleration: Fixed,
     pub turning: Turning,
+    /// Как поворачивается башня. `None`: башни нет, юнит целится корпусом
+    /// (`turret.rs`).
+    pub turret: Option<Turning>,
     /// Вес. Важно только отношение весов: наложение двух юнитов делится
     /// между ними обратно весам (`collision.rs`), лёгкий отъезжает дальше.
     pub weight: Fixed,
@@ -55,6 +58,17 @@ pub struct UnitStats {
     pub weapon: Option<WeaponId>,
     /// Здоровье целого юнита. Больше нуля.
     pub max_health: u32,
+}
+
+/// Поворот образцовой техники, и корпуса, и башни. Шаг 3° за тик, 90°
+/// в секунду: cos 3° = 0,998630, sin 3° = 0,052336. Порог «дошёл» это
+/// cos 3,03° = 0,9986.
+fn ninety_degrees_per_second() -> Turning {
+    Turning::PerTick {
+        reach_cos: Fixed::from_ratio(9986, 10_000),
+        step_cos: Fixed::from_ratio(998_630, 1_000_000),
+        step_sin: Fixed::from_ratio(52_336, 1_000_000),
+    }
 }
 
 /// Образцовые параметры вида `kind`. Для тестов и для
@@ -67,6 +81,7 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // Разгон равен скорости: полная скорость с первого тика.
             acceleration: Fixed::from_ratio(1, 4),
             turning: Turning::Instant,
+            turret: None,
             weight: Fixed::ONE,
             weapon: Some(WeaponId(0)),
             // Меньше урона пушки (60): одно попадание убивает.
@@ -76,13 +91,10 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
             // 1/120 за тик: до 1/4 за 30 тиков, то есть за секунду.
             acceleration: Fixed::from_ratio(1, 120),
-            // Шаг 3° за тик, 90° в секунду: cos 3° = 0,998630,
-            // sin 3° = 0,052336. Порог «дошёл» это cos 3,03° = 0,9986.
-            turning: Turning::PerTick {
-                reach_cos: Fixed::from_ratio(9986, 10_000),
-                step_cos: Fixed::from_ratio(998_630, 1_000_000),
-                step_sin: Fixed::from_ratio(52_336, 1_000_000),
-            },
+            turning: ninety_degrees_per_second(),
+            // Не медленнее корпуса, в отличие от игры: так время до первого
+            // выстрела в сценариях не зависит от того, чем юнит целится.
+            turret: Some(ninety_degrees_per_second()),
             // В двадцать раз тяжелее пехоты: пехотинцу достаётся 20/21
             // наложения, машину он почти не сдвигает.
             weight: Fixed::from_int(20),

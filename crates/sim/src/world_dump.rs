@@ -169,7 +169,7 @@ pub fn world_dump(world: &World) -> String {
     text
 }
 
-/// Один юнит подробно: вид, точная позиция, курс, скорость, клетка,
+/// Один юнит подробно: вид, точная позиция, курс, ствол, скорость, клетка,
 /// сторона, здоровье, весь путь, его запрос
 /// пути и его команды в очереди. Каждая строка кончается `\n`.
 ///
@@ -193,6 +193,12 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         point_text(unit.heading),
         unit.heading.x.raw(),
         unit.heading.y.raw()
+    ));
+    text.push_str(&format!(
+        "aim {}, raw ({}, {})\n",
+        point_text(unit.aim),
+        unit.aim.x.raw(),
+        unit.aim.y.raw()
     ));
     text.push_str(&format!(
         "speed {:?}, raw {}\n",
@@ -741,6 +747,7 @@ mod tests {
              kind infantry\n\
              position (3.0000, 5.0000), raw (12884901888, 21474836480)\n\
              heading (1.0000, 0.0000), raw (4294967296, 0)\n\
+             aim (1.0000, 0.0000), raw (4294967296, 0)\n\
              speed 0.0000, raw 0\n\
              cell (1, 2), passable\n\
              side first\n\
@@ -786,6 +793,7 @@ mod tests {
                  kind vehicle\n\
                  position (3.0000, 5.0000), raw (12884901888, 21474836480)\n\
                  heading (0.0000, 1.0000), raw (0, 4294967296)\n\
+                 aim (1.0000, 0.0000), raw (4294967296, 0)\n\
                  speed 0.2500, raw 1073741824\n\
                  cell (1, 2), passable\n"
             ),

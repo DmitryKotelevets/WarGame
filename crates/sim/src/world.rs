@@ -362,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x1061_bfbb_0fa7_f246));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xcbe7_ba8b_223b_2e17));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -425,12 +425,17 @@ mod tests {
     }
 
     #[test]
-    fn hash_depends_on_reload_and_on_every_shell_field() {
+    fn hash_depends_on_reload_aim_and_every_shell_field() {
         let mut world = World::new(0, Map::new(8, 8));
         let id = world.units.spawn(Vec2Fixed::ZERO);
         let mut hashes = vec![world.hash()];
         world.units.get_mut(id).expect("юнит создан").reload_left = 1;
         hashes.push(world.hash());
+        // Было (1, 0): каждая правка меняет одну координату.
+        for aim in [Vec2Fixed::from_ints(1, 1), Vec2Fixed::from_ints(0, 0)] {
+            world.units.get_mut(id).expect("юнит создан").aim = aim;
+            hashes.push(world.hash());
+        }
 
         let shell = Shell {
             position: Vec2Fixed::from_ints(1, 2),
@@ -608,7 +613,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x05f5_0401_5b80_4814));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x9451_fb17_63ef_0383));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

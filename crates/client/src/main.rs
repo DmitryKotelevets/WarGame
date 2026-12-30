@@ -45,6 +45,7 @@ mod shell_view;
 mod simulation;
 mod stance_keys;
 mod terrain;
+mod turret_view;
 mod unit_pose;
 mod unit_shapes;
 mod unit_view;
@@ -211,6 +212,7 @@ fn main() -> ExitCode {
                 wreck_view::sync_wrecks,
                 unit_shapes::add_new_units,
                 unit_view::record_positions,
+                turret_view::record_turrets,
             )
                 .chain(),
         )
@@ -234,6 +236,8 @@ fn main() -> ExitCode {
             Update,
             (unit_view::interpolate, selection::draw_rings).chain(),
         )
+        // Башни стоят на корпусах сами, здесь только их поворот.
+        .add_systems(Update, turret_view::interpolate_turrets)
         // Снаряды в полёте. Порядок не важен: мир только читается.
         .insert_gizmo_config(shell_view::ShellGizmos, shell_view::line_config())
         .add_systems(Update, shell_view::draw)

@@ -1,6 +1,8 @@
-//! Атака: подъехать к врагу на дальность оружия и встать к нему лицом.
+//! Атака: подъехать к врагу на дальность оружия и встать.
 //!
-//! Здесь юнит только занимает позицию, стреляет он в `firing.rs`.
+//! Здесь юнит только занимает позицию. Башню к цели поворачивает
+//! `turret.rs`, стреляет юнит в `firing.rs`. Корпус здесь поворачивает
+//! лишь тот, у кого башни нет.
 //! Два приказа:
 //! - `Command::Attack`, «атакуй этого»: юнит едет за целью, куда бы она
 //!   ни ушла, пока цель есть в мире.
@@ -55,7 +57,7 @@ fn repath_distance() -> Fixed {
 
 /// Что решено для одного юнита в этом тике.
 enum Decision {
-    /// Цель на дальности: стоять и поворачиваться к ней.
+    /// Цель на дальности: стоять и целиться.
     Aim {
         target: UnitId,
         reason: AttackReason,
@@ -302,10 +304,12 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
             unit.speed = Fixed::ZERO;
             unit.state = UnitState::Attacking { target, reason };
             let to_target = target_position.map(|target| target - unit.position);
+            let stats = world.game_data.unit_stats(unit.kind);
             // У юнитов в одной точке направления нет: курс прежний.
-            if let Some(direction) = to_target.and_then(Vec2Fixed::normalize) {
-                let turning = world.game_data.unit_stats(unit.kind).turning;
-                unit.heading = turn_towards(unit.heading, direction, turning);
+            if stats.turret.is_none()
+                && let Some(direction) = to_target.and_then(Vec2Fixed::normalize)
+            {
+                unit.heading = turn_towards(unit.heading, direction, stats.turning);
             }
         }
         Decision::Chase(target) => world.path_queue.add(PathRequest {
@@ -457,6 +461,8 @@ mod tests {
         let attacker = spawn(&mut world, 40, 40, UnitKind::Vehicle, Side::First);
         // За спиной: новый юнит смотрит в +x.
         let target = spawn(&mut world, 20, 40, UnitKind::Infantry, Side::Second);
+        // Убитая цель отпустила бы башню обратно.
+        make_tough(&mut world);
         order(
             &mut world,
             Command::Attack {
@@ -466,11 +472,13 @@ mod tests {
         );
         steps(&mut world, 10);
         assert_eq!(unit(&world, attacker).position, point(40, 40));
-        let heading = unit(&world, attacker).heading;
-        assert_ne!(heading, point(1, 0));
-        assert_ne!(heading, point(-1, 0));
+        let aim = unit(&world, attacker).aim;
+        assert_ne!(aim, point(1, 0));
+        assert_ne!(aim, point(-1, 0));
         steps(&mut world, 60);
-        assert_eq!(unit(&world, attacker).heading, point(-1, 0));
+        assert_eq!(unit(&world, attacker).aim, point(-1, 0));
+        // Поворачивается только башня.
+        assert_eq!(unit(&world, attacker).heading, point(1, 0));
         assert_eq!(unit(&world, attacker).position, point(40, 40));
     }
 
@@ -732,7 +740,8 @@ mod tests {
         };
         assert_eq!(unit(&world, guard).state, attacking);
         steps(&mut world, 60);
-        assert_eq!(unit(&world, guard).heading, point(-1, 0));
+        assert_eq!(unit(&world, guard).aim, point(-1, 0));
+        assert_eq!(unit(&world, guard).heading, point(1, 0));
 
         let leave = Command::MoveTo {
             unit: enemy,

@@ -226,18 +226,8 @@ fn check_unit(name: &str, stats: &UnitStats, weapon_count: usize) -> Result<(), 
     Ok(())
 }
 
-/// Записывает в хеш параметры одного вида.
-fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
-    let UnitStats {
-        max_speed,
-        acceleration,
-        turning,
-        weight,
-        weapon,
-        max_health,
-    } = stats;
-    hasher.write_i64(max_speed.raw());
-    hasher.write_i64(acceleration.raw());
+/// Записывает в хеш скорость поворота корпуса или башни.
+fn hash_turning(turning: &Turning, hasher: &mut StateHasher) {
     match turning {
         Turning::Instant => hasher.write_u8(0),
         Turning::PerTick {
@@ -249,6 +239,30 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
             hasher.write_i64(reach_cos.raw());
             hasher.write_i64(step_cos.raw());
             hasher.write_i64(step_sin.raw());
+        }
+    }
+}
+
+/// Записывает в хеш параметры одного вида.
+fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
+    let UnitStats {
+        max_speed,
+        acceleration,
+        turning,
+        turret,
+        weight,
+        weapon,
+        max_health,
+    } = stats;
+    hasher.write_i64(max_speed.raw());
+    hasher.write_i64(acceleration.raw());
+    hash_turning(turning, hasher);
+    // Сначала «есть ли башня», потом её поворот.
+    match turret {
+        None => hasher.write_u8(0),
+        Some(turning) => {
+            hasher.write_u8(1);
+            hash_turning(turning, hasher);
         }
     }
     hasher.write_i64(weight.raw());
@@ -321,7 +335,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 20] = [
+        let edits: [Edit; 23] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -331,6 +345,9 @@ mod tests {
             |data| data.vehicle.max_speed = Fixed::from_ratio(1, 5),
             |data| data.vehicle.turning = Turning::Instant,
             |data| data.vehicle.weight = Fixed::from_int(2),
+            |data| data.vehicle.turret = None,
+            |data| data.vehicle.turret = Some(Turning::Instant),
+            |data| data.infantry.turret = data.vehicle.turret,
             |data| data.infantry.max_health = 41,
             |data| data.vehicle.max_health = 41,
             |data| data.weapons[0].range = Fixed::from_int(31),

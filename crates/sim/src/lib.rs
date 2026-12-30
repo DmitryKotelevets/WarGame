@@ -64,6 +64,7 @@ mod stuck_tests;
 pub mod target_choice;
 pub mod tick;
 pub mod turning;
+pub mod turret;
 pub mod unit;
 pub mod unit_path;
 pub mod unit_stats;
@@ -81,7 +82,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 28;
+pub const SIM_VERSION: u32 = 29;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;
