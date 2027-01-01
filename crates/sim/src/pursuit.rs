@@ -93,6 +93,10 @@ pub fn choose_pursuit(
             continue;
         }
         let distance = (enemy.position - unit.position).length();
+        // Навесом по нему не попасть, а подъехав, юнит станет ещё ближе.
+        if distance < weapon.min_range() {
+            continue;
+        }
         let is_nearer = match &best {
             Some((_, best_distance)) => distance < *best_distance,
             None => true,

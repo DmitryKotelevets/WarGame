@@ -545,6 +545,8 @@ proptest! {
         // Короткая дальность: на маленькой карте иначе некого догонять.
         for weapon in &mut world.game_data.weapons {
             weapon.range = Fixed::from_int(8);
+            // У гаубицы наименьшая дальность вышла бы больше наибольшей.
+            weapon.lob = None;
         }
         for (x, y, is_vehicle, is_aggressive) in guards {
             let kind = if is_vehicle { UnitKind::Vehicle } else { UnitKind::Infantry };

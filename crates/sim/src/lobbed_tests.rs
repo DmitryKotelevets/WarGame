@@ -22,7 +22,8 @@ use crate::unit::{Side, UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
-const HOWITZER: WeaponId = WeaponId(2);
+/// Своя гаубица теста, четвёртая в списке: у образцовой есть разброс.
+const HOWITZER: WeaponId = WeaponId(3);
 
 fn point(x: i32, y: i32) -> Vec2Fixed {
     Vec2Fixed::from_ints(x, y)
@@ -40,6 +41,7 @@ fn howitzer() -> WeaponStats {
         lob: Some(LobStats {
             blast_radius: Fixed::from_int(6),
             scatter: Fixed::ZERO,
+            min_range: Fixed::ZERO,
         }),
     }
 }
@@ -292,6 +294,7 @@ fn launch_at(shooter: UnitId, from: Vec2Fixed, aim: Vec2Fixed, scatter: Fixed) -
         lob: LobStats {
             blast_radius: Fixed::from_int(6),
             scatter,
+            min_range: Fixed::ZERO,
         },
     }
 }
@@ -365,9 +368,10 @@ fn same_seed_gives_the_same_battle_and_another_seed_does_not() {
         let mut world = world();
         world.rng = Rng::new(seed);
         world.game_data.vehicle.weapon = Some(HOWITZER);
-        world.game_data.weapons[2].lob = Some(LobStats {
+        world.game_data.weapons[3].lob = Some(LobStats {
             blast_radius: Fixed::from_int(6),
             scatter: Fixed::from_int(10),
+            min_range: Fixed::ZERO,
         });
         for y in [40, 60, 80] {
             world.create_unit(point(30, y), UnitKind::Vehicle, Side::First);
@@ -418,7 +422,7 @@ fn target_choice_counts_the_roof() {
     let damage = |world: &World| {
         expected_damage(
             &world.game_data,
-            &world.game_data.weapons[2],
+            &world.game_data.weapons[3],
             world.units.get(shooter).expect("жив"),
             world.units.get(tank).expect("жив"),
         )
@@ -427,9 +431,9 @@ fn target_choice_counts_the_roof() {
     assert_eq!(choice(&world), Some(tank));
 
     // Крышу не пробить, и десятая часть урона это ноль: не цель.
-    world.game_data.weapons[2].penetration = 29;
+    world.game_data.weapons[3].penetration = 29;
     assert_eq!(damage(&world), 6);
-    world.game_data.weapons[2].damage = 9;
+    world.game_data.weapons[3].damage = 9;
     assert_eq!(choice(&world), None);
 }
 
@@ -439,13 +443,13 @@ fn threat_of_a_howitzer_counts_the_roof() {
     world.game_data.infantry.weapon = Some(HOWITZER);
     let id = add(&mut world, point(60, 60), UnitKind::Infantry, Side::Second);
     // Пробивает крышу (30), но не корму (40).
-    world.game_data.weapons[2].penetration = 35;
+    world.game_data.weapons[3].penetration = 35;
     let threat = |world: &World| {
         let enemy = world.units.get(id).expect("жив");
         threat_of(&world.game_data, UnitKind::Vehicle, enemy)
     };
     let lobbed = threat(&world);
-    world.game_data.weapons[2].lob = None;
+    world.game_data.weapons[3].lob = None;
     assert!(lobbed > threat(&world));
 }
 

@@ -99,7 +99,7 @@ pub fn leave_wrecks(world: &mut World) {
         }
         match unit.kind {
             UnitKind::Infantry => continue,
-            UnitKind::Vehicle => {}
+            UnitKind::Vehicle | UnitKind::Artillery => {}
         }
         // Вне карты клеток нет, закрывать нечего.
         if let Some(cell) = world.map.cell_at(unit.position) {

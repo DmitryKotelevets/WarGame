@@ -442,6 +442,7 @@ pub fn kind_text(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Infantry => "infantry",
         UnitKind::Vehicle => "vehicle",
+        UnitKind::Artillery => "artillery",
     }
 }
 
@@ -1079,6 +1080,7 @@ mod tests {
     fn kind_words_are_the_ones_the_scenario_reads() {
         assert_eq!(kind_text(UnitKind::Infantry), "infantry");
         assert_eq!(kind_text(UnitKind::Vehicle), "vehicle");
+        assert_eq!(kind_text(UnitKind::Artillery), "artillery");
     }
 
     #[test]

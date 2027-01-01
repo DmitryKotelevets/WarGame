@@ -317,7 +317,7 @@ fn tools_list_result() -> Value {
                                 'at <tick> face <x> <y> <units...>' (x y is \
                                 a direction; put it after a move order of \
                                 the same tick, which clears the facing), \
-                                'at <tick> spawn <x> <y> [infantry|vehicle \
+                                'at <tick> spawn <x> <y> [infantry|vehicle|artillery \
                                 [first|second]]'. Units are numbers from \
                                 world_state, a list may hold ranges: '0 2-4'. \
                                 The tick must not be in the past; the current \
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(advanced["result"]["isError"], false);
         assert_eq!(
             advanced["result"]["content"][0]["text"],
-            "tick 10, units 2\nhash f7b11bd05a14f921"
+            "tick 10, units 2\nhash 72a5a796533adb76"
         );
     }
 

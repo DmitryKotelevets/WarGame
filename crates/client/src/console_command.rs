@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! help
-//! spawn [infantry|vehicle] [count] [enemy]
+//! spawn [infantry|vehicle|artillery] [count] [enemy]
 //! ```
 //!
 //! `spawn` создаёт юнитов в точке под курсором: игрок координат не знает,
@@ -44,7 +44,8 @@ use crate::terrain::GroundRect;
 pub const MAX_SPAWN_COUNT: u32 = 100;
 
 /// Ответ на команду `help`.
-const HELP_TEXT: &str = "commands: help | spawn [infantry|vehicle] [count] [enemy] (at the cursor)";
+const HELP_TEXT: &str =
+    "commands: help | spawn [infantry|vehicle|artillery] [count] [enemy] (at the cursor)";
 
 /// Разобранная строка консоли.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -116,9 +117,10 @@ fn parse_spawn(arguments: &[&str]) -> Result<ConsoleCommand, String> {
         kind = match rest[0] {
             "infantry" => UnitKind::Infantry,
             "vehicle" => UnitKind::Vehicle,
+            "artillery" => UnitKind::Artillery,
             unknown => {
                 return Err(format!(
-                    "unknown unit kind '{unknown}', expected 'infantry' or 'vehicle'"
+                    "unknown unit kind '{unknown}', expected 'infantry', 'vehicle' or 'artillery'"
                 ));
             }
         };
@@ -133,7 +135,7 @@ fn parse_spawn(arguments: &[&str]) -> Result<ConsoleCommand, String> {
         },
         [_, extra, ..] => {
             return Err(format!(
-                "unexpected word '{extra}', expected 'spawn [infantry|vehicle] [count] [enemy]'"
+                "unexpected word '{extra}', expected 'spawn [infantry|vehicle|artillery] [count] [enemy]'"
             ));
         }
     };
@@ -282,6 +284,7 @@ mod tests {
             ("spawn vehicle enemy", UnitKind::Vehicle, 1),
             ("spawn 5 enemy", UnitKind::Infantry, 5),
             ("spawn vehicle 3 enemy", UnitKind::Vehicle, 3),
+            ("spawn artillery 2 enemy", UnitKind::Artillery, 2),
         ] {
             assert_eq!(
                 parse_line(line),
@@ -296,7 +299,7 @@ mod tests {
         // Не в конце это не сторона, а непонятный вид.
         assert_eq!(
             parse_error("spawn enemy vehicle"),
-            "unknown unit kind 'enemy', expected 'infantry' or 'vehicle'"
+            "unknown unit kind 'enemy', expected 'infantry', 'vehicle' or 'artillery'"
         );
     }
 
@@ -347,7 +350,7 @@ mod tests {
         assert_eq!(parse_error("help me"), "'help' takes no arguments");
         assert_eq!(
             parse_error("spawn tank"),
-            "unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
+            "unknown unit kind 'tank', expected 'infantry', 'vehicle' or 'artillery'"
         );
         assert_eq!(
             parse_error("spawn vehicle many"),
@@ -358,12 +361,12 @@ mod tests {
         assert_eq!(parse_error("spawn 101"), "count must be from 1 to 100");
         assert_eq!(
             parse_error("spawn vehicle 5 6"),
-            "unexpected word '6', expected 'spawn [infantry|vehicle] [count] [enemy]'"
+            "unexpected word '6', expected 'spawn [infantry|vehicle|artillery] [count] [enemy]'"
         );
         // Вид после числа: порядок слов другой.
         assert_eq!(
             parse_error("spawn 5 vehicle"),
-            "unexpected word 'vehicle', expected 'spawn [infantry|vehicle] [count] [enemy]'"
+            "unexpected word 'vehicle', expected 'spawn [infantry|vehicle|artillery] [count] [enemy]'"
         );
         // Команды пишутся строчными буквами.
         assert_eq!(parse_error("Spawn"), "unknown command 'Spawn', try 'help'");
@@ -484,7 +487,7 @@ mod tests {
         let bad = run_line("spawn tank", &mut world, cursor_at(4.0, 4.0), &ground);
         assert_eq!(
             bad.text,
-            "unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
+            "unknown unit kind 'tank', expected 'infantry', 'vehicle' or 'artillery'"
         );
         assert!(!bad.queued);
 

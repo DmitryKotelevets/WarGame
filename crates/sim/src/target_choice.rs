@@ -12,7 +12,7 @@
 //!   в секундах. Поэтому раненый выгоднее целого. Урон берётся по той
 //!   стороне, которой враг сейчас повёрнут (`armor.rs`), поэтому
 //!   подставивший борт выгоднее стоящего лбом. Кому урона нет совсем,
-//!   тот не цель;
+//!   тот не цель. Как и тот, кто ближе наименьшей дальности оружия;
 //! - близость: от 1 вплотную до 1/2 на краю дальности;
 //! - врага, которого и так добивают свои, оценка вдвое меньше;
 //! - у нынешней цели оценка на четверть больше: иначе юнит метался бы
@@ -50,7 +50,8 @@ pub fn is_thinking(tick: Tick, id: UnitId) -> bool {
 ///
 /// Едущий к цели не считается: стрелять он начнёт ещё не скоро. А кто бьёт
 /// по дороге, тот считается: его цель уже на дальности. Юнит с выбитым
-/// орудием целится, но залпа не даст, и тоже не считается.
+/// орудием целится, но залпа не даст, и тоже не считается. Как и гаубица,
+/// которой приказали бить врага ближе её наименьшей дальности.
 pub fn aimed_damage(world: &World) -> Vec<u64> {
     let mut damage = vec![0; world.units.slot_count()];
     for unit in world.units.iter() {
@@ -66,6 +67,9 @@ pub fn aimed_damage(world: &World) -> Vec<u64> {
             world.units.get(target),
             world.game_data.weapon_of(unit.kind),
         ) {
+            if (target.position - unit.position).length() < weapon.min_range() {
+                continue;
+            }
             let expected = expected_damage(&world.game_data, weapon, unit, target);
             damage[slot_of(target)] += u64::from(expected);
         }
@@ -109,13 +113,16 @@ pub fn choose_target(
         if enemy.side == unit.side {
             continue;
         }
+        let distance = (enemy.position - unit.position).length();
+        if distance < weapon.min_range() {
+            continue;
+        }
         let damage = expected_damage(&world.game_data, weapon, unit, enemy);
         if damage == 0 {
             continue;
         }
         // Оружие, каким оно оказывается против этого врага.
         let weapon = WeaponStats { damage, ..*weapon };
-        let distance = (enemy.position - unit.position).length();
         let mut enemy_score = score(world, unit.kind, &weapon, enemy, distance);
 
         // Свой собственный залп добиванием не считается.

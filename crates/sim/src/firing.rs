@@ -130,7 +130,7 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
 
     let to_target = target.position - unit.position;
     let distance = to_target.length();
-    if distance > weapon.range {
+    if distance > weapon.range || distance < weapon.min_range() {
         return None;
     }
     // Цель в той же точке: направления к ней нет, ствол может

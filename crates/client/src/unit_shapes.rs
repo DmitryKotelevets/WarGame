@@ -49,6 +49,15 @@ const NOSE_COLOR: Color = Color::srgb(0.2, 0.2, 0.22);
 /// Цвет остова: гарь. Чья была машина, уже не важно.
 const WRECK_COLOR: Color = Color::srgb(0.1, 0.09, 0.08);
 
+/// Ствол гаубицы, метры: длиннее и толще танкового, чтобы артиллерию
+/// узнавали издали.
+const HOWITZER_LENGTH: f32 = 2.8;
+const HOWITZER_THICKNESS: f32 = 0.3;
+
+/// Насколько ствол задран, радианы: 35 градусов. Это только картинка,
+/// угла возвышения в симуляции нет.
+const HOWITZER_ELEVATION: f32 = 0.61;
+
 /// Общие формы и материалы юнитов. `Handle` это указатель на форму
 /// или материал в хранилище Bevy.
 #[derive(Resource)]
@@ -58,6 +67,7 @@ pub struct UnitShapes {
     pub nose_mesh: Handle<Mesh>,
     pub turret_mesh: Handle<Mesh>,
     pub barrel_mesh: Handle<Mesh>,
+    pub howitzer_mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
     pub enemy_material: Handle<StandardMaterial>,
     pub nose_material: Handle<StandardMaterial>,
@@ -80,6 +90,8 @@ pub fn new_unit_shapes(
     let turret_mesh = meshes.add(Cuboid::new(TURRET_SIDE, TURRET_HEIGHT, TURRET_SIDE));
     let barrel = Cuboid::new(BARREL_LENGTH, BARREL_THICKNESS, BARREL_THICKNESS);
     let barrel_mesh = meshes.add(barrel);
+    let howitzer = Cuboid::new(HOWITZER_LENGTH, HOWITZER_THICKNESS, HOWITZER_THICKNESS);
+    let howitzer_mesh = meshes.add(howitzer);
 
     UnitShapes {
         infantry_mesh,
@@ -87,6 +99,7 @@ pub fn new_unit_shapes(
         nose_mesh,
         turret_mesh,
         barrel_mesh,
+        howitzer_mesh,
         material: materials.add(SHAPE_COLOR),
         enemy_material: materials.add(ENEMY_COLOR),
         nose_material: materials.add(NOSE_COLOR),
@@ -101,7 +114,7 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
     // растёт на один. Сама форма не копируется.
     let mesh = match unit.kind {
         UnitKind::Infantry => shapes.infantry_mesh.clone(),
-        UnitKind::Vehicle => shapes.vehicle_mesh.clone(),
+        UnitKind::Vehicle | UnitKind::Artillery => shapes.vehicle_mesh.clone(),
     };
     let is_enemy = unit.side != PLAYER_SIDE;
     let material = if is_enemy {
@@ -156,7 +169,26 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
                 )],
             ));
         }
+        UnitKind::Artillery => {
+            // Башни нет: ствол закреплён на корпусе и поворачивается с ним.
+            shape.with_child((
+                Mesh3d(shapes.howitzer_mesh.clone()),
+                MeshMaterial3d(shapes.nose_material.clone()),
+                howitzer_transform(),
+            ));
+        }
     }
+}
+
+/// Место ствола гаубицы относительно центра корпуса: задран вверх, казённик
+/// стоит на крыше позади середины.
+fn howitzer_transform() -> Transform {
+    let rotation = Quat::from_rotation_z(HOWITZER_ELEVATION);
+    let hull_top = vehicle_mesh_offset().y + VEHICLE_HEIGHT / 2.0;
+    let breech = Vec3::new(-0.6, hull_top + 0.2, 0.0);
+    // Центр бруска впереди казённика на половину длины.
+    let centre = breech + rotation * Vec3::X * (HOWITZER_LENGTH / 2.0);
+    Transform::from_translation(centre).with_rotation(rotation)
 }
 
 /// Убирает формы юнитов, которых в мире больше нет. Работает

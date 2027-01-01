@@ -1,0 +1,40 @@
+# Артиллерия (шаг 8.5.2): две гаубицы, две сцены. Обе с места не сходят.
+#   Сцена 1, внизу: гаубица бьёт навесом через длинную стену и убивает трёх
+#   пехотинцев за ней. Они в режиме «не стрелять»: смотреть надо на снаряды.
+#   Сцена 2, вверху: отряд пехоты бежит к чужой гаубице. По дальним она
+#   успевает выстрелить, а кто ближе 25 м, в того уже не может. Винтовки
+#   пробивают её тонкую броню, и она гибнет.
+# Сцены далеко друг от друга: до чужого врага никто не достаёт.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/artillery.txt
+# В окне: cargo run -p client -- scenarios/artillery.txt
+
+seed 1
+ticks 1800
+map maps/field_big.txt
+armor
+
+# Сцена 1.
+unit 50 12 artillery first    # 0
+unit 50 62 infantry second    # 1
+unit 53 62 infantry second    # 2
+unit 50 65 infantry second    # 3
+
+# Сцена 2.
+unit 78 114 artillery second  # 4
+unit 68 62 infantry first     # 5
+unit 72 62 infantry first     # 6
+unit 76 62 infantry first     # 7
+unit 80 62 infantry first     # 8
+unit 84 62 infantry first     # 9
+unit 88 62 infantry first     # 10
+
+at 0 stance hold_position 0 4
+at 0 stance hold_fire 1-3
+at 0 move 5 68 104
+at 0 move 6 72 104
+at 0 move 7 76 104
+at 0 move 8 80 104
+at 0 move 9 84 104
+at 0 move 10 86 106

@@ -24,6 +24,7 @@ fn world_with_unarmed(unarmed: UnitKind) -> World {
     match unarmed {
         UnitKind::Infantry => world.game_data.infantry.weapon = None,
         UnitKind::Vehicle => world.game_data.vehicle.weapon = None,
+        UnitKind::Artillery => world.game_data.artillery.weapon = None,
     }
     world
 }

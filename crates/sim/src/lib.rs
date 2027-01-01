@@ -16,6 +16,8 @@
 pub mod armor;
 #[cfg(test)]
 mod armor_tests;
+#[cfg(test)]
+mod artillery_tests;
 pub mod attack;
 pub mod avoidance;
 pub mod blocked_stop;
@@ -99,7 +101,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 35;
+pub const SIM_VERSION: u32 = 36;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

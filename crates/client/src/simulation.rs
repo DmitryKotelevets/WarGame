@@ -133,12 +133,21 @@ pub fn enemy_vehicle_start_positions() -> [Vec2Fixed; 4] {
     ]
 }
 
+/// Места двух гаубиц игрока: позади отряда, за длинной стеной. Ближе
+/// нельзя: гаубица бьёт на 80 м и сама отъезжает к врагу ещё на 10 м,
+/// а бой не должен начаться с первого тика. До шеренги противника отсюда
+/// 88 м.
+pub fn artillery_start_positions() -> [Vec2Fixed; 2] {
+    [Vec2Fixed::from_ints(62, 24), Vec2Fixed::from_ints(68, 24)]
+}
+
 /// Мир в начале игры: карта, отряд игрока и отряд противника, все стоят
 /// без приказов. В атаку противника потом шлёт `bot.rs`.
 ///
 /// Пехота игрока создаётся первой и получает номера с 0 по 4, его
-/// техника идёт за ней, противник последним: тесты приказов (`orders.rs`) берут юниты по этим номерам
-/// и рассчитаны на пехоту.
+/// техника идёт за ней, потом противник: тесты приказов (`orders.rs`) берут
+/// юниты по этим номерам и рассчитаны на пехоту. Гаубицы игрока последние,
+/// чтобы прежние номера не сдвинулись.
 ///
 /// `game_data` это параметры юнитов и оружия из файла (`data_file.rs`).
 ///
@@ -157,6 +166,9 @@ pub fn new_sim_world(map: Map, game_data: GameData) -> SimWorld {
     }
     for position in enemy_vehicle_start_positions() {
         world.create_unit(position, UnitKind::Vehicle, ENEMY_SIDE);
+    }
+    for position in artillery_start_positions() {
+        world.create_unit(position, UnitKind::Artillery, PLAYER_SIDE);
     }
     SimWorld { world }
 }
@@ -283,16 +295,17 @@ mod tests {
         assert_eq!(sim_world.world.commands.len(), 0);
 
         let units: Vec<Unit> = sim_world.world.units.iter().cloned().collect();
-        assert_eq!(units.len(), 25);
+        assert_eq!(units.len(), 27);
         for (index, unit) in units.iter().enumerate() {
             assert_eq!(unit.destination(), None);
             // Игрок: пехота с номерами 0-4, техника 5-10. Потом противник:
-            // пехота 11-20, техника 21-24.
+            // пехота 11-20, техника 21-24. Последними гаубицы игрока.
             let (expected_kind, expected_side) = match index {
                 0..=4 => (UnitKind::Infantry, PLAYER_SIDE),
                 5..=10 => (UnitKind::Vehicle, PLAYER_SIDE),
                 11..=20 => (UnitKind::Infantry, ENEMY_SIDE),
-                _ => (UnitKind::Vehicle, ENEMY_SIDE),
+                21..=24 => (UnitKind::Vehicle, ENEMY_SIDE),
+                _ => (UnitKind::Artillery, PLAYER_SIDE),
             };
             assert_eq!(unit.side, expected_side, "юнит {index}");
             assert_eq!(unit.kind, expected_kind, "юнит {index}");
@@ -351,7 +364,8 @@ mod tests {
         positions.extend(vehicle_start_positions());
         positions.extend(enemy_start_positions());
         positions.extend(enemy_vehicle_start_positions());
-        assert_eq!(positions.len(), 25);
+        positions.extend(artillery_start_positions());
+        assert_eq!(positions.len(), 27);
         for position in positions {
             let cell = map.cell_at(position).expect("юнит стоит внутри карты");
             assert!(map.is_passable(cell), "{cell:?}");

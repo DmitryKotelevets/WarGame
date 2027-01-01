@@ -12,7 +12,9 @@
 //! за один тик: она едет так же, как ехал любой юнит до появления видов.
 //! Техника разгоняется секунду и поворачивает на 90° в секунду.
 //!
-//! Наибольшая скорость у обоих видов одна. Избегание (`avoidance.rs`)
+//! Артиллерия медленнее и башни не имеет.
+//!
+//! Наибольшая скорость у пехоты и техники одна. Избегание (`avoidance.rs`)
 //! на это рассчитывает: попутного соседа оно помехой не считает, потому
 //! что догнать его нельзя. Файл позволяет задать разные скорости; тогда
 //! быстрый юнит упрётся в медленного попутного и будет его толкать.
@@ -77,6 +79,16 @@ fn ninety_degrees_per_second() -> Turning {
     }
 }
 
+/// Поворот образцовой артиллерии. Шаг 1,5° за тик: cos 1,5° = 0,999657,
+/// sin 1,5° = 0,026177. Порог «дошёл» это cos 1,53° = 0,999643.
+fn forty_five_degrees_per_second() -> Turning {
+    Turning::PerTick {
+        reach_cos: Fixed::from_ratio(999_643, 1_000_000),
+        step_cos: Fixed::from_ratio(999_657, 1_000_000),
+        step_sin: Fixed::from_ratio(26_177, 1_000_000),
+    }
+}
+
 /// Образцовые параметры вида `kind`. Для тестов и для
 /// `GameData::reference`; системам нужны параметры из мира.
 pub fn reference_stats(kind: UnitKind) -> UnitStats {
@@ -112,6 +124,20 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // Тоже без брони, в отличие от игры: прежние тесты и сценарии
             // проверяют другие правила, и броня сделала бы пехоту в них
             // бессильной. Модулей нет по той же причине.
+            armor: Armor::NONE,
+            module_repair_ticks: None,
+        },
+        UnitKind::Artillery => UnitStats {
+            // 6 м/с, медленнее остальных.
+            max_speed: Fixed::from_ratio(1, 5),
+            // 3 м/с за секунду: полная скорость за две секунды.
+            acceleration: Fixed::from_ratio(1, 300),
+            turning: forty_five_degrees_per_second(),
+            turret: None,
+            weight: Fixed::from_int(20),
+            weapon: Some(WeaponId(2)),
+            max_health: 150,
+            // Броня и модули только в `GameData::reference_with_armor`.
             armor: Armor::NONE,
             module_repair_ticks: None,
         },

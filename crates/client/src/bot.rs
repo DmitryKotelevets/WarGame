@@ -416,7 +416,7 @@ mod tests {
             app.update();
         }
         let world = &app.world().resource::<SimWorld>().world;
-        assert_eq!(count_sides(world), (11, 14));
+        assert_eq!(count_sides(world), (13, 14));
         for unit in world.units.iter() {
             assert!(matches!(unit.state, UnitState::Standing { .. }));
         }

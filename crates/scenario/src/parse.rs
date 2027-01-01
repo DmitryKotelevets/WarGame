@@ -39,8 +39,8 @@
 //! строка `face` пишется после приказа ехать на том же тике: приказ ехать
 //! прежний курс стирает (`sim::facing`).
 //!
-//! В строке `unit` после координат может стоять вид: `infantry` или
-//! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
+//! В строке `unit` после координат может стоять вид: `infantry`,
+//! `vehicle` или `artillery`. Без слова юнит пехотинец: так читаются сценарии, написанные
 //! до появления видов.
 //!
 //! После вида может стоять сторона: `first` или `second`. Без слова юнит
@@ -126,7 +126,7 @@ pub enum ScenarioAction {
         units: Vec<usize>,
         direction: Vec2Fixed,
     },
-    /// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`: «создать
+    /// Строка `at <tick> spawn <x> <y> [infantry|vehicle|artillery [first|second]]`: «создать
     /// юнит», станет `Command::SpawnUnit`.
     Spawn {
         position: Vec2Fixed,
@@ -221,7 +221,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
             "unit" => {
                 if words.len() < 3 || words.len() > 5 {
                     return Err(format!(
-                        "line {line_number}: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
+                        "line {line_number}: expected 'unit <x> <y> [infantry|vehicle|artillery [first|second]]'"
                     ));
                 }
                 let x = parse_coordinate(words[1], line_number)?;
@@ -527,12 +527,12 @@ fn parse_unit_list(words: &[&str], line_number: usize) -> Result<Vec<usize>, Str
     Ok(units)
 }
 
-/// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`, уже разбитая
+/// Строка `at <tick> spawn <x> <y> [infantry|vehicle|artillery [first|second]]`, уже разбитая
 /// на слова.
 fn parse_spawn_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
     if words.len() < 5 || words.len() > 7 {
         return Err(format!(
-            "line {line_number}: expected 'at <tick> spawn <x> <y> [infantry|vehicle [first|second]]'"
+            "line {line_number}: expected 'at <tick> spawn <x> <y> [infantry|vehicle|artillery [first|second]]'"
         ));
     }
     let tick = parse_u32(words[1], line_number)?;
@@ -599,9 +599,10 @@ fn parse_unit_kind(word: &str, line_number: usize) -> Result<UnitKind, String> {
     match word {
         "infantry" => Ok(UnitKind::Infantry),
         "vehicle" => Ok(UnitKind::Vehicle),
+        "artillery" => Ok(UnitKind::Artillery),
         unknown => Err(format!(
             "line {line_number}: unknown unit kind '{unknown}', \
-             expected 'infantry' or 'vehicle'"
+             expected 'infantry', 'vehicle' or 'artillery'"
         )),
     }
 }
@@ -717,7 +718,8 @@ mod tests {
     #[test]
     fn unit_kind_is_an_optional_third_word() {
         let scenario = parse_scenario(
-            "seed 1\nticks 2\nmap a.txt\nunit 3 4\nunit 5 6 vehicle\nunit -7 8 infantry\n",
+            "seed 1\nticks 2\nmap a.txt\nunit 3 4\nunit 5 6 vehicle\nunit -7 8 infantry\n\
+             unit 9 10 artillery\n",
         )
         .expect("сценарий правильный");
         // Без слова это пехота; номера по-прежнему по порядку строк.
@@ -731,6 +733,11 @@ mod tests {
                     side: Side::First,
                 },
                 infantry(-7, 8),
+                ScenarioUnit {
+                    position: Vec2Fixed::from_ints(9, 10),
+                    kind: UnitKind::Artillery,
+                    side: Side::First,
+                },
             ]
         );
     }
@@ -763,11 +770,11 @@ mod tests {
         // Сторона без вида: слово стоит на месте вида.
         assert_eq!(
             error_of(&format!("{head}unit 3 4 second")),
-            "line 3: unknown unit kind 'second', expected 'infantry' or 'vehicle'"
+            "line 3: unknown unit kind 'second', expected 'infantry', 'vehicle' or 'artillery'"
         );
         assert_eq!(
             error_of(&format!("{head}unit 3 4 vehicle second 5")),
-            "line 3: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
+            "line 3: expected 'unit <x> <y> [infantry|vehicle|artillery [first|second]]'"
         );
         assert_eq!(
             error_of(&format!("{head}at 1 spawn 3 4 vehicle third")),
@@ -780,12 +787,12 @@ mod tests {
         let head = "seed 1\nticks 1\n";
         assert_eq!(
             error_of(&format!("{head}unit 3 4 tank")),
-            "line 3: unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
+            "line 3: unknown unit kind 'tank', expected 'infantry', 'vehicle' or 'artillery'"
         );
         // Слова вида пишутся строчными буквами, как и всё в сценарии.
         assert_eq!(
             error_of(&format!("{head}unit 3 4 Vehicle")),
-            "line 3: unknown unit kind 'Vehicle', expected 'infantry' or 'vehicle'"
+            "line 3: unknown unit kind 'Vehicle', expected 'infantry', 'vehicle' or 'artillery'"
         );
         assert_eq!(
             error_of(&format!("{head}unit 3 4 vehicle 5")),
@@ -904,7 +911,7 @@ mod tests {
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 3"),
-            "line 3: expected 'unit <x> <y> [infantry|vehicle [first|second]]'"
+            "line 3: expected 'unit <x> <y> [infantry|vehicle|artillery [first|second]]'"
         );
         assert_eq!(
             error_of("seed 1\nticks 1\nunit 0 0\nat 2 move 0 10"),
@@ -1342,8 +1349,7 @@ mod tests {
     #[test]
     fn spawn_line_errors_name_the_line() {
         let head = "seed 1\nticks 9\nmap a.txt\n";
-        let expected =
-            "line 4: expected 'at <tick> spawn <x> <y> [infantry|vehicle [first|second]]'";
+        let expected = "line 4: expected 'at <tick> spawn <x> <y> [infantry|vehicle|artillery [first|second]]'";
         // Мало слов и много слов.
         assert_eq!(error_of(&format!("{head}at 1 spawn 5\n")), expected);
         assert_eq!(error_of(&format!("{head}at 1 spawn\n")), expected);
@@ -1361,7 +1367,7 @@ mod tests {
         );
         assert_eq!(
             error_of(&format!("{head}at 1 spawn 5 6 tank\n")),
-            "line 4: unknown unit kind 'tank', expected 'infantry' or 'vehicle'"
+            "line 4: unknown unit kind 'tank', expected 'infantry', 'vehicle' or 'artillery'"
         );
     }
 }

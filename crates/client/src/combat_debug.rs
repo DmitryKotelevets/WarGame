@@ -21,6 +21,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use sim::TICKS_PER_SECOND;
+use sim::fixed::Fixed as SimFixed;
 use sim::map::Map;
 use sim::pursuit::chase_limit;
 use sim::stance::Stance;
@@ -146,7 +147,7 @@ fn post_of(unit: &Unit) -> Option<Vec2Fixed> {
     }
 }
 
-/// Круги юнита: дальность оружия, а если он может сам погнаться за врагом,
+/// Круги юнита: дальность оружия и наименьшая, если она есть, а если он может сам погнаться за врагом,
 /// то ещё предел погони и колечко на посту. У безоружного кругов нет.
 pub fn circles(world: &SimulationWorld, unit: &Unit) -> Vec<Circle> {
     let weapon = match world.game_data.weapon_of(unit.kind) {
@@ -158,6 +159,14 @@ pub fn circles(world: &SimulationWorld, unit: &Unit) -> Vec<Circle> {
         radius: fixed_to_f32(weapon.range),
         color: RANGE_COLOR,
     }];
+    // Ближе этого круга гаубица не бьёт.
+    if weapon.min_range() > SimFixed::ZERO {
+        circles.push(Circle {
+            centre: unit.position,
+            radius: fixed_to_f32(weapon.min_range()),
+            color: RANGE_COLOR,
+        });
+    }
     // С безвредным оружием юнит за врагом не едет (`sim::pursuit`).
     if weapon.damage > 0
         && let Some(post) = post_of(unit)
@@ -302,7 +311,6 @@ pub fn draw_labels(
 mod tests {
     use super::*;
     use crate::player::{ENEMY_SIDE, PLAYER_SIDE};
-    use sim::fixed::Fixed as SimFixed;
     use sim::unit::UnitKind;
 
     /// Мир 64 на 64 клетки: пехотинец игрока в (20, 20) и машина врага
@@ -320,6 +328,20 @@ mod tests {
 
     fn unit(world: &SimulationWorld, id: UnitId) -> &Unit {
         world.units.get(id).expect("the unit is in the world")
+    }
+
+    #[test]
+    fn howitzer_has_a_second_circle_for_its_minimum_range() {
+        let (mut world, _, _) = two_enemies();
+        let id = world.create_unit(point(60, 60), UnitKind::Artillery, PLAYER_SIDE);
+        world.units.get_mut(id).expect("alive").stance = Stance::HoldPosition;
+        assert_eq!(
+            circles(&world, unit(&world, id)),
+            vec![
+                circle(point(60, 60), 80.0, RANGE_COLOR),
+                circle(point(60, 60), 25.0, RANGE_COLOR),
+            ]
+        );
     }
 
     /// Задаёт состояние напрямую: здесь проверяется картинка, а не то,

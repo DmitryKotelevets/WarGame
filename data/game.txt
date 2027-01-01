@@ -39,7 +39,10 @@
 #   scatter       разброс навеса, м, от 0 до 20: как далеко от цели может
 #                 лечь снаряд на полной дальности. Вплотную разброса нет.
 #                 У прямого оружия none
-#   lifetime      сколько секунд лежит остов подбитой техники. Правка
+#   min_range     наименьшая дальность навеса, м, от 0 до половины range:
+#                 по тому, кто ближе, оружие не стреляет.
+#                 У прямого оружия none
+#   lifetime      сколько секунд лежит остов техники и артиллерии. Правка
 #                 действует на новые остовы, лежащие доживают свой срок
 #   chase         как далеко от своего места стоящий без приказа едет
 #                 к врагу сам, м, от 0 до 100. Ноль: с места не сходит
@@ -52,6 +55,7 @@ weapon rifle
     shell_speed instant
     blast_radius none
     scatter none
+    min_range none
 
 weapon cannon
     range 40
@@ -61,9 +65,8 @@ weapon cannon
     shell_speed 70
     blast_radius none
     scatter none
+    min_range none
 
-# Пока ее никто не носит: артиллерия это шаг 8.5.2. Посмотреть можно,
-# поставив технике ниже weapon howitzer.
 weapon howitzer
     range 80
     reload 8
@@ -72,6 +75,7 @@ weapon howitzer
     shell_speed 40
     blast_radius 5
     scatter 6
+    min_range 25
 
 unit infantry
     speed 7.5
@@ -99,6 +103,20 @@ unit vehicle
     armor_side 80
     armor_rear 40
     armor_top 30
+    module_repair 25
+
+unit artillery
+    speed 6
+    acceleration 3
+    turn 45
+    turret none
+    weight 20
+    weapon howitzer
+    health 150
+    armor_front 10
+    armor_side 10
+    armor_rear 10
+    armor_top 10
     module_repair 25
 
 wreck vehicle

@@ -114,7 +114,7 @@ pub fn unit_pose(map: &Map, unit: &Unit) -> UnitPose {
             centre: standing_position(map, unit.position),
             rotation: upright_rotation(yaw),
         },
-        UnitKind::Vehicle => hull_pose(map, unit.position, unit.heading),
+        UnitKind::Vehicle | UnitKind::Artillery => hull_pose(map, unit.position, unit.heading),
     }
 }
 
@@ -147,7 +147,7 @@ pub fn nose_offset(kind: UnitKind) -> Vec3 {
     // Передний край и верхняя грань формы этого вида.
     let (front, top) = match kind {
         UnitKind::Infantry => (INFANTRY_RADIUS, INFANTRY_HEIGHT / 2.0),
-        UnitKind::Vehicle => (
+        UnitKind::Vehicle | UnitKind::Artillery => (
             VEHICLE_LENGTH / 2.0,
             vehicle_mesh_offset().y + VEHICLE_HEIGHT / 2.0,
         ),

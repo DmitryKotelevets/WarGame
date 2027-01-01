@@ -220,6 +220,7 @@ impl CommandQueue {
                     match kind {
                         UnitKind::Infantry => hasher.write_u8(0),
                         UnitKind::Vehicle => hasher.write_u8(1),
+                        UnitKind::Artillery => hasher.write_u8(2),
                     }
                     side.hash_into(hasher);
                     let Vec2Fixed { x, y } = *position;

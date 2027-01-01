@@ -245,7 +245,7 @@ mod tests {
             let unit = world.units.get(view.id).expect("the shape has a unit");
             let expected = match unit.kind {
                 UnitKind::Infantry => &shapes.infantry_mesh,
-                UnitKind::Vehicle => &shapes.vehicle_mesh,
+                UnitKind::Vehicle | UnitKind::Artillery => &shapes.vehicle_mesh,
             };
             assert_eq!(&mesh.0, expected);
             let place = standing_position(&world.map, unit.position);

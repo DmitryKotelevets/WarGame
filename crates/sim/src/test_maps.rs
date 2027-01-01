@@ -43,6 +43,7 @@ pub fn make_tough(world: &mut World) {
     let health = 1_000_000;
     world.game_data.infantry.max_health = health;
     world.game_data.vehicle.max_health = health;
+    world.game_data.artillery.max_health = health;
     for unit in world.units.iter_mut() {
         unit.health = health;
     }

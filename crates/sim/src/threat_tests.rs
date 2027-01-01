@@ -257,7 +257,7 @@ fn enemy_out_of_its_own_range_is_no_threat() {
     quiet_enemy(&mut world, point(60, 101), UnitKind::Vehicle);
     assert_eq!(threat_after_a_thought(&mut world, tank), None);
 
-    world.game_data.vehicle.weapon = Some(WeaponId(2));
+    world.game_data.vehicle.weapon = Some(WeaponId(3));
     assert!(threat_after_a_thought(&mut world, tank).is_some());
 }
 

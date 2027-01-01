@@ -49,6 +49,19 @@ pub struct LobStats {
     /// Насколько далеко от точки прицеливания может лечь снаряд
     /// при стрельбе на полную дальность, единиц мира.
     pub scatter: Fixed,
+    /// Наименьшая дальность, единиц мира: кто ближе, в того не выстрелить.
+    /// Ноль: бьёт и в упор.
+    pub min_range: Fixed,
+}
+
+impl WeaponStats {
+    /// Наименьшая дальность. У прямого оружия её нет, то есть ноль.
+    pub fn min_range(&self) -> Fixed {
+        match self.lob {
+            Some(lob) => lob.min_range,
+            None => Fixed::ZERO,
+        }
+    }
 }
 
 /// Все параметры игры.
@@ -56,6 +69,7 @@ pub struct LobStats {
 pub struct GameData {
     pub infantry: UnitStats,
     pub vehicle: UnitStats,
+    pub artillery: UnitStats,
     /// Оружие. Юнит называет своё номером в этом списке.
     pub weapons: Vec<WeaponStats>,
     /// Сколько тиков лежит остов техники (`wreck.rs`).
@@ -74,6 +88,7 @@ impl GameData {
         GameData {
             infantry: reference_stats(UnitKind::Infantry),
             vehicle: reference_stats(UnitKind::Vehicle),
+            artillery: reference_stats(UnitKind::Artillery),
             weapons: vec![
                 // Винтовка: номер 0, у пехоты.
                 WeaponStats {
@@ -94,6 +109,20 @@ impl GameData {
                     // 120 м/с.
                     shell_speed: Some(Fixed::from_int(4)),
                     lob: None,
+                },
+                // Гаубица: номер 2, у артиллерии.
+                WeaponStats {
+                    range: Fixed::from_int(80),
+                    reload_ticks: 240,
+                    damage: 60,
+                    penetration: 0,
+                    // 40 м/с.
+                    shell_speed: Some(Fixed::from_ratio(4, 3)),
+                    lob: Some(LobStats {
+                        blast_radius: Fixed::from_int(5),
+                        scatter: Fixed::from_int(6),
+                        min_range: Fixed::from_int(25),
+                    }),
                 },
             ],
             // Минута.
@@ -117,10 +146,20 @@ impl GameData {
         };
         // 25 секунд.
         data.vehicle.module_repair_ticks = Some(750);
+        // Тонкая броня: её пробивает и винтовка.
+        data.artillery.armor = Armor {
+            front: 10,
+            side: 10,
+            rear: 10,
+            top: 10,
+        };
+        data.artillery.module_repair_ticks = Some(750);
         // Винтовка танку не опасна ни с какой стороны, пушка пробивает
         // борт и корму, но не лоб.
         data.weapons[0].penetration = 10;
         data.weapons[1].penetration = 100;
+        // Крышу танка гаубица пробивает.
+        data.weapons[2].penetration = 50;
         data
     }
 
@@ -154,6 +193,7 @@ impl GameData {
         match kind {
             UnitKind::Infantry => &self.infantry,
             UnitKind::Vehicle => &self.vehicle,
+            UnitKind::Artillery => &self.artillery,
         }
     }
 
@@ -162,6 +202,7 @@ impl GameData {
     pub fn check(&self) -> Result<(), String> {
         check_unit("infantry", &self.infantry, self.weapons.len())?;
         check_unit("vehicle", &self.vehicle, self.weapons.len())?;
+        check_unit("artillery", &self.artillery, self.weapons.len())?;
         for (number, weapon) in self.weapons.iter().enumerate() {
             if weapon.range <= Fixed::ZERO {
                 return Err(format!("weapon {number}: range must be above 0"));
@@ -179,7 +220,7 @@ impl GameData {
                 ));
             }
             if let Some(lob) = weapon.lob {
-                check_lob(number, &lob, weapon.shell_speed.is_some())?;
+                check_lob(number, &lob, weapon)?;
             }
         }
         if self.wreck_ticks == 0 {
@@ -197,6 +238,7 @@ impl GameData {
         let GameData {
             infantry,
             vehicle,
+            artillery,
             weapons,
             wreck_ticks,
             defensive_chase,
@@ -204,6 +246,7 @@ impl GameData {
         } = self;
         hash_unit_stats(infantry, hasher);
         hash_unit_stats(vehicle, hasher);
+        hash_unit_stats(artillery, hasher);
 
         let weapon_count = match u64::try_from(weapons.len()) {
             Ok(count) => count,
@@ -237,10 +280,12 @@ impl GameData {
                 Some(LobStats {
                     blast_radius,
                     scatter,
+                    min_range,
                 }) => {
                     hasher.write_u8(1);
                     hasher.write_i64(blast_radius.raw());
                     hasher.write_i64(scatter.raw());
+                    hasher.write_i64(min_range.raw());
                 }
             }
         }
@@ -252,8 +297,8 @@ impl GameData {
 
 /// Проверяет навесное оружие номер `number`. Верхние границы держат взрыв
 /// меньше дальности любого разумного оружия, а поиск задетых дешёвым.
-fn check_lob(number: usize, lob: &LobStats, has_shell: bool) -> Result<(), String> {
-    if !has_shell {
+fn check_lob(number: usize, lob: &LobStats, weapon: &WeaponStats) -> Result<(), String> {
+    if weapon.shell_speed.is_none() {
         return Err(format!(
             "weapon {number}: blast_radius needs a shell, but shell_speed is 'instant'"
         ));
@@ -266,6 +311,13 @@ fn check_lob(number: usize, lob: &LobStats, has_shell: bool) -> Result<(), Strin
     }
     if lob.scatter < Fixed::ZERO || lob.scatter > limit {
         return Err(format!("weapon {number}: scatter must be from 0 to 20 m"));
+    }
+    // Больше половины: едущий к цели встаёт чуть ближе дальности, и полоса,
+    // откуда можно стрелять, стала бы слишком узкой.
+    if lob.min_range < Fixed::ZERO || lob.min_range > weapon.range / Fixed::from_int(2) {
+        return Err(format!(
+            "weapon {number}: min_range must be from 0 to half of the range"
+        ));
     }
     Ok(())
 }
@@ -461,6 +513,19 @@ mod tests {
         data.vehicle.armor = Armor::NONE;
         data.weapons[0].penetration = 0;
         data.weapons[1].penetration = 0;
+
+        let howitzer = Armor {
+            front: 10,
+            side: 10,
+            rear: 10,
+            top: 10,
+        };
+        assert_eq!(data.artillery.armor, howitzer);
+        assert_eq!(data.artillery.module_repair_ticks, Some(750));
+        assert_eq!(data.weapons[2].penetration, 50);
+        data.artillery.armor = Armor::NONE;
+        data.artillery.module_repair_ticks = None;
+        data.weapons[2].penetration = 0;
         assert_eq!(data, GameData::reference());
     }
 
@@ -472,15 +537,25 @@ mod tests {
 
     fn some_lob(blast_radius: i32, scatter: i32) -> Option<LobStats> {
         Some(LobStats {
+            min_range: Fixed::ZERO,
             blast_radius: Fixed::from_int(blast_radius),
             scatter: Fixed::from_int(scatter),
+        })
+    }
+
+    /// Навес образцовой гаубицы, но с другой наименьшей дальностью.
+    fn lob_with_min_range(min_range: i32) -> Option<LobStats> {
+        Some(LobStats {
+            blast_radius: Fixed::from_int(5),
+            scatter: Fixed::from_int(6),
+            min_range: Fixed::from_int(min_range),
         })
     }
 
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 40] = [
+        let edits: [Edit; 47] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -514,6 +589,13 @@ mod tests {
             |data| data.weapons[1].lob = some_lob(5, 6),
             |data| data.weapons[1].lob = some_lob(6, 6),
             |data| data.weapons[1].lob = some_lob(5, 5),
+            |data| data.weapons[1].lob = lob_with_min_range(25),
+            |data| data.weapons[2].lob = lob_with_min_range(24),
+            |data| data.artillery.max_speed = Fixed::from_ratio(1, 6),
+            |data| data.artillery.max_health = 151,
+            |data| data.artillery.turret = Some(Turning::Instant),
+            |data| data.artillery.armor.top = 1,
+            |data| data.artillery.weapon = None,
             |data| data.weapons[0].lob = some_lob(5, 6),
             |data| data.infantry.module_repair_ticks = Some(1),
             |data| data.vehicle.module_repair_ticks = Some(1),
@@ -537,7 +619,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 21] = [
+        let cases: [(Edit, &str); 24] = [
             (
                 |data| data.vehicle.module_repair_ticks = Some(0),
                 "vehicle: module_repair",
@@ -560,8 +642,8 @@ mod tests {
                 "infantry: weight",
             ),
             (
-                |data| data.infantry.weapon = Some(WeaponId(2)),
-                "no weapon 2",
+                |data| data.infantry.weapon = Some(WeaponId(3)),
+                "no weapon 3",
             ),
             (
                 |data| data.weapons[1].range = Fixed::ZERO,
@@ -596,6 +678,15 @@ mod tests {
                 |data| data.weapons[1].lob = some_lob(5, 21),
                 "weapon 1: scatter must be",
             ),
+            (
+                |data| data.weapons[2].lob = lob_with_min_range(-1),
+                "weapon 2: min_range must be",
+            ),
+            (
+                |data| data.weapons[2].lob = lob_with_min_range(41),
+                "weapon 2: min_range must be",
+            ),
+            (|data| data.artillery.max_health = 0, "artillery: health"),
             (|data| data.infantry.max_health = 0, "infantry: health"),
             (|data| data.vehicle.max_health = 0, "vehicle: health"),
             (|data| data.wreck_ticks = 0, "wreck vehicle: lifetime"),

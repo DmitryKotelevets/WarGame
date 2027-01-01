@@ -282,7 +282,9 @@ mod tests {
         let mut world = sim::world::World::new(1, Map::new(8, 8));
         let (target_kind, target_stats) = match kind {
             UnitKind::Infantry => (UnitKind::Vehicle, &mut world.game_data.vehicle),
-            UnitKind::Vehicle => (UnitKind::Infantry, &mut world.game_data.infantry),
+            UnitKind::Vehicle | UnitKind::Artillery => {
+                (UnitKind::Infantry, &mut world.game_data.infantry)
+            }
         };
         target_stats.weapon = None;
         // Стреляет каждый тик.

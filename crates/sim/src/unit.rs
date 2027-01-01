@@ -33,6 +33,9 @@ pub enum UnitKind {
     /// Техника: разгоняется постепенно, поворачивает с ограниченной
     /// скоростью, при большом угле разворачивается на месте.
     Vehicle,
+    /// Артиллерия: самоходная гаубица. Едет как техника, но башни у неё нет:
+    /// целится корпусом и стреляет только стоя.
+    Artillery,
 }
 
 /// Чей юнит. Враг это юнит другой стороны.
@@ -273,6 +276,7 @@ impl Unit {
         match kind {
             UnitKind::Infantry => hasher.write_u8(0),
             UnitKind::Vehicle => hasher.write_u8(1),
+            UnitKind::Artillery => hasher.write_u8(2),
         }
         hasher.write_i64(x.raw());
         hasher.write_i64(y.raw());

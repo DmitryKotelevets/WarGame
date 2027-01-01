@@ -27,6 +27,10 @@
 //! `target_choice.rs`, раз в несколько тиков. Поворот к цели и погоня
 //! идут каждый тик.
 //!
+//! У навесного оружия есть наименьшая дальность: кто ближе, тот не цель.
+//! По приказу `Attack` юнит поворачивается и к такому врагу, но молчит
+//! и ждёт, пока тот отойдёт. Сам он не отъезжает.
+//!
 //! Дальность меряется между центрами по прямой, стены не мешают: линия
 //! огня это шаг 8.6.
 //!
@@ -352,7 +356,9 @@ fn apply(world: &mut World, id: UnitId, decision: Decision) {
             let to_target = target_position.map(|target| target - unit.position);
             let stats = world.game_data.unit_stats(unit.kind);
             // У юнитов в одной точке направления нет: курс прежний.
+            // Без гусеницы корпус не повернуть (`modules.rs`).
             if stats.turret.is_none()
+                && unit.can_drive()
                 && let Some(direction) = to_target.and_then(Vec2Fixed::normalize)
             {
                 unit.heading = turn_towards(unit.heading, direction, stats.turning);
