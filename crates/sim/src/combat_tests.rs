@@ -4,6 +4,7 @@
 //! трёх модулей (`firing.rs`, `shell.rs`, `damage.rs`) через `step()`.
 //! В обычную сборку модуль не входит.
 
+use crate::armor::{ArmorSide, Strike};
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::firing::fire_weapons;
 use crate::fixed::Fixed;
@@ -104,7 +105,7 @@ fn shell_takes_health_from_whom_it_hits_not_from_the_target() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].shooter, shooter);
     assert_eq!(seen[0].target, in_the_way);
-    assert_eq!(seen[0].damage, 15);
+    assert_eq!(seen[0].strike.damage, 15);
     // Точка касания: ближний край круга, а не его центр.
     let radius = world.units.get(in_the_way).expect("есть").radius;
     let expected = point(35, 60) - Vec2Fixed::new(radius, Fixed::ZERO);
@@ -131,7 +132,12 @@ fn rifle_takes_health_only_from_its_target() {
         shooter,
         target,
         position: point(20, 60),
-        damage: 5,
+        // Стрелок в той же точке и смотрит туда же: попал сзади.
+        strike: Strike {
+            side: ArmorSide::Rear,
+            is_pierced: true,
+            damage: 5,
+        },
     };
     assert_eq!(hits(&world), vec![expected]);
 }

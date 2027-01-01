@@ -20,6 +20,7 @@
 //! Каждый выстрел винтовки берёт из `World::rng` ровно одно число,
 //! по порядку номеров юнитов: порядок это часть правил игры.
 
+use crate::armor::{flight_to, strike};
 use crate::damage::apply_hits;
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::fixed::Fixed;
@@ -143,7 +144,13 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
                 shooter: unit.id,
                 target: target.id,
                 position: target.position,
-                damage: weapon.damage,
+                strike: strike(
+                    &world.game_data,
+                    target,
+                    flight_to(unit, target),
+                    weapon.damage,
+                    weapon.penetration,
+                ),
             };
             let chance = closeness(distance, weapon.range);
             return Some((shot, Fired::Bullet { hit, chance }));
@@ -168,6 +175,7 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
         side: unit.side,
         ticks_left,
         damage: weapon.damage,
+        penetration: weapon.penetration,
         shooter: unit.id,
     };
     Some((shot, Fired::Shell(shell)))
@@ -262,6 +270,7 @@ mod tests {
             // 60 м по 4 м за тик и ещё один тик.
             ticks_left: 16,
             damage: 60,
+            penetration: 0,
             shooter,
         };
         assert_eq!(world.shells, vec![expected]);

@@ -17,6 +17,7 @@
 //! напечататься одинаково, поэтому `unit_dump` рядом пишет точное
 //! значение `raw`.
 
+use crate::armor::ArmorSide;
 use crate::command::Command;
 use crate::event::WorldEvent;
 use crate::path_queue::Waiting;
@@ -63,12 +64,13 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("shells {}\n", world.shells.len()));
     for shell in &world.shells {
         text.push_str(&format!(
-            "  at {}, step {}, side {}, {} ticks left, damage {}\n",
+            "  at {}, step {}, side {}, {} ticks left, damage {}, penetration {}\n",
             point_text(shell.position),
             point_text(shell.step),
             side_text(shell.side),
             shell.ticks_left,
-            shell.damage
+            shell.damage,
+            shell.penetration
         ));
     }
 
@@ -328,11 +330,17 @@ pub fn event_text(event: &WorldEvent) -> String {
             point_text(shot.to)
         ),
         WorldEvent::Hit(hit) => format!(
-            "{} hit {} at {}, damage {}",
+            "{} hit {} at {}, damage {}, {}, {}",
             unit_name(hit.shooter),
             unit_name(hit.target),
             point_text(hit.position),
-            hit.damage
+            hit.strike.damage,
+            armor_side_text(hit.strike.side),
+            if hit.strike.is_pierced {
+                "pierced"
+            } else {
+                "not pierced"
+            }
         ),
         WorldEvent::Died(died) => format!(
             "{} died, {} at {}",
@@ -340,6 +348,14 @@ pub fn event_text(event: &WorldEvent) -> String {
             kind_text(died.kind),
             point_text(died.position)
         ),
+    }
+}
+
+fn armor_side_text(side: ArmorSide) -> &'static str {
+    match side {
+        ArmorSide::Front => "front",
+        ArmorSide::Side => "side",
+        ArmorSide::Rear => "rear",
     }
 }
 
@@ -830,6 +846,7 @@ mod tests {
             side: Side::Second,
             ticks_left: 9,
             damage: 60,
+            penetration: 100,
             shooter: id,
         });
         world.wrecks.push(crate::wreck::Wreck {
@@ -848,7 +865,11 @@ mod tests {
             shooter: id,
             target: id,
             position: point(1, 2),
-            damage: 60,
+            strike: crate::armor::Strike {
+                side: ArmorSide::Front,
+                is_pierced: false,
+                damage: 6,
+            },
         }));
         world.events.push(WorldEvent::Died(Died {
             unit: id,
@@ -857,12 +878,12 @@ mod tests {
         }));
         let dump = world_dump(&world);
         let lines = "shells 1\n\
-             \x20 at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left, damage 60\n\
+             \x20 at (1.0000, 2.0000), step (4.0000, 0.0000), side second, 9 ticks left, damage 60, penetration 100\n\
              wrecks 1\n\
              \x20 cell 2, 5, heading (1.0000, 0.0000), disappears at tick 70\n\
              events 3\n\
              \x20 unit 0 gen 0 shot at unit 0 gen 0 from (3.0000, 5.0000) to (6.0000, 7.0000)\n\
-             \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 60\n\
+             \x20 unit 0 gen 0 hit unit 0 gen 0 at (1.0000, 2.0000), damage 6, front, not pierced\n\
              \x20 unit 0 gen 0 died, vehicle at (3.0000, 5.0000)\n";
         assert!(dump.contains(lines), "{dump}");
         let dump = unit_dump(&world, unit_of(&world, id));

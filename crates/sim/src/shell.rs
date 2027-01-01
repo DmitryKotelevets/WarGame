@@ -15,6 +15,7 @@
 //! Номера у снаряда нет: на него никто не ссылается. Попавший снаряд
 //! исчезает, а урон и событие это `damage.rs`.
 
+use crate::armor::strike;
 use crate::damage::apply_hits;
 use crate::event::Hit;
 use crate::fixed::Fixed;
@@ -38,6 +39,8 @@ pub struct Shell {
     /// Урон при попадании. Записан при выстреле: параметры оружия могут
     /// измениться, пока снаряд летит.
     pub damage: u32,
+    /// Пробитие, тоже записано при выстреле.
+    pub penetration: u32,
     /// Кто стрелял: для события о попадании. Сам он мог уже исчезнуть.
     pub shooter: UnitId,
 }
@@ -58,6 +61,7 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
             side,
             ticks_left,
             damage,
+            penetration,
             shooter,
         } = shell;
         hasher.write_i64(position.x.raw());
@@ -67,6 +71,7 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
         side.hash_into(hasher);
         hasher.write_u32(*ticks_left);
         hasher.write_u32(*damage);
+        hasher.write_u32(*penetration);
         hasher.write_u32(shooter.index);
         hasher.write_u32(shooter.generation);
     }
@@ -80,11 +85,22 @@ pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
     let mut hits = Vec::new();
     for shell in &world.shells {
         if let Some((target, position)) = first_hit(world, grid, shell) {
+            let unit = match world.units.get(target) {
+                Some(unit) => unit,
+                None => panic!("move_shells: {target:?} was in the world a moment ago"),
+            };
+            let strike = strike(
+                &world.game_data,
+                unit,
+                direction_of(shell),
+                shell.damage,
+                shell.penetration,
+            );
             hits.push(Hit {
                 shooter: shell.shooter,
                 target,
                 position,
-                damage: shell.damage,
+                strike,
             });
             continue;
         }
@@ -185,6 +201,7 @@ mod tests {
             side: Side::First,
             ticks_left: 10,
             damage: 60,
+            penetration: 0,
             shooter: UnitId {
                 index: 9,
                 generation: 0,

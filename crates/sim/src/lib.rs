@@ -13,6 +13,9 @@
 // между процессорами, а это ломает реплеи и будущую сетевую игру.
 #![deny(clippy::float_arithmetic)]
 
+pub mod armor;
+#[cfg(test)]
+mod armor_tests;
 pub mod attack;
 pub mod avoidance;
 pub mod blocked_stop;
@@ -84,7 +87,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 30;
+pub const SIM_VERSION: u32 = 31;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

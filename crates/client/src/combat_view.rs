@@ -286,7 +286,11 @@ mod tests {
             shooter: id,
             target: id,
             position: Vec2Fixed::from_ints(5, 5),
-            damage: 1,
+            strike: sim::armor::Strike {
+                side: sim::armor::ArmorSide::Front,
+                is_pierced: true,
+                damage: 1,
+            },
         }));
         app.insert_resource(SimWorld { world })
             .init_resource::<CombatEffects>()

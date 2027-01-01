@@ -17,6 +17,7 @@
 //! что догнать его нельзя. Файл позволяет задать разные скорости; тогда
 //! быстрый юнит упрётся в медленного попутного и будет его толкать.
 
+use crate::armor::Armor;
 use crate::fixed::Fixed;
 use crate::game_data::WeaponId;
 use crate::unit::UnitKind;
@@ -58,6 +59,8 @@ pub struct UnitStats {
     pub weapon: Option<WeaponId>,
     /// Здоровье целого юнита. Больше нуля.
     pub max_health: u32,
+    /// Броня корпуса (`armor.rs`).
+    pub armor: Armor,
 }
 
 /// Поворот образцовой техники, и корпуса, и башни. Шаг 3° за тик, 90°
@@ -86,6 +89,7 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             weapon: Some(WeaponId(0)),
             // Меньше урона пушки (60): одно попадание убивает.
             max_health: 40,
+            armor: Armor::NONE,
         },
         UnitKind::Vehicle => UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
@@ -101,6 +105,10 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             weapon: Some(WeaponId(1)),
             // Пять попаданий пушки.
             max_health: 300,
+            // Тоже без брони, в отличие от игры: прежние тесты и сценарии
+            // проверяют другие правила, и броня сделала бы пехоту в них
+            // бессильной.
+            armor: Armor::NONE,
         },
     }
 }

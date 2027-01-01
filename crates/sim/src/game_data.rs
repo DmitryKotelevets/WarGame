@@ -12,6 +12,7 @@
 //! Параметры хранятся по полю на вид, а не списком: видов два, они
 //! названы в `UnitKind`, и забыть один из них нельзя.
 
+use crate::armor::Armor;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
 use crate::unit::UnitKind;
@@ -29,8 +30,10 @@ pub struct WeaponStats {
     pub range: Fixed,
     /// Сколько тиков между выстрелами.
     pub reload_ticks: u32,
-    /// Урон одного попадания.
+    /// Урон одного попадания, если броня пробита.
     pub damage: u32,
+    /// Какую броню оружие пробивает (`armor.rs`).
+    pub penetration: u32,
     /// Скорость снаряда, единиц мира за тик. `None`: снаряда нет, оружие
     /// действует мгновенно (стрелковое, `firing.rs`).
     pub shell_speed: Option<Fixed>,
@@ -65,6 +68,8 @@ impl GameData {
                     range: Fixed::from_int(30),
                     reload_ticks: 30,
                     damage: 5,
+                    // Ноль: брони в образцовых параметрах нет.
+                    penetration: 0,
                     shell_speed: None,
                 },
                 // Пушка: номер 1, у техники.
@@ -72,6 +77,7 @@ impl GameData {
                     range: Fixed::from_int(40),
                     reload_ticks: 120,
                     damage: 60,
+                    penetration: 0,
                     // 120 м/с.
                     shell_speed: Some(Fixed::from_int(4)),
                 },
@@ -165,11 +171,13 @@ impl GameData {
                 range,
                 reload_ticks,
                 damage,
+                penetration,
                 shell_speed,
             } = weapon;
             hasher.write_i64(range.raw());
             hasher.write_u32(*reload_ticks);
             hasher.write_u32(*damage);
+            hasher.write_u32(*penetration);
             // Сначала «есть ли снаряд», потом скорость.
             match shell_speed {
                 None => hasher.write_u8(0),
@@ -253,6 +261,7 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         weight,
         weapon,
         max_health,
+        armor: Armor { front, side, rear },
     } = stats;
     hasher.write_i64(max_speed.raw());
     hasher.write_i64(acceleration.raw());
@@ -276,6 +285,9 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         }
     }
     hasher.write_u32(*max_health);
+    hasher.write_u32(*front);
+    hasher.write_u32(*side);
+    hasher.write_u32(*rear);
 }
 
 /// Применяет команду `SetGameData`: с этого тика мир живёт по новым числам.
@@ -335,7 +347,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 23] = [
+        let edits: [Edit; 31] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -356,6 +368,14 @@ mod tests {
             |data| data.weapons.push(data.weapons[0]),
             |data| data.weapons[1].shell_speed = Some(Fixed::from_int(5)),
             |data| data.weapons[1].shell_speed = None,
+            |data| data.weapons[0].penetration = 1,
+            |data| data.weapons[1].penetration = 1,
+            |data| data.infantry.armor.front = 1,
+            |data| data.infantry.armor.side = 1,
+            |data| data.infantry.armor.rear = 1,
+            |data| data.vehicle.armor.front = 1,
+            |data| data.vehicle.armor.side = 1,
+            |data| data.vehicle.armor.rear = 1,
             |data| data.wreck_ticks = 1801,
             |data| data.defensive_chase = Fixed::from_int(11),
             |data| data.aggressive_chase = Fixed::from_int(11),

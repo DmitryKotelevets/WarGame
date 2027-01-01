@@ -22,7 +22,7 @@ pub fn apply_hits(world: &mut World, hits: &[Hit]) {
         // Сначала попадание, потом урон: гибель идёт в списке следом
         // за тем попаданием, которое убило.
         world.events.push(WorldEvent::Hit(*hit));
-        apply_damage(world, hit.target, hit.damage);
+        apply_damage(world, hit.target, hit.strike.damage);
     }
 }
 

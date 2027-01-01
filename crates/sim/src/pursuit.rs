@@ -20,6 +20,7 @@
 //! стены, выйти за предел, вернуться на пост и начать сначала. Зато
 //! за угол он не заглянет.
 
+use crate::armor::expected_damage;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::movement::skip_clearance;
@@ -70,9 +71,6 @@ pub fn choose_pursuit(
 ) -> Option<Pursuit> {
     let limit = chase_limit(&world.game_data, unit.stance)?;
     let weapon = world.game_data.weapon_of(unit.kind)?;
-    if weapon.damage == 0 {
-        return None;
-    }
 
     let mut best: Option<(Pursuit, Fixed)> = None;
     // Соседи идут по порядку номеров: при равенстве остаётся первый.
@@ -82,6 +80,11 @@ pub fn choose_pursuit(
             None => panic!("choose_pursuit: {id:?} is not in the world: the grid is stale"),
         };
         if enemy.side == unit.side {
+            continue;
+        }
+        // Ехать к тому, кому не навредить, незачем. Пока едет, враг может
+        // повернуться: это юнит увидит, когда подумает снова.
+        if expected_damage(&world.game_data, weapon, unit, enemy) == 0 {
             continue;
         }
         let distance = (enemy.position - unit.position).length();

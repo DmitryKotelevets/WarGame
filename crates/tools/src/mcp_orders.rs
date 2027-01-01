@@ -255,7 +255,7 @@ mod tests {
         // Эталон `battle.txt` из `scenario/src/determinism.rs`.
         assert_eq!(
             world_hash(&state),
-            WorldHash::from_raw(0xa988_aeac_8bbd_fef5)
+            WorldHash::from_raw(0xbbee_ef6d_f93f_3ff5)
         );
     }
 
@@ -434,7 +434,7 @@ mod tests {
             .expect("сценарий из репозитория загружается");
         let check = ReplayCheck {
             tick: Tick::from_raw(10),
-            hash: WorldHash::from_raw(0xab2c_8513_d61f_5627),
+            hash: WorldHash::from_raw(0x6492_2040_7645_e3e7),
         };
         state.replay_check = Some(check);
 

@@ -88,6 +88,7 @@ mod tests {
             side: Side::First,
             ticks_left: 3,
             damage: 60,
+            penetration: 0,
             shooter: sim::unit::UnitId {
                 index: 0,
                 generation: 0,

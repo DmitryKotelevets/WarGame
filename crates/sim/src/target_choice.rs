@@ -9,7 +9,10 @@
 //! - угроза: 1 плюс урон его оружия в секунду. Единица, чтобы целью был
 //!   и безоружный;
 //! - время: сколько моих выстрелов нужно на его нынешнее здоровье,
-//!   в секундах. Поэтому раненый выгоднее целого;
+//!   в секундах. Поэтому раненый выгоднее целого. Урон берётся по той
+//!   стороне, которой враг сейчас повёрнут (`armor.rs`), поэтому
+//!   подставивший борт выгоднее стоящего лбом. Кому урона нет совсем,
+//!   тот не цель;
 //! - близость: от 1 вплотную до 1/2 на краю дальности;
 //! - врага, которого и так добивают свои, оценка вдвое меньше;
 //! - у нынешней цели оценка на четверть больше: иначе юнит метался бы
@@ -22,6 +25,7 @@
 //! Что делать с выбранной целью, решает `attack.rs`.
 
 use crate::TICKS_PER_SECOND;
+use crate::armor::expected_damage;
 use crate::avoidance::slot_of;
 use crate::fixed::{FRACTION_BITS, Fixed};
 use crate::game_data::WeaponStats;
@@ -57,7 +61,8 @@ pub fn aimed_damage(world: &World) -> Vec<u64> {
             world.units.get(target),
             world.game_data.weapon_of(unit.kind),
         ) {
-            damage[slot_of(target)] += u64::from(weapon.damage);
+            let expected = expected_damage(&world.game_data, weapon, unit, target);
+            damage[slot_of(target)] += u64::from(expected);
         }
     }
     damage
@@ -87,9 +92,6 @@ pub fn choose_target(
     unit: &Unit,
 ) -> Option<UnitId> {
     let weapon = world.game_data.weapon_of(unit.kind)?;
-    if weapon.damage == 0 {
-        return None;
-    }
     let current = aimed_target(unit);
 
     let mut best: Option<(UnitId, Fixed)> = None;
@@ -102,8 +104,14 @@ pub fn choose_target(
         if enemy.side == unit.side {
             continue;
         }
+        let damage = expected_damage(&world.game_data, weapon, unit, enemy);
+        if damage == 0 {
+            continue;
+        }
+        // Оружие, каким оно оказывается против этого врага.
+        let weapon = WeaponStats { damage, ..*weapon };
         let distance = (enemy.position - unit.position).length();
-        let mut enemy_score = score(world, weapon, enemy, distance);
+        let mut enemy_score = score(world, &weapon, enemy, distance);
 
         // Свой собственный залп добиванием не считается.
         let is_current = current == Some(id);

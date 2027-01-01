@@ -362,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xc31d_a963_8a27_91c3));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xf323_7bee_b20c_ffc3));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -443,6 +443,7 @@ mod tests {
             side: Side::First,
             ticks_left: 5,
             damage: 6,
+            penetration: 8,
             shooter: id,
         };
         // Каждый следующий снаряд отличается от первого одним полем.
@@ -465,6 +466,10 @@ mod tests {
                 ..shell
             },
             Shell { damage: 7, ..shell },
+            Shell {
+                penetration: 9,
+                ..shell
+            },
             Shell {
                 shooter: UnitId {
                     index: id.index + 1,
@@ -613,7 +618,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xab2c_8513_d61f_5627));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x6492_2040_7645_e3e7));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,
