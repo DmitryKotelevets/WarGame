@@ -293,6 +293,8 @@ fn tools_list_result() -> Value {
                 "name": "map_picture",
                 "description": "The map drawn with characters, top row is \
                                 the largest y: '.' passable, '#' obstacle, \
+                                '=' low wall (impassable, but fire goes \
+                                over it), '*' bushes (passable), \
                                 'x' vehicle wreck (impassable), \
                                 'u' one unit, '2'-'9' several units, '+' ten \
                                 or more.",

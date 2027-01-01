@@ -10,9 +10,9 @@
 //! и на время проверки он считается неподвижным.
 //!
 //! В стене и в остове прямой снаряд гаснет без урона и без события. За краем
-//! карты тоже: там никого нет. Свои снаряд не задерживают: через них
-//! юнит просто не стреляет (`friends_in_line.rs`). Высоты
-//! у полёта нет.
+//! карты тоже: там никого нет. Над низкой стенкой он пролетает. Свои снаряд
+//! не задерживают: через них юнит просто не стреляет (`friends_in_line.rs`).
+//! Высоты у полёта нет.
 //!
 //! Навесной снаряд (`Shell::lob`) летит в точку и по дороге никого не задевает.
 //! Двигается он здесь же, а взрыв это `lobbed.rs`.
@@ -179,8 +179,9 @@ fn is_step_clear(map: &Map, shell: &Shell) -> bool {
         Some(cell) => cell,
         None => return false,
     };
-    let is_end_open = map.is_passable(end_cell) || map.cell_at(shell.position) == Some(end_cell);
-    is_end_open && is_clear_between_ends(map, shell.position, end)
+    let is_end_open =
+        map.is_open_to_fire(end_cell) || map.cell_at(shell.position) == Some(end_cell);
+    is_end_open && is_clear_between_ends(map, shell.position, end, Map::is_open_to_fire)
 }
 
 /// Долетает ли снаряд до точки `contact`, где он коснётся врага, стоящего
@@ -193,10 +194,10 @@ fn is_contact_clear(map: &Map, shell: &Shell, contact: Vec2Fixed, target: Vec2Fi
         Some(cell) => cell,
         None => return false,
     };
-    let is_contact_open = map.is_passable(contact_cell)
+    let is_contact_open = map.is_open_to_fire(contact_cell)
         || map.cell_at(target) == Some(contact_cell)
         || map.cell_at(shell.position) == Some(contact_cell);
-    is_contact_open && is_clear_between_ends(map, shell.position, contact)
+    is_contact_open && is_clear_between_ends(map, shell.position, contact, Map::is_open_to_fire)
 }
 
 /// Первый враг на пути снаряда за этот тик и точка касания. Если двух снаряд касается

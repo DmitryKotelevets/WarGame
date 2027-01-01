@@ -1,9 +1,14 @@
 //! Карта: сетка клеток с проходимостью и высотой.
 //!
-//! Карта это прямоугольник из квадратных клеток. У каждой клетки два
-//! свойства: можно ли по ней ходить и какой высоты на ней земля. На сетке
-//! будут стоять поиск пути, укрытия, строительство и туман войны
-//! (решение № 8 в docs/decisions.md).
+//! Карта это прямоугольник из квадратных клеток. У каждой клетки три
+//! свойства: можно ли по ней ходить, что на ней стоит (`CellObject`)
+//! и какой высоты на ней земля. На сетке стоят поиск пути и линия огня,
+//! будут стоять укрытия, строительство и туман войны (решение № 8
+//! в docs/decisions.md).
+//!
+//! Проходимость и объект записаны отдельно, хотя низкая стенка всегда
+//! непроходима. Причина в остове (`wreck.rs`): он закрывает клетку
+//! и потом открывает её, а кусты под ним должны остаться кустами.
 //!
 //! Угол клетки (0, 0) лежит в начале координат мира, карта занимает
 //! положительные x и y. Точка с отрицательной координатой всегда вне
@@ -35,7 +40,21 @@ pub struct CellCoord {
     pub y: u32,
 }
 
-/// Карта. Поля закрыты: длина обоих списков обязана равняться
+/// Что стоит на клетке и отличает её от голой земли и от высокой стены.
+///
+/// Высокая стена сюда не входит: это просто непроходимая клетка без
+/// объекта.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CellObject {
+    /// Ничего: голая земля или высокая стена.
+    None,
+    /// Стенка по пояс: пройти нельзя, стрелять поверх можно.
+    LowWall,
+    /// Кусты: можно и ходить, и стрелять.
+    Bushes,
+}
+
+/// Карта. Поля закрыты: длина всех списков обязана равняться
 /// `size_x * size_y`, и снаружи это правило нарушить нельзя.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Map {
@@ -44,6 +63,8 @@ pub struct Map {
     /// Проходимость клеток, ряд за рядом: сначала весь ряд `y == 0`,
     /// потом `y == 1` и так далее. Номер клетки в списке считает `index`.
     passable: Vec<bool>,
+    /// Что стоит на клетках, в том же порядке.
+    objects: Vec<CellObject>,
     /// Высота земли в клетках, в том же порядке.
     elevation: Vec<Fixed>,
 }
@@ -65,6 +86,7 @@ impl Map {
             size_x,
             size_y,
             passable: vec![true; cell_count],
+            objects: vec![CellObject::None; cell_count],
             elevation: vec![Fixed::ZERO; cell_count],
         }
     }
@@ -85,9 +107,22 @@ impl Map {
     }
 
     /// Можно ли ходить по клетке. Клетка вне карты это паника: вызывающий
-    /// сначала спрашивает `contains`. То же у трёх методов ниже.
+    /// сначала спрашивает `contains`. То же у методов ниже.
     pub fn is_passable(&self, cell: CellCoord) -> bool {
         self.passable[self.index(cell)]
+    }
+
+    /// Что стоит на клетке.
+    pub fn object(&self, cell: CellCoord) -> CellObject {
+        self.objects[self.index(cell)]
+    }
+
+    /// Открыта ли клетка для прямого выстрела. Закрывают его высокая стена
+    /// и остов, а стенка по пояс нет: снаряд летит выше неё.
+    pub fn is_open_to_fire(&self, cell: CellCoord) -> bool {
+        // Проходимость первой: почти все клетки на линии проходимы,
+        // и второй список читать не приходится.
+        self.is_passable(cell) || self.object(cell) == CellObject::LowWall
     }
 
     /// Высота земли в клетке.
@@ -98,6 +133,17 @@ impl Map {
     pub fn set_passable(&mut self, cell: CellCoord, passable: bool) {
         let index = self.index(cell);
         self.passable[index] = passable;
+    }
+
+    /// Ставит на клетку объект и делает её такой проходимой, какой он
+    /// требует.
+    pub fn set_object(&mut self, cell: CellCoord, object: CellObject) {
+        let index = self.index(cell);
+        self.objects[index] = object;
+        self.passable[index] = match object {
+            CellObject::None | CellObject::Bushes => true,
+            CellObject::LowWall => false,
+        };
     }
 
     pub fn set_elevation(&mut self, cell: CellCoord, elevation: Fixed) {
@@ -135,8 +181,8 @@ impl Map {
     }
 
     /// Записывает карту в хеш мира: размеры, потом клетки в порядке
-    /// хранения, у каждой проходимость и высота. Порядок это часть
-    /// формата хеша (см. `World::hash`).
+    /// хранения, у каждой проходимость с объектом и высота. Порядок это
+    /// часть формата хеша (см. `World::hash`).
     ///
     /// Карта входит в хеш целиком: два мира с разными картами это разные
     /// миры. Остовы (`wreck.rs`) меняют клетки во время игры, а в вехе 10
@@ -148,16 +194,23 @@ impl Map {
             size_x,
             size_y,
             passable,
+            objects,
             elevation,
         } = self;
 
         hasher.write_u32(*size_x);
         hasher.write_u32(*size_y);
-        // `zip` идёт по двум спискам сразу, парами: клетка целиком,
-        // потом следующая.
-        for (passable, elevation) in passable.iter().zip(elevation) {
-            hasher.write_bool(*passable);
-            hasher.write_i64(elevation.raw());
+        // Проходимость и объект пишутся одним байтом. У клетки без объекта
+        // это 0 или 1, как до появления объектов: хеши старых карт
+        // не изменились.
+        for index in 0..passable.len() {
+            let object_code = match objects[index] {
+                CellObject::None => 0,
+                CellObject::LowWall => 2,
+                CellObject::Bushes => 4,
+            };
+            hasher.write_u8(u8::from(passable[index]) + object_code);
+            hasher.write_i64(elevation[index].raw());
         }
     }
 
@@ -174,8 +227,16 @@ impl Map {
         if self.passable.len() != cell_count {
             panic!("invariant violated: passability list length differs from the cell count");
         }
+        if self.objects.len() != cell_count {
+            panic!("invariant violated: object list length differs from the cell count");
+        }
         if self.elevation.len() != cell_count {
             panic!("invariant violated: elevation list length differs from the cell count");
+        }
+        for (object, passable) in self.objects.iter().zip(&self.passable) {
+            if *object == CellObject::LowWall && *passable {
+                panic!("invariant violated: passable low wall");
+            }
         }
     }
 
@@ -463,6 +524,14 @@ mod tests {
     fn short_passability_list_is_caught() {
         let mut map = Map::new(4, 3);
         map.passable.pop();
+        map.check_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant violated: object list length differs")]
+    fn short_object_list_is_caught() {
+        let mut map = Map::new(4, 3);
+        map.objects.pop();
         map.check_invariants();
     }
 

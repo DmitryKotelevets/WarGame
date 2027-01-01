@@ -26,6 +26,8 @@ pub mod files;
 mod friends_in_line_tests;
 #[cfg(test)]
 mod line_of_fire_tests;
+#[cfg(test)]
+mod low_wall_tests;
 pub mod parse;
 pub mod replay;
 pub mod run;

@@ -56,6 +56,8 @@ pub mod lobbed;
 #[cfg(test)]
 mod lobbed_tests;
 pub mod lost_point;
+#[cfg(test)]
+mod low_wall_tests;
 pub mod map;
 pub mod map_picture;
 pub mod map_text;

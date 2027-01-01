@@ -7,7 +7,10 @@
 //! площадкой было бы точнее, но между клетками разной высоты пришлось бы
 //! ставить стенки, и холм выглядел бы лестницей.
 //!
-//! Непроходимая клетка это серый блок, стоящий на высоте своей клетки.
+//! Высокая стена это серый блок, стоящий на высоте своей клетки. Низкая
+//! стенка это блок по пояс бойцу, тоже во всю клетку: тонкая честно
+//! не показала бы, где упрётся отряд. Кусты это несколько приплюснутых
+//! шаров, ниже бойца, чтобы отряд в них было видно.
 //!
 //! Высоту этой же поверхности в любой точке считает модуль
 //! `ground_height`: по ней встают кубы, кольца и точка под курсором.
@@ -21,19 +24,41 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use sim::map::{CELL_SIZE, CellCoord, Map};
+use sim::map::{CELL_SIZE, CellCoord, CellObject, Map};
 
+use crate::ground_height::ground_height;
 use crate::simulation::SimWorld;
 use crate::unit_view::fixed_to_f32;
 
 /// Цвет земли: приглушённый зелёный.
 const GROUND_COLOR: Color = Color::srgb(0.35, 0.45, 0.30);
 
-/// Цвет блока на непроходимой клетке: серый камень.
+/// Цвет высокой стены: серый камень.
 const OBSTACLE_COLOR: Color = Color::srgb(0.45, 0.45, 0.48);
 
 /// Высота блока в метрах. Равна стороне клетки: блок это куб.
 const OBSTACLE_HEIGHT: f32 = CELL_SIZE as f32;
+
+/// Цвет низкой стенки: мешки с песком.
+const LOW_WALL_COLOR: Color = Color::srgb(0.70, 0.60, 0.40);
+
+/// Высота низкой стенки в метрах. Меньше метра: на этой высоте рисуются
+/// выстрелы, и они проходят над стенкой.
+const LOW_WALL_HEIGHT: f32 = 0.8;
+
+/// Цвет кустов: темнее земли.
+const BUSH_COLOR: Color = Color::srgb(0.13, 0.27, 0.10);
+
+/// Шары, из которых сложены кусты одной клетки: сдвиг от центра клетки
+/// по x и z Bevy, радиус и высота над землёй, всё в метрах. Ни один
+/// не выходит за клетку.
+const BUSH_BALLS: [(f32, f32, f32, f32); 5] = [
+    (-0.50, -0.45, 0.45, 0.80),
+    (0.45, -0.50, 0.50, 0.65),
+    (0.05, 0.05, 0.40, 0.55),
+    (-0.45, 0.50, 0.50, 0.70),
+    (0.50, 0.45, 0.45, 0.90),
+];
 
 /// Прямоугольник карты на земле, в метрах.
 ///
@@ -156,25 +181,48 @@ pub fn terrain_mesh(map: &Map) -> Mesh {
     mesh
 }
 
-/// Центр блока на непроходимой клетке, в координатах Bevy: над центром
-/// клетки, низ блока на высоте клетки.
-pub fn obstacle_position(map: &Map, cell: CellCoord) -> Vec3 {
+/// Центр блока высотой `height`, в координатах Bevy: над центром клетки,
+/// низ блока на высоте клетки.
+pub fn block_position(map: &Map, cell: CellCoord, height: f32) -> Vec3 {
     let cell_center = map.cell_center(cell);
     let elevation = fixed_to_f32(map.elevation(cell));
     Vec3::new(
         fixed_to_f32(cell_center.x),
-        elevation + OBSTACLE_HEIGHT / 2.0,
+        elevation + height / 2.0,
         -fixed_to_f32(cell_center.y),
     )
 }
 
-/// Непроходимые клетки карты, строка за строкой от y = 0.
+/// Где и какого размера шары кустов на клетке. Центр шара лежит на земле,
+/// видна верхняя половина.
+pub fn bush_transforms(map: &Map, cell: CellCoord) -> Vec<Transform> {
+    let cell_center = map.cell_center(cell);
+    let mut transforms = Vec::new();
+    for (aside_x, aside_z, radius, height) in BUSH_BALLS {
+        let x = fixed_to_f32(cell_center.x) + aside_x;
+        let z = -fixed_to_f32(cell_center.y) + aside_z;
+        transforms.push(
+            Transform::from_xyz(x, ground_height(map, x, z), z)
+                .with_scale(Vec3::new(radius, height, radius)),
+        );
+    }
+    transforms
+}
+
+/// Клетки высоких стен, строка за строкой от y = 0.
 pub fn obstacle_cells(map: &Map) -> Vec<CellCoord> {
+    let mut cells = cells_with(map, CellObject::None);
+    cells.retain(|cell| !map.is_passable(*cell));
+    cells
+}
+
+/// Клетки, на которых стоит `object`, строка за строкой от y = 0.
+pub fn cells_with(map: &Map, object: CellObject) -> Vec<CellCoord> {
     let mut cells = Vec::new();
     for y in 0..map.size_y() {
         for x in 0..map.size_x() {
             let cell = CellCoord { x, y };
-            if !map.is_passable(cell) {
+            if map.object(cell) == object {
                 cells.push(cell);
             }
         }
@@ -182,8 +230,8 @@ pub fn obstacle_cells(map: &Map) -> Vec<CellCoord> {
     cells
 }
 
-/// Создаёт землю и блоки препятствий. Выполняется один раз при запуске:
-/// стены во время игры пока не меняются (до вехи 10), а остовы рисует
+/// Создаёт землю, стены, стенки и кусты. Выполняется один раз при запуске:
+/// они во время игры пока не меняются (до вехи 10), а остовы рисует
 /// `wreck_view.rs`.
 pub fn setup(
     mut commands: Commands,
@@ -207,8 +255,31 @@ pub fn setup(
         commands.spawn((
             Mesh3d(obstacle_mesh.clone()),
             MeshMaterial3d(obstacle_material.clone()),
-            Transform::from_translation(obstacle_position(map, cell)),
+            Transform::from_translation(block_position(map, cell, OBSTACLE_HEIGHT)),
         ));
+    }
+
+    let low_wall_mesh = meshes.add(Cuboid::new(cell_size, LOW_WALL_HEIGHT, cell_size));
+    let low_wall_material = materials.add(LOW_WALL_COLOR);
+    for cell in cells_with(map, CellObject::LowWall) {
+        commands.spawn((
+            Mesh3d(low_wall_mesh.clone()),
+            MeshMaterial3d(low_wall_material.clone()),
+            Transform::from_translation(block_position(map, cell, LOW_WALL_HEIGHT)),
+        ));
+    }
+
+    // Шар радиусом 1: настоящий размер задаёт масштаб каждого куста.
+    let bush_mesh = meshes.add(Sphere::new(1.0));
+    let bush_material = materials.add(BUSH_COLOR);
+    for cell in cells_with(map, CellObject::Bushes) {
+        for transform in bush_transforms(map, cell) {
+            commands.spawn((
+                Mesh3d(bush_mesh.clone()),
+                MeshMaterial3d(bush_material.clone()),
+                transform,
+            ));
+        }
     }
 }
 
@@ -357,14 +428,51 @@ mod tests {
         let map = map_with_heights(4, 3, &[(3, 2, 5)]);
         // Клетка (1, 0) на высоте 0: центр в (3, 1), блок высотой 2 м.
         assert_eq!(
-            obstacle_position(&map, CellCoord { x: 1, y: 0 }),
+            block_position(&map, CellCoord { x: 1, y: 0 }, OBSTACLE_HEIGHT),
             Vec3::new(3.0, 1.0, -1.0)
         );
         // Клетка (3, 2) поднята на 5 м: блок стоит на ней.
         assert_eq!(
-            obstacle_position(&map, CellCoord { x: 3, y: 2 }),
+            block_position(&map, CellCoord { x: 3, y: 2 }, OBSTACLE_HEIGHT),
             Vec3::new(7.0, 6.0, -5.0)
         );
+    }
+
+    #[test]
+    fn low_walls_and_bushes_are_not_drawn_as_high_walls() {
+        let mut map = Map::new(4, 3);
+        let wall = CellCoord { x: 0, y: 0 };
+        let low_wall = CellCoord { x: 1, y: 0 };
+        let bushes = CellCoord { x: 2, y: 1 };
+        map.set_passable(wall, false);
+        map.set_object(low_wall, CellObject::LowWall);
+        map.set_object(bushes, CellObject::Bushes);
+        assert_eq!(obstacle_cells(&map), vec![wall]);
+        assert_eq!(cells_with(&map, CellObject::LowWall), vec![low_wall]);
+        assert_eq!(cells_with(&map, CellObject::Bushes), vec![bushes]);
+    }
+
+    #[test]
+    fn low_wall_stands_on_its_cell_below_the_shots() {
+        let map = map_with_heights(4, 3, &[(3, 2, 5)]);
+        let cell = CellCoord { x: 3, y: 2 };
+        let center = block_position(&map, cell, LOW_WALL_HEIGHT);
+        assert_eq!(center, Vec3::new(7.0, 5.4, -5.0));
+        let shot = crate::unit_view::standing_position(&Map::new(4, 3), map.cell_center(cell));
+        assert!(LOW_WALL_HEIGHT < shot.y);
+    }
+
+    #[test]
+    fn bushes_stand_on_the_ground_inside_their_cell_and_below_a_soldier() {
+        // Клетка (1, 1) на склоне: занимает x от 2 до 4 и z от -4 до -2.
+        let map = map_with_heights(4, 3, &[(2, 1, 4)]);
+        for ball in bush_transforms(&map, CellCoord { x: 1, y: 1 }) {
+            let (place, size) = (ball.translation, ball.scale);
+            assert_eq!(place.y, ground_height(&map, place.x, place.z));
+            assert!(place.x - size.x >= 2.0 && place.x + size.x <= 4.0);
+            assert!(place.z - size.z >= -4.0 && place.z + size.z <= -2.0);
+            assert!(size.y < crate::soldier_view::SOLDIER_HEIGHT);
+        }
     }
 
     #[test]

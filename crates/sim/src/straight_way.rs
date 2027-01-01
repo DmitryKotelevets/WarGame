@@ -40,15 +40,25 @@ pub fn is_straight_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
         Some(cell) => cell,
         None => return false,
     };
-    map.is_passable(from_cell) && map.is_passable(to_cell) && is_clear_between_ends(map, from, to)
+    map.is_passable(from_cell)
+        && map.is_passable(to_cell)
+        && is_clear_between_ends(map, from, to, Map::is_passable)
 }
 
 /// То же, но клетки, где лежат сами концы отрезка, могут быть закрыты:
-/// проверяются только клетки между ними. Нужна линии огня
-/// (`line_of_fire.rs`).
+/// проверяются только клетки между ними.
+///
+/// Какая клетка открыта, решает `is_open`: для дороги это
+/// `Map::is_passable`, для выстрела (`line_of_fire.rs`, `shell.rs`)
+/// `Map::is_open_to_fire`. Обход клеток у них один.
 ///
 /// `false`, если один из концов вне карты.
-pub fn is_clear_between_ends(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool {
+pub fn is_clear_between_ends(
+    map: &Map,
+    from: Vec2Fixed,
+    to: Vec2Fixed,
+    is_open: fn(&Map, CellCoord) -> bool,
+) -> bool {
     let (from_cell, to_cell) = match (map.cell_at(from), map.cell_at(to)) {
         (Some(from_cell), Some(to_cell)) => (from_cell, to_cell),
         (None, _) | (_, None) => return false,
@@ -81,7 +91,7 @@ pub fn is_clear_between_ends(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
             Ordering::Greater => steps_y += 1,
             Ordering::Equal => {
                 // Двух клеток по сторонам от угла отрезок касается:
-                // они тоже обязаны быть проходимыми.
+                // они тоже обязаны быть открыты.
                 let beside_x = CellCoord {
                     x: along_x.cell_after(steps_x + 1),
                     y: along_y.cell_after(steps_y),
@@ -90,7 +100,7 @@ pub fn is_clear_between_ends(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
                     x: along_x.cell_after(steps_x),
                     y: along_y.cell_after(steps_y + 1),
                 };
-                if !map.is_passable(beside_x) || !map.is_passable(beside_y) {
+                if !is_open(map, beside_x) || !is_open(map, beside_y) {
                     return false;
                 }
                 steps_x += 1;
@@ -102,7 +112,7 @@ pub fn is_clear_between_ends(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
             x: along_x.cell_after(steps_x),
             y: along_y.cell_after(steps_y),
         };
-        if cell != to_cell && !map.is_passable(cell) {
+        if cell != to_cell && !is_open(map, cell) {
             return false;
         }
     }

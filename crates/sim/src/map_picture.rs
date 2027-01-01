@@ -8,8 +8,8 @@
 //! ........
 //! ```
 //!
-//! Символы клеток те же, что в файле карты (`map_text.rs`): `.` это
-//! проходимая клетка, `#` это препятствие. Верхняя строка это дальний
+//! Символы клеток те же, что в файле карты (`map_text.rs`): `.` голая
+//! земля, `#` высокая стена, `=` низкая стенка, `*` кусты. Верхняя строка это дальний
 //! край карты (наибольший y), как в файле и на экране. Рисунок карты без
 //! юнитов можно вставить в блок `cells` файла как есть.
 //!
@@ -23,7 +23,7 @@
 //! Функция только читает карту и юнитов и возвращает строку. Печатает
 //! её `tools`, позже её же вызовет MCP-сервер.
 
-use crate::map::{CellCoord, Map};
+use crate::map::{CellCoord, CellObject, Map};
 use crate::unit_store::UnitStore;
 use crate::wreck::Wreck;
 
@@ -57,12 +57,17 @@ pub fn map_picture(map: &Map, units: &UnitStore, wrecks: &[Wreck]) -> String {
         for x in 0..map.size_x() {
             let cell = CellCoord { x, y };
             let index = y as usize * size_x + x as usize;
-            let ground = if map.is_passable(cell) {
-                '.'
-            } else if wrecks.iter().any(|wreck| wreck.cell == cell) {
+            // Остов первым: он закрывает собой кусты.
+            let has_wreck = !map.is_passable(cell) && wrecks.iter().any(|wreck| wreck.cell == cell);
+            let ground = if has_wreck {
                 'x'
             } else {
-                '#'
+                match map.object(cell) {
+                    CellObject::LowWall => '=',
+                    CellObject::Bushes => '*',
+                    CellObject::None if map.is_passable(cell) => '.',
+                    CellObject::None => '#',
+                }
             };
             picture.push(cell_symbol(ground, units_in_cell[index]));
         }

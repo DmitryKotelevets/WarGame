@@ -16,8 +16,9 @@
 //! ```
 //!
 //! - `size <x> <y>`: размер в клетках, ровно один раз, до рисунков.
-//! - `cells`: рисунок проходимости. `.` это клетка, по которой можно
-//!   ходить, `#` это препятствие. Блок обязателен.
+//! - `cells`: рисунок клеток. `.` это голая земля, `#` высокая стена,
+//!   `=` низкая стенка (не пройти, но стрелять поверх можно), `*` кусты
+//!   (можно и ходить, и стрелять). Блок обязателен.
 //! - `heights`: рисунок высот. Цифра 0-9 это высота клетки в шагах
 //!   по полметра (`elevation_step`). Блока может не быть: тогда карта
 //!   ровная, высота везде 0.
@@ -33,7 +34,7 @@
 //! Разбор лежит в `sim`, потому что нужен им обоим.
 
 use crate::fixed::Fixed;
-use crate::map::{CellCoord, MAX_MAP_SIZE, Map};
+use crate::map::{CellCoord, CellObject, MAX_MAP_SIZE, Map};
 
 /// Высота, которую в блоке `heights` означает цифра 1: полметра.
 /// Функция, а не константа: `Fixed::from_ratio` нельзя вызвать
@@ -96,19 +97,20 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
                 let rows = picture_rows(&lines, index, "cells", map)?;
                 for (row_index, row) in rows.iter().enumerate() {
                     for (column, symbol) in row.chars().enumerate() {
-                        let passable = match symbol {
-                            '.' => true,
-                            '#' => false,
+                        let cell = picture_cell(map, column, row_index);
+                        match symbol {
+                            '.' => map.set_passable(cell, true),
+                            '#' => map.set_passable(cell, false),
+                            '=' => map.set_object(cell, CellObject::LowWall),
+                            '*' => map.set_object(cell, CellObject::Bushes),
                             other => {
                                 return Err(format!(
                                     "line {}: unknown symbol '{other}' in 'cells', \
-                                     expected '.' or '#'",
+                                     expected '.', '#', '=' or '*'",
                                     index + row_index + 1
                                 ));
                             }
-                        };
-                        let cell = picture_cell(map, column, row_index);
-                        map.set_passable(cell, passable);
+                        }
                     }
                 }
                 index += rows.len();
@@ -418,7 +420,7 @@ heights
     fn unknown_symbol_errors() {
         assert_eq!(
             error_of("size 3 2\ncells\n...\n.x.\n"),
-            "line 4: unknown symbol 'x' in 'cells', expected '.' or '#'"
+            "line 4: unknown symbol 'x' in 'cells', expected '.', '#', '=' or '*'"
         );
         assert_eq!(
             error_of("size 3 1\ncells\n...\nheights\n0a0\n"),
@@ -427,7 +429,7 @@ heights
         // Нелатинская буква занимает два байта, но это один символ.
         assert_eq!(
             error_of("size 3 1\ncells\n.ж.\n"),
-            "line 3: unknown symbol 'ж' in 'cells', expected '.' or '#'"
+            "line 3: unknown symbol 'ж' in 'cells', expected '.', '#', '=' or '*'"
         );
     }
 
