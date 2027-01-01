@@ -13,9 +13,13 @@
 //! корпус ни стоял.
 //!
 //! У пехоты броня нулевая: её пробивает любое оружие с любой стороны.
+//!
+//! Отряду (`squad.rs`) урон после брони ещё и ограничен: один прямой снаряд
+//! не убивает двоих. А взрыв, наоборот, ранит каждого живого.
 
 use crate::fixed::Fixed;
 use crate::game_data::{GameData, WeaponStats};
+use crate::squad::soldiers_alive;
 use crate::unit::Unit;
 use crate::vec2::Vec2Fixed;
 
@@ -69,7 +73,7 @@ impl Armor {
 pub struct Strike {
     pub side: ArmorSide,
     pub is_pierced: bool,
-    /// Урон после брони.
+    /// Урон после брони. У отряда это урон всему отряду.
     pub damage: u32,
 }
 
@@ -98,6 +102,9 @@ pub fn side_hit(heading: Vec2Fixed, flight: Vec2Fixed) -> ArmorSide {
 
 /// Попадание в `target` чего-то летящего вдоль `flight` (вектор длины 1)
 /// с уроном `damage` и пробитием `penetration`.
+///
+/// В отряде оно достаётся одному бойцу и отнимает не больше его здоровья.
+/// Последнему предел не нужен: он от такого урона и так гибнет.
 pub fn strike(
     game_data: &GameData,
     target: &Unit,
@@ -106,12 +113,31 @@ pub fn strike(
     penetration: u32,
 ) -> Strike {
     let side = side_hit(target.heading, flight);
-    strike_side(game_data, target, side, damage, penetration)
+    let mut strike = strike_side(game_data, target, side, damage, penetration);
+    let stats = game_data.unit_stats(target.kind);
+    if let (Some(alive), Some(squad)) = (soldiers_alive(stats, target.health), stats.squad)
+        && alive > 1
+    {
+        // Делится нацело: это проверяет `GameData::check`.
+        strike.damage = strike.damage.min(stats.max_health / squad);
+    }
+    strike
 }
 
-/// Попадание в крышу `target`.
+/// Попадание в крышу `target`. Это всегда взрыв, и в отряде он ранит
+/// каждого живого: `damage` это урон одному.
 pub fn strike_top(game_data: &GameData, target: &Unit, damage: u32, penetration: u32) -> Strike {
-    strike_side(game_data, target, ArmorSide::Top, damage, penetration)
+    let mut strike = strike_side(game_data, target, ArmorSide::Top, damage, penetration);
+    let stats = game_data.unit_stats(target.kind);
+    if let Some(alive) = soldiers_alive(stats, target.health) {
+        // Убитый раньше в этом же тике ещё стоит в мире, живых в нём ноль.
+        // Урона он уже не получит (`damage.rs`).
+        //
+        // Урон из файла бывает любым. Упереться в предел `u32` не страшно:
+        // здоровья больше него не бывает.
+        strike.damage = strike.damage.saturating_mul(alive);
+    }
+    strike
 }
 
 fn strike_side(

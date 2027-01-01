@@ -7,6 +7,7 @@
 //! ticks 10              # сколько шагов сделать, ровно один раз
 //! map maps/example.txt  # файл карты, ровно один раз
 //! armor                 # техника с бронёй, не больше одного раза
+//! squads                # пехота отрядами по пять, не больше одного раза
 //! unit 3 4              # юнит в точке (3, 4), пехотинец
 //! unit 8 4 vehicle      # техника в точке (8, 4)
 //! unit 9 4 vehicle second # то же, но второй стороны
@@ -23,6 +24,10 @@
 //! Строка `armor` чисел не несёт: она включает второй набор образцовых
 //! параметров (`GameData::reference_with_armor`). Без неё брони нет,
 //! так читаются сценарии, написанные до её появления.
+//!
+//! Строка `squads` так же включает настоящие отряды
+//! (`GameData::use_squads`). Без неё пехотинец это отряд из одного. Строки
+//! друг от друга не зависят, можно написать обе.
 //!
 //! В строке `group` точка стоит перед списком юнитов, потому что список
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
@@ -146,6 +151,9 @@ pub struct Scenario {
     /// Есть ли строка `armor`: у техники броня, у оружия пробитие
     /// (`GameData::reference_with_armor`).
     pub has_armor: bool,
+    /// Есть ли строка `squads`: пехота это отряды по пять бойцов
+    /// (`GameData::use_squads`).
+    pub has_squads: bool,
     /// Юниты в порядке строк `unit`. Создаются до первого шага.
     pub units: Vec<ScenarioUnit>,
     /// Приказы в порядке строк файла. Список один на все виды приказов:
@@ -164,6 +172,8 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
     let mut map_path: Option<String> = None;
     // Строка необязательна, и её отсутствие это ответ «брони нет».
     let mut has_armor = false;
+    // Так же: без строки пехотинец один.
+    let mut has_squads = false;
     let mut units = Vec::new();
     let mut orders = Vec::new();
     // Номера строк приказов, по одному на элемент `orders`. Нужны для
@@ -217,6 +227,17 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     return Err(format!("line {line_number}: 'armor' is given twice"));
                 }
                 has_armor = true;
+            }
+            "squads" => {
+                if words.len() != 1 {
+                    return Err(format!(
+                        "line {line_number}: expected 'squads' without values"
+                    ));
+                }
+                if has_squads {
+                    return Err(format!("line {line_number}: 'squads' is given twice"));
+                }
+                has_squads = true;
             }
             "unit" => {
                 if words.len() < 3 || words.len() > 5 {
@@ -319,6 +340,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         ticks,
         map_path,
         has_armor,
+        has_squads,
         units,
         orders,
     })
@@ -694,6 +716,7 @@ mod tests {
                 ticks: 10,
                 map_path: "maps/flat_64.txt".to_string(),
                 has_armor: false,
+                has_squads: false,
                 units: vec![infantry(3, 4), infantry(-5, 6)],
                 orders: vec![
                     ScenarioOrder {
@@ -1001,6 +1024,30 @@ mod tests {
         assert_eq!(
             error_of(&format!("{head}armor 150 80 40\n")),
             "line 4: expected 'armor' without values"
+        );
+    }
+
+    #[test]
+    fn squads_line_turns_the_squads_on() {
+        let with = parse_scenario("seed 1\nsquads # отряды\nticks 2\nmap a.txt\n")
+            .expect("сценарий правильный");
+        assert!(with.has_squads);
+        // Строки независимы: отряды брони не включают.
+        assert!(!with.has_armor);
+        let without = parse_scenario("seed 1\narmor\nticks 2\nmap a.txt\n");
+        assert!(!without.expect("сценарий правильный").has_squads);
+    }
+
+    #[test]
+    fn squads_line_errors_name_the_line() {
+        let head = "seed 1\nticks 2\nmap a.txt\n";
+        assert_eq!(
+            error_of(&format!("{head}squads\nsquads\n")),
+            "line 5: 'squads' is given twice"
+        );
+        assert_eq!(
+            error_of(&format!("{head}squads 5\n")),
+            "line 4: expected 'squads' without values"
         );
     }
 

@@ -7,7 +7,15 @@
 //! оно общее, и на каждого приходится равная доля. Храни мы ещё и число
 //! живых, урон был бы обязан менять оба числа согласованно, а правка файла
 //! параметров на ходу пересчитывать второе.
+//!
+//! От числа живых зависит и огневая мощь. Отряд стреляет одним оружием
+//! на всех, и чем меньше бойцов, тем реже (`reload_ticks_of_unit`). Урон
+//! выстрела при этом прежний: так пуля остаётся пулей, а броня и модули
+//! считаются для неё как обычно. Потери считает `armor.rs`: прямое попадание
+//! убивает не больше одного бойца, а взрыв ранит каждого.
 
+use crate::game_data::GameData;
+use crate::unit::Unit;
 use crate::unit_stats::UnitStats;
 
 /// Наибольший размер отряда. Бойцы должны поместиться в круг юнита
@@ -19,14 +27,41 @@ pub const MAX_SQUAD: u32 = 12;
 ///
 /// Округление вверх: раненый боец ещё жив. Поэтому раненый в отряде
 /// не больше одного, а ноль бойцов бывает только при нуле здоровья.
+/// И больше целого отряда живых не бывает: здоровье выше наибольшего
+/// запрещает инвариант мира, но в тестах оно встречается.
 pub fn soldiers_alive(stats: &UnitStats, health: u32) -> Option<u32> {
     let squad = stats.squad?;
     // В `u64`: здоровье из файла, умноженное на размер отряда, может
     // не поместиться в `u32`.
     let alive = (u64::from(health) * u64::from(squad)).div_ceil(u64::from(stats.max_health));
     match u32::try_from(alive) {
-        Ok(alive) => Some(alive),
-        Err(_) => panic!("soldiers_alive: health {health} is far above the maximum"),
+        Ok(alive) => Some(alive.min(squad)),
+        Err(_) => Some(squad),
+    }
+}
+
+/// Полная перезарядка этого юнита в тиках: сколько ждать до следующего
+/// выстрела. У безоружного ноль.
+///
+/// `WeaponStats::reload_ticks` у отряда это время целого. Каждый боец
+/// стреляет с одной и той же скоростью, поэтому вдвое меньше бойцов это
+/// вдвое дольше между выстрелами.
+pub fn reload_ticks_of_unit(game_data: &GameData, unit: &Unit) -> u32 {
+    let full_squad_ticks = game_data.reload_ticks_of(unit.kind);
+    let stats = game_data.unit_stats(unit.kind);
+    let (alive, squad) = match (soldiers_alive(stats, unit.health), stats.squad) {
+        // Убитый до конца тика ещё в мире, и о нём могут спросить. Стрелять
+        // ему уже не придётся, а делить на ноль нельзя.
+        (Some(0), Some(_)) => return full_squad_ticks,
+        (Some(alive), Some(squad)) => (alive, squad),
+        // Не отряд: от потери здоровья стрельба не меняется.
+        (None, _) | (_, None) => return full_squad_ticks,
+    };
+    // Вверх: отряд с потерями не стреляет чаще, чем ему положено.
+    let ticks = (u64::from(full_squad_ticks) * u64::from(squad)).div_ceil(u64::from(alive));
+    match u32::try_from(ticks) {
+        Ok(ticks) => ticks,
+        Err(_) => panic!("reload_ticks_of_unit: {ticks} ticks do not fit in u32"),
     }
 }
 
@@ -69,6 +104,12 @@ mod tests {
         let max_health = u32::MAX - u32::MAX % 12;
         let stats = squad_of(12, max_health);
         assert_eq!(soldiers_alive(&stats, max_health), Some(12));
+    }
+
+    #[test]
+    fn health_above_the_maximum_adds_no_soldiers() {
+        assert_eq!(soldiers_alive(&squad_of(1, 40), 61), Some(1));
+        assert_eq!(soldiers_alive(&squad_of(5, 40), u32::MAX), Some(5));
     }
 
     proptest! {

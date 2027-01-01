@@ -15,7 +15,7 @@
 use crate::armor::Armor;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
-use crate::squad::MAX_SQUAD;
+use crate::squad::{MAX_SQUAD, reload_ticks_of_unit};
 use crate::unit::UnitKind;
 use crate::unit_stats::{Turning, UnitStats, reference_stats};
 use crate::world::World;
@@ -29,9 +29,11 @@ pub struct WeaponId(pub u32);
 pub struct WeaponStats {
     /// Дальность, единиц мира.
     pub range: Fixed,
-    /// Сколько тиков между выстрелами.
+    /// Сколько тиков между выстрелами. У отряда это время целого, с потерями
+    /// оно растёт (`squad.rs`).
     pub reload_ticks: u32,
-    /// Урон одного попадания, если броня пробита.
+    /// Урон одного попадания, если броня пробита. Взрыв наносит его каждому
+    /// бойцу отряда.
     pub damage: u32,
     /// Какую броню оружие пробивает (`armor.rs`).
     pub penetration: u32,
@@ -164,6 +166,20 @@ impl GameData {
         data
     }
 
+    /// Включает настоящие отряды: для сценариев со строкой `squads` и тестов
+    /// отряда. Те же четыре числа, что в `data/game.txt` у отряда и гаубицы.
+    /// Меняет готовый набор, а не строит свой: отряды нужны и с бронёй,
+    /// и без неё.
+    pub fn use_squads(&mut self) {
+        self.infantry.squad = Some(5);
+        // По 40 на бойца: столько же, сколько у отряда из одного.
+        self.infantry.max_health = 200;
+        // Впятером вместо секунды: каждый по-прежнему стреляет раз в секунду.
+        self.weapons[0].reload_ticks = 6;
+        // Взрыв ранит каждого бойца, и 60 каждому убили бы весь отряд.
+        self.weapons[2].damage = 25;
+    }
+
     /// Оружие вида. `None`: вид безоружен.
     ///
     /// Что номер оружия есть в списке, проверяет `check`.
@@ -176,6 +192,8 @@ impl GameData {
     }
 
     /// Полная перезарядка оружия вида в тиках. У безоружного ноль.
+    /// У отряда это время целого: сколько ждать данному юниту, говорит
+    /// `squad::reload_ticks_of_unit`.
     pub fn reload_ticks_of(&self, kind: UnitKind) -> u32 {
         match self.weapon_of(kind) {
             Some(weapon) => weapon.reload_ticks,
@@ -486,7 +504,8 @@ pub fn set_game_data(world: &mut World, game_data: GameData) {
         }
 
         // Перезарядка могла стать короче, а оружие пропасть.
-        let reload_ticks = world.game_data.reload_ticks_of(unit.kind);
+        // Здоровье выше уже новое, от него зависит число живых в отряде.
+        let reload_ticks = reload_ticks_of_unit(&world.game_data, unit);
         unit.reload_left = unit.reload_left.min(reload_ticks);
 
         // То же с ремонтом. Вид остался без модулей: чинить нечего.

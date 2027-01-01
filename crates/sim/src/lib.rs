@@ -77,6 +77,8 @@ pub mod shell;
 pub mod spatial_grid;
 pub mod spawn;
 pub mod squad;
+#[cfg(test)]
+mod squad_tests;
 pub mod stance;
 #[cfg(test)]
 mod stance_tests;
@@ -108,7 +110,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 39;
+pub const SIM_VERSION: u32 = 40;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

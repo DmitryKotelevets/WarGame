@@ -34,6 +34,7 @@ use crate::friends_in_line::{Friends, danger_margin, friends_around, is_clear_of
 use crate::game_data::WeaponStats;
 use crate::line_of_fire::can_fire_at;
 use crate::spatial_grid::SpatialGrid;
+use crate::squad::reload_ticks_of_unit;
 use crate::threat::threat_of;
 use crate::tick::Tick;
 use crate::unit::{Unit, UnitId, UnitKind, UnitState};
@@ -106,6 +107,7 @@ pub fn choose_target(
 ) -> Option<UnitId> {
     let weapon = world.game_data.weapon_of(unit.kind)?;
     let current = aimed_target(unit);
+    let reload_ticks = reload_ticks_of_unit(&world.game_data, unit);
 
     let friends = friends_around(
         world,
@@ -134,8 +136,12 @@ pub fn choose_target(
         if damage == 0 {
             continue;
         }
-        // Оружие, каким оно оказывается против этого врага.
-        let weapon = WeaponStats { damage, ..*weapon };
+        // Оружие, каким оно оказывается против этого врага и у этого стрелка.
+        let weapon = WeaponStats {
+            damage,
+            reload_ticks,
+            ..*weapon
+        };
         let mut enemy_score = score(world, unit.kind, &weapon, enemy, distance);
 
         // Свой собственный залп добиванием не считается.

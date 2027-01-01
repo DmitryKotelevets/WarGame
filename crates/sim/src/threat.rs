@@ -2,6 +2,7 @@
 //!
 //! Насколько враг опасен, говорит `threat_of`: 1 плюс урон его оружия
 //! в секунду. Этим же числом пользуется выбор цели (`target_choice.rs`).
+//! Отряд с потерями стреляет реже (`squad.rs`), и опасен он меньше.
 //! Две поправки:
 //! - урон считается по самой слабой стороне того, кому грозят, а не по той,
 //!   которой он сейчас повёрнут. Иначе танк, вставший лбом к одному врагу,
@@ -30,6 +31,7 @@ use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::line_of_fire::can_fire_at;
 use crate::spatial_grid::SpatialGrid;
+use crate::squad::reload_ticks_of_unit;
 use crate::target_choice::{capped_ratio, closeness, is_thinking};
 use crate::turning::turn_towards;
 use crate::unit::{Unit, UnitId, UnitKind};
@@ -51,7 +53,7 @@ pub fn threat_of(game_data: &GameData, kind: UnitKind, enemy: &Unit) -> Fixed {
     let damage = damage_through(armor, weapon.damage, weapon.penetration);
     let damage_per_second = capped_ratio(
         u64::from(damage) * u64::from(TICKS_PER_SECOND),
-        u64::from(weapon.reload_ticks),
+        u64::from(reload_ticks_of_unit(game_data, enemy)),
         10_000,
     );
     Fixed::ONE + damage_per_second

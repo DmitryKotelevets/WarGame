@@ -1,0 +1,34 @@
+# Отряды (шаг 9.2.1): пехота здесь это пятеро бойцов с общим здоровьем, три сцены.
+#   Сцена 1, вверху слева: два отряда против одного. Бойцы гибнут по одному,
+#   стрельба редеет, и двое побеждают.
+#   Сцена 2, справа: танк против отряда. Снаряд убивает не больше одного
+#   бойца, винтовка броню не пробивает.
+#   Сцена 3, внизу слева: гаубица по отряду. Взрыв ранит каждого живого.
+#   Отряд в режиме «не стрелять»: смотреть надо на снаряды.
+# Сцены далеко друг от друга: до чужого врага никто не достаёт.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/squads.txt
+# В окне: cargo run -p client -- scenarios/squads.txt
+
+seed 1
+ticks 1800
+map maps/field_big.txt
+armor
+squads
+
+# Сцена 1.
+unit 20 100 infantry first    # 0
+unit 28 100 infantry first    # 1
+unit 24 76 infantry second    # 2
+
+# Сцена 2.
+unit 102 60 vehicle first     # 3
+unit 102 34 infantry second   # 4
+
+# Сцена 3.
+unit 20 8 artillery second    # 5
+unit 40 34 infantry first     # 6
+
+at 0 stance hold_position 0-6
+at 0 stance hold_fire 6

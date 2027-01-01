@@ -22,7 +22,7 @@ use crate::command::Command;
 use crate::event::WorldEvent;
 use crate::modules::{Module, Modules};
 use crate::path_queue::Waiting;
-use crate::squad::soldiers_alive;
+use crate::squad::{reload_ticks_of_unit, soldiers_alive};
 use crate::stance::Stance;
 use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -251,7 +251,7 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     text.push_str(&format!(
         "reload {} of {} ticks\n",
         unit.reload_left,
-        world.game_data.reload_ticks_of(unit.kind)
+        reload_ticks_of_unit(&world.game_data, unit)
     ));
     text.push_str(&format!("stance {}\n", stance_text(unit.stance)));
     if let Some(threat) = unit.threat {

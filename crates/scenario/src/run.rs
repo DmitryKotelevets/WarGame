@@ -45,11 +45,14 @@ pub struct RunSummary {
 /// на той мир и строится. Карта передаётся во владение (без `&`):
 /// мир забирает её себе.
 pub fn build_world(scenario: &Scenario, map: Map) -> World {
-    let game_data = if scenario.has_armor {
+    let mut game_data = if scenario.has_armor {
         GameData::reference_with_armor()
     } else {
         GameData::reference()
     };
+    if scenario.has_squads {
+        game_data.use_squads();
+    }
     let mut world = World::with_data(scenario.seed, map, game_data);
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
@@ -171,6 +174,7 @@ mod tests {
             ticks: 10,
             map_path: "maps/flat_64.txt".to_string(),
             has_armor: false,
+            has_squads: false,
             units: vec![
                 ScenarioUnit {
                     position: Vec2Fixed::from_ints(3, 4),
@@ -329,12 +333,34 @@ mod tests {
     }
 
     #[test]
+    fn squads_line_works_with_and_without_the_armor() {
+        let mut scenario = reference_scenario();
+        scenario.has_squads = true;
+        let mut expected = GameData::reference();
+        expected.use_squads();
+        let world = build_world(&scenario, flat_map());
+        assert_eq!(world.game_data, expected);
+
+        scenario.has_armor = true;
+        let mut expected = GameData::reference_with_armor();
+        expected.use_squads();
+        let world = build_world(&scenario, flat_map());
+        assert_eq!(world.game_data, expected);
+        // Здоровье юнитов уже новое: они созданы целыми.
+        for unit in world.units.iter() {
+            let stats = world.game_data.unit_stats(unit.kind);
+            assert_eq!(unit.health, stats.max_health);
+        }
+    }
+
+    #[test]
     fn empty_scenario_gives_the_hash_of_a_new_world() {
         let scenario = Scenario {
             seed: 77,
             ticks: 0,
             map_path: "no_such_file.txt".to_string(),
             has_armor: false,
+            has_squads: false,
             units: Vec::new(),
             orders: Vec::new(),
         };

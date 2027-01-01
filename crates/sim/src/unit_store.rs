@@ -20,6 +20,7 @@ use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::hash::StateHasher;
 use crate::modules::Modules;
+use crate::squad::reload_ticks_of_unit;
 use crate::stance::Stance;
 use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
 use crate::unit_stats::reference_stats;
@@ -381,7 +382,7 @@ impl UnitStore {
                     }
                     // Правило 9: до выстрела ждать не дольше полной
                     // перезарядки.
-                    let reload_ticks = game_data.reload_ticks_of(unit.kind);
+                    let reload_ticks = reload_ticks_of_unit(game_data, unit);
                     if unit.reload_left > reload_ticks {
                         panic!(
                             "invariant violated: unit reload is out of range \

@@ -29,3 +29,5 @@ mod line_of_fire_tests;
 pub mod parse;
 pub mod replay;
 pub mod run;
+#[cfg(test)]
+mod squads_tests;

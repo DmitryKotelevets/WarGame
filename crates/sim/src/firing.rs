@@ -17,7 +17,8 @@
 //! Навесное оружие целится так же, но снаряд летит в точку и ложится
 //! с разбросом (`lobbed.rs`). На разброс тоже уходят случайные числа.
 //!
-//! Перезарядка (`Unit::reload_left`) идёт всегда, и на ходу тоже.
+//! Перезарядка (`Unit::reload_left`) идёт всегда, и на ходу тоже. У отряда
+//! с потерями она дольше (`squad.rs`), но начатая от потери не меняется.
 //! С выбитым орудием (`modules.rs`) юнит не стреляет.
 //!
 //! У винтовки снаряда нет (`shell_speed` это `None`): попадание решается
@@ -36,6 +37,7 @@ use crate::lobbed::{Launch, launch};
 use crate::rng::Rng;
 use crate::shell::Shell;
 use crate::spatial_grid::SpatialGrid;
+use crate::squad::reload_ticks_of_unit;
 use crate::target_choice::closeness;
 use crate::unit::{Unit, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -90,7 +92,7 @@ pub fn fire_weapons(world: &mut World, grid: &SpatialGrid) {
                 shot.shooter
             ),
         };
-        unit.reload_left = world.game_data.reload_ticks_of(unit.kind);
+        unit.reload_left = reload_ticks_of_unit(&world.game_data, unit);
         world.events.push(WorldEvent::Shot(shot));
         match fired {
             Fired::Shell(shell) => world.shells.push(shell),

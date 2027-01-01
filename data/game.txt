@@ -27,8 +27,11 @@
 #                 отряд. health общее на всех и должно делиться на squad
 #                 нацело
 #   range         дальность, м
-#   reload        время между выстрелами, с
-#   damage        урон одного попадания, если броня пробита, целое число
+#   reload        время между выстрелами, с. У отряда это время целого:
+#                 с потерями оно растет, вдвое меньше бойцов это вдвое дольше
+#   damage        урон одного попадания, если броня пробита, целое число.
+#                 В отряде выстрел отнимает не больше здоровья одного бойца,
+#                 а взрыв ранит каждого живого
 #   penetration   пробитие, целое число: броня не больше него пробита.
 #                 Иначе проходит десятая часть урона, округленная вниз
 #   shell_speed   скорость снаряда, м/с, от 30 до 300, или instant:
@@ -52,7 +55,7 @@
 
 weapon rifle
     range 30
-    reload 1
+    reload 0.2
     damage 5
     penetration 10
     shell_speed instant
@@ -73,7 +76,7 @@ weapon cannon
 weapon howitzer
     range 80
     reload 8
-    damage 60
+    damage 25
     penetration 50
     shell_speed 40
     blast_radius 5
@@ -87,7 +90,7 @@ unit infantry
     turret none
     weight 1
     weapon rifle
-    health 40
+    health 200
     armor_front 0
     armor_side 0
     armor_rear 0
