@@ -15,6 +15,7 @@
 use crate::armor::Armor;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
+use crate::squad::MAX_SQUAD;
 use crate::unit::UnitKind;
 use crate::unit_stats::{Turning, UnitStats, reference_stats};
 use crate::world::World;
@@ -356,6 +357,20 @@ fn check_unit(name: &str, stats: &UnitStats, weapon_count: usize) -> Result<(), 
             "unit {name}: module_repair must be above 0, or 'none'"
         ));
     }
+    if let Some(squad) = stats.squad {
+        if squad == 0 || squad > MAX_SQUAD {
+            return Err(format!(
+                "unit {name}: squad must be from 1 to {MAX_SQUAD}, or 'none'"
+            ));
+        }
+        // Иначе здоровье одного бойца было бы дробным.
+        if !stats.max_health.is_multiple_of(squad) {
+            return Err(format!(
+                "unit {name}: health {} cannot be split equally between {squad} soldiers",
+                stats.max_health
+            ));
+        }
+    }
     match stats.weapon {
         None => {}
         Some(WeaponId(number)) => {
@@ -403,6 +418,7 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
                 top,
             },
         module_repair_ticks,
+        squad,
     } = stats;
     hasher.write_i64(max_speed.raw());
     hasher.write_i64(acceleration.raw());
@@ -436,6 +452,14 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         Some(ticks) => {
             hasher.write_u8(1);
             hasher.write_u32(*ticks);
+        }
+    }
+    // Сначала «отряд ли это», потом его размер.
+    match squad {
+        None => hasher.write_u8(0),
+        Some(squad) => {
+            hasher.write_u8(1);
+            hasher.write_u32(*squad);
         }
     }
 }
@@ -476,6 +500,7 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::map::Map;
+    use crate::squad::soldiers_alive;
     use crate::tick::Tick;
     use crate::vec2::Vec2Fixed;
 
@@ -555,7 +580,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 47] = [
+        let edits: [Edit; 50] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -600,6 +625,9 @@ mod tests {
             |data| data.infantry.module_repair_ticks = Some(1),
             |data| data.vehicle.module_repair_ticks = Some(1),
             |data| data.vehicle.module_repair_ticks = Some(2),
+            |data| data.infantry.squad = Some(2),
+            |data| data.infantry.squad = None,
+            |data| data.vehicle.squad = Some(1),
             |data| data.wreck_ticks = 1801,
             |data| data.defensive_chase = Fixed::from_int(11),
             |data| data.aggressive_chase = Fixed::from_int(11),
@@ -619,7 +647,19 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 24] = [
+        let cases: [(Edit, &str); 27] = [
+            (
+                |data| data.infantry.squad = Some(0),
+                "infantry: squad must be from 1 to 12",
+            ),
+            (
+                |data| data.infantry.squad = Some(13),
+                "infantry: squad must be from 1 to 12",
+            ),
+            (
+                |data| data.infantry.squad = Some(3),
+                "infantry: health 40 cannot be split equally between 3 soldiers",
+            ),
             (
                 |data| data.vehicle.module_repair_ticks = Some(0),
                 "vehicle: module_repair",
@@ -760,6 +800,25 @@ mod tests {
         assert_eq!(health_after_new_max(30, 100), 30);
         assert_eq!(health_after_new_max(30, 25), 25);
         assert_eq!(health_after_new_max(10, 25), 10);
+    }
+
+    #[test]
+    fn new_squad_size_does_not_touch_the_health() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let whole = world.units.spawn(Vec2Fixed::from_ints(3, 3));
+        let wounded = world.units.spawn(Vec2Fixed::from_ints(9, 9));
+        world.units.get_mut(wounded).expect("юнит создан").health = 11;
+
+        let mut data = GameData::reference();
+        data.infantry.squad = Some(4);
+        world.schedule_command(Tick::ZERO, Command::SetGameData(Box::new(data)));
+        world.step();
+        for (id, health, alive) in [(whole, 40, 4), (wounded, 11, 2)] {
+            let unit = world.units.get(id).expect("юнит создан");
+            assert_eq!(unit.health, health);
+            let stats = world.game_data.unit_stats(unit.kind);
+            assert_eq!(soldiers_alive(stats, unit.health), Some(alive));
+        }
     }
 
     /// Остаток перезарядки техники, у которой было 100 тиков, после правки

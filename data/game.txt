@@ -23,6 +23,9 @@
 #   module_repair сколько секунд экипаж чинит выбитый модуль (гусеницу,
 #                 двигатель, орудие), или none: модулей нет. Выбить модуль
 #                 может только пробившее попадание
+#   squad         сколько бойцов в целом отряде, от 1 до 12, или none: это не
+#                 отряд. health общее на всех и должно делиться на squad
+#                 нацело
 #   range         дальность, м
 #   reload        время между выстрелами, с
 #   damage        урон одного попадания, если броня пробита, целое число
@@ -90,6 +93,7 @@ unit infantry
     armor_rear 0
     armor_top 0
     module_repair none
+    squad 5
 
 unit vehicle
     speed 10
@@ -104,6 +108,7 @@ unit vehicle
     armor_rear 40
     armor_top 30
     module_repair 25
+    squad none
 
 unit artillery
     speed 6
@@ -118,6 +123,7 @@ unit artillery
     armor_rear 10
     armor_top 10
     module_repair 25
+    squad none
 
 wreck vehicle
     lifetime 60

@@ -24,6 +24,7 @@ use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, egui};
 use sim::modules::Modules;
+use sim::squad::soldiers_alive;
 use sim::stance::Stance;
 use sim::unit::{Unit, UnitId, UnitState};
 use sim::vec2::Vec2Fixed;
@@ -109,6 +110,7 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         None => "Target: none".to_string(),
     };
 
+    let stats = world.game_data.unit_stats(unit.kind);
     let mut lines = vec![
         format!("Selected: {}", selected.len()),
         format!(
@@ -119,13 +121,13 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         target_line,
         format!("State: {}", state_text(unit)),
         format!("Side: {}", side_text(unit.side)),
-        format!(
-            "Health: {} / {}",
-            unit.health,
-            world.game_data.unit_stats(unit.kind).max_health
-        ),
-        format!("Stance: {}", stance_words(unit.stance)),
+        format!("Health: {} / {}", unit.health, stats.max_health),
     ];
+    // Строка есть только у отряда: у машины бойцов нет.
+    if let (Some(alive), Some(squad)) = (soldiers_alive(stats, unit.health), stats.squad) {
+        lines.push(format!("Soldiers: {alive} / {squad}"));
+    }
+    lines.push(format!("Stance: {}", stance_words(unit.stance)));
     // Строка есть, только когда есть к кому стоять лбом.
     if let Some(threat) = unit.threat {
         lines.push(format!("Facing threat: unit {}", threat.index));
@@ -237,6 +239,7 @@ mod tests {
                 "State: standing",
                 "Side: first",
                 "Health: 40 / 40",
+                "Soldiers: 1 / 1",
                 "Stance: defensive",
             ]
         );
@@ -254,6 +257,18 @@ mod tests {
         let lines = inspector_lines(&[id], &world);
         assert_eq!(lines[5], "Side: second");
         assert_eq!(lines[6], "Health: 120 / 300");
+        // Машина не отряд: строки о бойцах нет.
+        assert_eq!(lines[7], "Stance: defensive");
+    }
+
+    #[test]
+    fn wounded_squad_shows_how_many_soldiers_are_left() {
+        let (mut world, ids) = world_with_three_units();
+        world.game_data.infantry.squad = Some(5);
+        world.units.get_mut(ids[0]).expect("юнит создан").health = 32;
+        let lines = inspector_lines(&[ids[0]], &world);
+        assert_eq!(lines[6], "Health: 32 / 40");
+        assert_eq!(lines[7], "Soldiers: 4 / 5");
     }
 
     #[test]
@@ -313,7 +328,7 @@ mod tests {
             (Stance::Aggressive, "Stance: aggressive"),
         ] {
             world.units.get_mut(ids[0]).expect("юнит есть").stance = stance;
-            assert_eq!(inspector_lines(&[ids[0]], &world)[7], line);
+            assert_eq!(inspector_lines(&[ids[0]], &world)[8], line);
         }
     }
 

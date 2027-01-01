@@ -22,6 +22,7 @@ use crate::command::Command;
 use crate::event::WorldEvent;
 use crate::modules::{Module, Modules};
 use crate::path_queue::Waiting;
+use crate::squad::soldiers_alive;
 use crate::stance::Stance;
 use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -192,7 +193,7 @@ pub fn world_dump(world: &World) -> String {
 }
 
 /// Один юнит подробно: вид, точная позиция, курс, ствол, скорость, клетка,
-/// сторона, здоровье, весь путь, его запрос
+/// сторона, здоровье, бойцы отряда, весь путь, его запрос
 /// пути и его команды в очереди. Каждая строка кончается `\n`.
 ///
 /// Юнит передаётся ссылкой, а не идентификатором: кто вызывает, тот
@@ -241,11 +242,12 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     }
 
     text.push_str(&format!("side {}\n", side_text(unit.side)));
-    text.push_str(&format!(
-        "health {} of {}\n",
-        unit.health,
-        world.game_data.unit_stats(unit.kind).max_health
-    ));
+    let stats = world.game_data.unit_stats(unit.kind);
+    text.push_str(&format!("health {} of {}\n", unit.health, stats.max_health));
+    // Строка есть только у отряда: у машины бойцов нет.
+    if let (Some(alive), Some(squad)) = (soldiers_alive(stats, unit.health), stats.squad) {
+        text.push_str(&format!("soldiers {alive} of {squad}\n"));
+    }
     text.push_str(&format!(
         "reload {} of {} ticks\n",
         unit.reload_left,
@@ -859,6 +861,7 @@ mod tests {
              cell (1, 2), passable\n\
              side first\n\
              health 40 of 40\n\
+             soldiers 1 of 1\n\
              reload 0 of 30 ticks\n\
              stance defensive\n\
              path 0 points\n\
@@ -1067,6 +1070,21 @@ mod tests {
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(
             dump.contains("\nside second\nhealth 120 of 300\n"),
+            "{dump}"
+        );
+        // Машина не отряд: строки о бойцах нет.
+        assert!(!dump.contains("soldiers"), "{dump}");
+    }
+
+    #[test]
+    fn soldiers_of_a_wounded_squad_are_shown() {
+        let mut world = World::new(1, Map::new(8, 8));
+        world.game_data.infantry.squad = Some(5);
+        let id = world.units.spawn(point(3, 5));
+        world.units.get_mut(id).expect("юнит есть").health = 32;
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(
+            dump.contains("\nhealth 32 of 40\nsoldiers 4 of 5\n"),
             "{dump}"
         );
     }

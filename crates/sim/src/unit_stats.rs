@@ -1,4 +1,5 @@
-//! Параметры вида юнитов: скорость, разгон, поворот, башня, вес, оружие, здоровье.
+//! Параметры вида юнитов: скорость, разгон, поворот, башня, вес, оружие, здоровье,
+//! размер отряда.
 //!
 //! Здесь описано, какие параметры бывают, и записан один их набор,
 //! **образцовый** (`reference_stats`). На образцовых числах стоят тесты,
@@ -66,6 +67,9 @@ pub struct UnitStats {
     /// Сколько тиков экипаж чинит выбитый модуль (`modules.rs`). Больше
     /// нуля. `None`: модулей у вида нет.
     pub module_repair_ticks: Option<u32>,
+    /// Сколько бойцов в целом отряде (`squad.rs`), от 1 до `MAX_SQUAD`.
+    /// `max_health` делится на него нацело. `None`: это не отряд, а машина.
+    pub squad: Option<u32>,
 }
 
 /// Поворот образцовой техники, и корпуса, и башни. Шаг 3° за тик, 90°
@@ -106,6 +110,9 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             max_health: 40,
             armor: Armor::NONE,
             module_repair_ticks: None,
+            // Отряд из одного, в отличие от игры: на одиночном пехотинце
+            // стоят прежние тесты и сценарии.
+            squad: Some(1),
         },
         UnitKind::Vehicle => UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
@@ -126,6 +133,7 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // бессильной. Модулей нет по той же причине.
             armor: Armor::NONE,
             module_repair_ticks: None,
+            squad: None,
         },
         UnitKind::Artillery => UnitStats {
             // 6 м/с, медленнее остальных.
@@ -140,6 +148,7 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // Броня и модули только в `GameData::reference_with_armor`.
             armor: Armor::NONE,
             module_repair_ticks: None,
+            squad: None,
         },
     }
 }
