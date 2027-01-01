@@ -75,7 +75,7 @@ const MODULE_RADIUS: f32 = 1.5;
 const FLASH_WIDTH: f32 = 5.0;
 
 /// Отдельная группа линий Bevy для вспышек: своя толщина, и рисуются они
-/// поверх всего.
+/// поверх всего. Ею же рисует отметки попаданий слой брони (`armor_debug`).
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct FlashGizmos;
 
@@ -380,6 +380,7 @@ mod tests {
             shooter: id,
             target: id,
             position: Vec2Fixed::from_ints(5, 5),
+            flight: Some(Vec2Fixed::from_ints(1, 0)),
             strike: sim::armor::Strike {
                 side: sim::armor::ArmorSide::Front,
                 is_pierced: true,
@@ -436,6 +437,7 @@ mod tests {
             shooter: id,
             target: id,
             position: at,
+            flight: Some(Vec2Fixed::from_ints(1, 0)),
             strike: sim::armor::Strike {
                 side: sim::armor::ArmorSide::Front,
                 is_pierced,

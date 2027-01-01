@@ -91,6 +91,7 @@ fn hit(target: UnitId, side: ArmorSide, is_pierced: bool, damage: u32) -> Hit {
         shooter: target,
         target,
         position: Vec2Fixed::ZERO,
+        flight: None,
         strike: Strike {
             side,
             is_pierced,

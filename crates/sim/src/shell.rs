@@ -128,10 +128,11 @@ pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
                 Some(unit) => unit,
                 None => panic!("move_shells: {target:?} was in the world a moment ago"),
             };
+            let flight = direction_of(shell);
             let strike = strike(
                 &world.game_data,
                 unit,
-                direction_of(shell),
+                flight,
                 shell.damage,
                 shell.penetration,
             );
@@ -139,6 +140,7 @@ pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
                 shooter: shell.shooter,
                 target,
                 position,
+                flight: Some(flight),
                 strike,
             });
             continue;

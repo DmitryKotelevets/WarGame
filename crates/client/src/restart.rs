@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use scenario::parse::Scenario;
 use sim::map::Map;
 
+use crate::armor_debug::ArmorHits;
 use crate::combat_view::CombatEffects;
 use crate::data_file::{DataFile, DataStatus};
 use crate::order_drag::OrderDrag;
@@ -80,6 +81,7 @@ pub fn restart(
     run: Option<ResMut<ScenarioRun>>,
     mut selection: ResMut<Selection>,
     mut effects: ResMut<CombatEffects>,
+    mut armor_hits: ResMut<ArmorHits>,
     mut order_marker: ResMut<OrderMarker>,
     mut order_drag: ResMut<OrderDrag>,
     mut virtual_time: ResMut<Time<Virtual>>,
@@ -109,6 +111,7 @@ pub fn restart(
 
     selection.units.clear();
     *effects = CombatEffects::default();
+    *armor_hits = ArmorHits::default();
     *order_marker = OrderMarker::default();
     *order_drag = OrderDrag::default();
 
@@ -132,6 +135,7 @@ pub fn restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::armor_debug;
     use crate::combat_view;
     use crate::scenario_run;
     use crate::selection;
@@ -166,6 +170,7 @@ mod tests {
             .init_resource::<RestartRequest>()
             .init_resource::<Selection>()
             .init_resource::<CombatEffects>()
+            .init_resource::<ArmorHits>()
             .init_resource::<OrderMarker>()
             .init_resource::<OrderDrag>()
             .add_systems(PreUpdate, restart.run_if(is_requested))
@@ -174,6 +179,7 @@ mod tests {
                 (
                     advance,
                     combat_view::collect,
+                    armor_debug::collect,
                     selection::forget_dead,
                     remove_dead,
                     sync_wrecks,
@@ -334,6 +340,16 @@ mod tests {
         // Время пошло, а скорость осталась.
         assert!(!world.resource::<Time<Virtual>>().is_paused());
         assert_eq!(world.resource::<Time<Virtual>>().relative_speed(), 4.0);
+    }
+
+    #[test]
+    fn armor_marks_of_the_old_world_are_forgotten() {
+        // Здесь машины с бронёй, и первые попадания уже на первой секунде.
+        let (mut app, _) = app_of("scenarios/modules.txt");
+        frames(&mut app, 10);
+        assert!(!app.world().resource::<ArmorHits>().is_empty());
+        restart_frame(&mut app);
+        assert!(app.world().resource::<ArmorHits>().is_empty());
     }
 
     #[test]

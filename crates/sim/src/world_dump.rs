@@ -939,6 +939,7 @@ mod tests {
             shooter: id,
             target: id,
             position: point(1, 2),
+            flight: Some(point(1, 0)),
             strike: crate::armor::Strike {
                 side: ArmorSide::Front,
                 is_pierced: false,

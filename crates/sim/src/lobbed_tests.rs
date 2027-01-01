@@ -271,7 +271,9 @@ fn blast_hits_the_roof_whatever_the_heading() {
                 ..falling_shell(point(60, 60), tank)
             });
             fly(&mut world);
-            let strike = hits(&world)[0].strike;
+            let hit = hits(&world)[0];
+            assert_eq!(hit.flight, None);
+            let strike = hit.strike;
             assert_eq!(strike.side, ArmorSide::Top);
             assert_eq!(strike.is_pierced, is_pierced);
             assert_eq!(strike.damage, damage);

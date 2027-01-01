@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use std::process::ExitCode;
 
+mod armor_debug;
 mod bot;
 mod camera;
 mod camera_orbit;
@@ -182,6 +183,7 @@ fn main() -> ExitCode {
         .init_resource::<menu::Menu>()
         .init_resource::<restart::RestartRequest>()
         .init_resource::<combat_view::CombatEffects>()
+        .init_resource::<armor_debug::ArmorHits>()
         .init_resource::<console_history::ConsoleHistory>()
         // Startup выполняется один раз перед первым кадром. `chain` у пары
         // систем камеры задаёт порядок: фокус переводится на центр карты
@@ -210,6 +212,7 @@ fn main() -> ExitCode {
                 bot::command_enemy,
                 simulation::advance,
                 combat_view::collect,
+                armor_debug::collect,
                 selection::forget_dead,
                 unit_shapes::remove_dead,
                 wreck_view::sync_wrecks,
@@ -261,6 +264,16 @@ fn main() -> ExitCode {
                 combat_debug::draw_circles,
             )
                 .chain(),
+        )
+        // Броня: кольцо стоит вокруг нарисованной машины, поэтому после того,
+        // как формы встали на место этого кадра. Отметки сначала рисуются,
+        // потом стареют.
+        .add_systems(
+            Update,
+            (armor_debug::draw, armor_debug::age)
+                .chain()
+                .after(debug_draw::toggle)
+                .after(unit_view::interpolate),
         )
         // Камера: сначала ввод меняет её состояние, потом `place` один
         // раз ставит её по этому состоянию. После этого ищется точка

@@ -145,6 +145,7 @@ fn rifle_takes_health_only_from_its_target() {
         shooter,
         target,
         position: point(20, 60),
+        flight: Some(point(1, 0)),
         // Стрелок в той же точке и смотрит туда же: попал сзади.
         strike: Strike {
             side: ArmorSide::Rear,

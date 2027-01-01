@@ -12,6 +12,7 @@ use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::map::Map;
 use crate::modules::Module;
+use crate::shell::Shell;
 use crate::spatial_grid::SpatialGrid;
 use crate::stance::Stance;
 use crate::target_choice::{aimed_damage, choose_target};
@@ -320,4 +321,55 @@ fn tiny_rounding_does_not_move_the_border() {
     let heading = Vec2Fixed::new(Fixed::from_ratio(99_999, 100_000), Fixed::ZERO);
     let flight = point(-1, -1).normalize().expect("не ноль");
     assert_eq!(side_hit(heading, flight), ArmorSide::Front);
+}
+
+/// Направление полёта из события. Сторона брони обязана следовать из него
+/// и курса цели: по этому направлению клиент ставит отметку.
+fn flight_of(world: &World, hit: &Hit) -> Vec2Fixed {
+    let flight = hit.flight.expect("прямое попадание");
+    let heading = unit(world, hit.target).heading;
+    assert_eq!(side_hit(heading, flight), hit.strike.side);
+    flight
+}
+
+#[test]
+fn hit_of_a_rifle_and_a_cannon_tells_where_it_flew() {
+    for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+        // Пока пушка наводится, танк доворачивает к ней лоб, поэтому
+        // сторона здесь не задана: её сверяет `flight_of`.
+        for heading in [point(-1, 0), point(0, 1), point(1, 0)] {
+            let (mut world, id) = armored_world(kind);
+            // Наискосок: 12 и 16, расстояние 20.
+            let target = enemy_tank(&mut world, point(36, 72), heading);
+            order_attack(&mut world, id, target);
+            let hit = step_until_hit(&mut world);
+            let expected = Vec2Fixed::new(Fixed::from_ratio(8, 10), Fixed::from_ratio(6, 10));
+            let error = (flight_of(&world, &hit) - expected).length();
+            assert!(error < Fixed::from_ratio(1, 100), "{kind:?}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn shell_that_grazes_the_edge_still_tells_its_own_direction() {
+    let (mut world, shooter) = armored_world(UnitKind::Vehicle);
+    world.units.get_mut(shooter).expect("создан").stance = Stance::HoldFire;
+    enemy_tank(&mut world, point(40, 60), point(-1, 0));
+    // Летит в лоб, но на 0,9 в стороне от середины: круга радиуса 1
+    // касается почти сбоку.
+    world.shells.push(Shell {
+        position: point(30, 60) + Vec2Fixed::new(Fixed::ZERO, Fixed::from_ratio(9, 10)),
+        step: point(4, 0),
+        side: Side::First,
+        ticks_left: 10,
+        damage: 60,
+        penetration: 100,
+        shooter,
+        lob: None,
+    });
+    let hit = step_until_hit(&mut world);
+    let touched = hit.position - point(40, 60);
+    assert!(touched.y.abs() > touched.x.abs(), "касание сбоку");
+    assert_eq!(flight_of(&world, &hit), point(1, 0));
+    assert_eq!(hit.strike.side, ArmorSide::Front);
 }

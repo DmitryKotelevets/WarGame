@@ -147,6 +147,7 @@ pub fn explode(
             shooter: shell.shooter,
             target: id,
             position: unit.position,
+            flight: None,
             strike: strike_top(&world.game_data, unit, damage, shell.penetration),
         });
     }

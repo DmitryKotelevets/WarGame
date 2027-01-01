@@ -172,14 +172,16 @@ fn shot_of(world: &World, grid: &SpatialGrid, unit: &Unit) -> Option<(Shot, Fire
     let speed = match weapon.shell_speed {
         Some(speed) => speed,
         None => {
+            let flight = flight_to(unit, target);
             let hit = Hit {
                 shooter: unit.id,
                 target: target.id,
                 position: target.position,
+                flight: Some(flight),
                 strike: strike(
                     &world.game_data,
                     target,
-                    flight_to(unit, target),
+                    flight,
                     weapon.damage,
                     weapon.penetration,
                 ),
