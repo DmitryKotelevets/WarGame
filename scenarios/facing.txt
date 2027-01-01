@@ -1,0 +1,27 @@
+# Заданный курс (шаг 8.4.1): три танка и пехотинец едут на восток
+# и встают лицом на север (вдоль +y).
+#   Потом восточнее с юга на север проезжает вражеский танк. Пока он достаёт
+#   до наших, танки стоят лбом к нему: угроза важнее курса. Пехотинцу
+#   поворачиваться незачем. Враг уехал, и танки возвращаются к курсу.
+# Никто не стреляет: сценарий о повороте корпуса, а не о бое.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/facing.txt
+# В окне: cargo run -p client -- scenarios/facing.txt
+
+seed 1
+ticks 1000
+map maps/flat_64.txt
+armor
+
+unit 20 34 vehicle first      # 0
+unit 20 40 vehicle first      # 1
+unit 20 46 vehicle first      # 2
+unit 20 52 infantry first     # 3
+unit 85 2 vehicle second      # 4
+
+at 0 stance hold_fire 0-4
+# Курс пишется после приказа ехать: приказ ехать прежний курс стирает.
+at 0 group 50 40 0-3
+at 0 face 0 1 0-3
+at 300 move 4 85 110

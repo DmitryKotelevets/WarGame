@@ -16,6 +16,7 @@
 //! at 6 attack 4 0-2       # юниты 0, 1, 2 получают «атакуйте юнита 4»
 //! at 6 attack_move 40 30 0-2 # они же: «идите с атакой в (40, 30)»
 //! at 6 stance hold_position 0-2 # они же: держать позицию
+//! at 6 face 0 1 0-2       # они же: стоять лицом вдоль +y
 //! at 7 spawn 20 30 vehicle # на тике 7 в точке (20, 30) создаётся техника
 //! ```
 //!
@@ -27,11 +28,16 @@
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
 //! подряд можно записать диапазоном `A-B`, оба конца входят. Хотя бы один
 //! юнит нужен. Повторы не запрещены: их пропускает сама симуляция.
-//! Так же записан список в `attack`, `attack_move` и `stance`. Атаковать своего
+//! Так же записан список в `attack`, `attack_move`, `stance` и `face`. Атаковать своего
 //! не ошибка сценария: такой приказ симуляция пропустит.
 //!
 //! Режимов в строке `stance` четыре: `defensive`, `aggressive`,
 //! `hold_position` и `hold_fire` (`sim::stance`).
+//!
+//! Два числа в строке `face` это направление, а не точка: `0 1` значит
+//! «вдоль +y». Длина не важна, `0 0` это ошибка. Чтобы ехать с курсом,
+//! строка `face` пишется после приказа ехать на том же тике: приказ ехать
+//! прежний курс стирает (`sim::facing`).
 //!
 //! В строке `unit` после координат может стоять вид: `infantry` или
 //! `vehicle`. Без слова юнит пехотинец: так читаются сценарии, написанные
@@ -57,7 +63,7 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: одиннадцать видов строк не стоят
+//! Формат свой и разбирается вручную: двенадцать видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
@@ -114,6 +120,12 @@ pub enum ScenarioAction {
     /// Строка `at <tick> stance <stance> <units...>`: «ведите себя так»,
     /// станет `Command::SetStance`.
     SetStance { units: Vec<usize>, stance: Stance },
+    /// Строка `at <tick> face <x> <y> <units...>`: «стойте лицом туда»,
+    /// станет `Command::Face`. Направление не нулевое.
+    Face {
+        units: Vec<usize>,
+        direction: Vec2Fixed,
+    },
     /// Строка `at <tick> spawn <x> <y> [infantry|vehicle [first|second]]`: «создать
     /// юнит», станет `Command::SpawnUnit`.
     Spawn {
@@ -284,6 +296,14 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     check_unit_exists("stance", *unit, units.len(), *line_number)?;
                 }
             }
+            ScenarioAction::Face {
+                units: group,
+                direction: _,
+            } => {
+                for unit in group {
+                    check_unit_exists("face", *unit, units.len(), *line_number)?;
+                }
+            }
             ScenarioAction::Spawn {
                 position: _,
                 kind: _,
@@ -347,6 +367,7 @@ fn parse_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, Stri
         Some(&"attack") => parse_attack_order(words, line_number),
         Some(&"attack_move") => parse_attack_move_order(words, line_number),
         Some(&"stance") => parse_stance_order(words, line_number),
+        Some(&"face") => parse_face_order(words, line_number),
         Some(&"spawn") => parse_spawn_order(words, line_number),
         Some(_) | None => parse_move_order(words, line_number),
     }
@@ -452,6 +473,31 @@ fn parse_stance_order(words: &[&str], line_number: usize) -> Result<ScenarioOrde
     Ok(ScenarioOrder {
         tick: Tick::from_raw(tick),
         action: ScenarioAction::SetStance { units, stance },
+    })
+}
+
+/// Строка `at <tick> face <x> <y> <units...>`, уже разбитая на слова.
+fn parse_face_order(words: &[&str], line_number: usize) -> Result<ScenarioOrder, String> {
+    if words.len() < 6 {
+        return Err(format!(
+            "line {line_number}: expected 'at <tick> face <x> <y> <units...>'"
+        ));
+    }
+    let tick = parse_u32(words[1], line_number)?;
+    let x = parse_coordinate(words[3], line_number)?;
+    let y = parse_coordinate(words[4], line_number)?;
+    // Симуляция такую команду молча пропустила бы, а в файле это опечатка.
+    if x == 0 && y == 0 {
+        return Err(format!("line {line_number}: 'face 0 0' has no direction"));
+    }
+    let units = parse_unit_list(&words[5..], line_number)?;
+
+    Ok(ScenarioOrder {
+        tick: Tick::from_raw(tick),
+        action: ScenarioAction::Face {
+            units,
+            direction: Vec2Fixed::from_ints(x, y),
+        },
     })
 }
 
@@ -982,6 +1028,7 @@ mod tests {
             ScenarioAction::Attack { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::AttackMove { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::SetStance { .. } => panic!("ожидался групповой приказ"),
+            ScenarioAction::Face { .. } => panic!("ожидался групповой приказ"),
             ScenarioAction::Spawn { .. } => panic!("ожидался групповой приказ"),
         }
     }
@@ -1033,6 +1080,7 @@ mod tests {
                 ScenarioAction::Attack { .. } => kinds.push("attack"),
                 ScenarioAction::AttackMove { .. } => kinds.push("attack_move"),
                 ScenarioAction::SetStance { .. } => kinds.push("stance"),
+                ScenarioAction::Face { .. } => kinds.push("face"),
                 ScenarioAction::Spawn { .. } => kinds.push("spawn"),
             }
         }
@@ -1190,6 +1238,43 @@ mod tests {
     }
 
     #[test]
+    fn face_line_is_parsed() {
+        let scenario =
+            parse_scenario(&with_five_units("at 6 face -3 4 4 0-2")).expect("сценарий правильный");
+        assert_eq!(
+            scenario.orders,
+            vec![ScenarioOrder {
+                tick: Tick::from_raw(6),
+                action: ScenarioAction::Face {
+                    units: vec![4, 0, 1, 2],
+                    direction: Vec2Fixed::from_ints(-3, 4),
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn face_line_errors_name_the_line() {
+        for (line, message) in [
+            (
+                "at 0 face 0 1",
+                "line 9: expected 'at <tick> face <x> <y> <units...>'",
+            ),
+            ("at 0 face 0 0 1", "line 9: 'face 0 0' has no direction"),
+            (
+                "at 0 face north 1 1",
+                "line 9: 'north' is not a whole coordinate",
+            ),
+            (
+                "at 0 face 0 1 4-5",
+                "line 9: face refers to unit 5, but the scenario has 5 units",
+            ),
+        ] {
+            assert_eq!(error_of(&with_five_units(line)), message);
+        }
+    }
+
+    #[test]
     fn spawn_line_is_parsed() {
         assert_eq!(
             only_order("at 5 spawn 10 20 vehicle"),
@@ -1247,6 +1332,7 @@ mod tests {
                 ScenarioAction::Attack { .. } => "attack",
                 ScenarioAction::AttackMove { .. } => "attack_move",
                 ScenarioAction::SetStance { .. } => "stance",
+                ScenarioAction::Face { .. } => "face",
                 ScenarioAction::Spawn { .. } => "spawn",
             });
         }

@@ -146,6 +146,10 @@ pub struct Unit {
     /// у едущего и у того, кому никто не опасен. Это не обязательно его
     /// цель: башня может бить другого.
     pub threat: Option<UnitId>,
+    /// Куда юниту велено смотреть, когда он стоит (`facing.rs`): вектор
+    /// длины 1. `None`: не велено, стоит как встал. У едущего курс ждёт
+    /// приезда, новый приказ ехать или атаковать его стирает.
+    pub facing: Option<Vec2Fixed>,
     /// Сколько единиц мира юнит проезжает за тик сейчас. От нуля
     /// до `max_speed` своего вида; у стоящего ноль.
     pub speed: Fixed,
@@ -246,6 +250,7 @@ impl Unit {
             aim,
             passing_target,
             threat,
+            facing,
             speed,
             radius,
             path,
@@ -296,6 +301,14 @@ impl Unit {
                 hasher.write_u8(1);
                 hasher.write_u32(*index);
                 hasher.write_u32(*generation);
+            }
+        }
+        match facing {
+            None => hasher.write_u8(0),
+            Some(Vec2Fixed { x, y }) => {
+                hasher.write_u8(1);
+                hasher.write_i64(x.raw());
+                hasher.write_i64(y.raw());
             }
         }
         hasher.write_i64(speed.raw());

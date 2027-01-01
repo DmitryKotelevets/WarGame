@@ -156,6 +156,12 @@ pub fn world_dump(world: &World) -> String {
                 stance_text(*stance),
                 units.len()
             )),
+            Command::Face { units, direction } => text.push_str(&format!(
+                "  tick {}: face {} for a group of {}\n",
+                scheduled.tick.raw(),
+                point_text(*direction),
+                units.len()
+            )),
         }
     }
 
@@ -241,6 +247,9 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     if let Some(threat) = unit.threat {
         text.push_str(&format!("threat {}\n", unit_name(threat)));
     }
+    if let Some(facing) = unit.facing {
+        text.push_str(&format!("ordered facing {}\n", point_text(facing)));
+    }
     if let Some(modules) = modules_text(&unit.modules) {
         text.push_str(&format!("broken {modules}\n"));
     }
@@ -317,6 +326,15 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
                         "  tick {}: stance {}\n",
                         scheduled.tick.raw(),
                         stance_text(*stance)
+                    ));
+                }
+            }
+            Command::Face { units, direction } => {
+                if units.contains(&unit.id) {
+                    command_lines.push(format!(
+                        "  tick {}: face {}\n",
+                        scheduled.tick.raw(),
+                        point_text(*direction)
                     ));
                 }
             }

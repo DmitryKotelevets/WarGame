@@ -122,6 +122,7 @@ impl UnitStore {
             aim: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
             passing_target: None,
             threat: None,
+            facing: None,
             speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
@@ -340,6 +341,16 @@ impl UnitStore {
                             "invariant violated: unit has a passing target but may not \
                              fire on the move (slot {index}, unit id {:?}, state {:?})",
                             unit.id, unit.state
+                        );
+                    }
+                    // Заданный курс, как и сам курс, вектор длины 1.
+                    if let Some(facing) = unit.facing
+                        && (facing.length() - Fixed::ONE).abs() > Fixed::from_ratio(1, 100)
+                    {
+                        panic!(
+                            "invariant violated: ordered facing is not a unit vector \
+                             (slot {index}, unit id {:?}, facing {facing:?})",
+                            unit.id
                         );
                     }
                     // Лбом к угрозе поворачивается только стоящий с башней.

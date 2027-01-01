@@ -407,6 +407,7 @@ pub fn order_attack(world: &mut World, units: &[UnitId], target: UnitId) {
         // Нужен ли новый путь, в этом же тике решит `update_attacks`.
         unit.drive_along(Vec::new());
         unit.group_order = None;
+        unit.facing = None;
         unit.state = UnitState::Attacking {
             target,
             reason: AttackReason::Ordered,

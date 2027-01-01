@@ -100,6 +100,10 @@ pub fn command_of(action: &ScenarioAction, unit_ids: &BTreeMap<usize, UnitId>) -
             units: ids_of(units, unit_ids),
             stance: *stance,
         },
+        ScenarioAction::Face { units, direction } => Command::Face {
+            units: ids_of(units, unit_ids),
+            direction: *direction,
+        },
         ScenarioAction::Spawn {
             position,
             kind,
@@ -285,7 +289,7 @@ mod tests {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
         let summary = run_scenario(&reference_scenario(), &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0x6b54_e3a9_3e30_d3d7));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xa51d_91be_047a_953b));
     }
 
     #[test]
@@ -399,7 +403,7 @@ mod tests {
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario, &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0x6b54_e3a9_3e30_d3d7));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xa51d_91be_047a_953b));
     }
 
     /// Три юнита в ряд и приказы: одиночный, групповой, одиночный,

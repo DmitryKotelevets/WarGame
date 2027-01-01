@@ -8,8 +8,8 @@
 //! Формат тот же, что у сценария (`parse.rs`), плюс две строки:
 //!
 //! ```text
-//! version 33                # sim::SIM_VERSION на момент записи
-//! hash 6b54e3a93e30d3d7     # хеш мира после последнего тика
+//! version 34                # sim::SIM_VERSION на момент записи
+//! hash a51d91be047a953b     # хеш мира после последнего тика
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
@@ -20,6 +20,7 @@
 //! at 6 attack 4 0 2
 //! at 6 attack_move 40 30 0 2
 //! at 6 stance hold_position 0 2
+//! at 6 face 0 1 0 2
 //! at 7 spawn 20 30 vehicle second
 //! ```
 //!
@@ -125,6 +126,12 @@ pub fn write_replay(replay: &Replay) -> String {
                 let stance = sim::world_dump::stance_text(*stance);
                 let numbers = unit_numbers(units);
                 text.push_str(&format!("at {tick} stance {stance} {numbers}\n"));
+            }
+            ScenarioAction::Face { units, direction } => {
+                let x = whole_coordinate(direction.x);
+                let y = whole_coordinate(direction.y);
+                let numbers = unit_numbers(units);
+                text.push_str(&format!("at {tick} face {x} {y} {numbers}\n"));
             }
             ScenarioAction::Spawn {
                 position,
@@ -300,7 +307,7 @@ mod tests {
 
     /// Хеш сценария `two_units`: эталон из `sim`
     /// (`reference_hash_with_commands`).
-    const TWO_UNITS_HASH: u64 = 0x6b54_e3a9_3e30_d3d7;
+    const TWO_UNITS_HASH: u64 = 0xa51d_91be_047a_953b;
 
     /// Ровная карта 64 на 64, как `maps/flat_64.txt`, которую называют
     /// оба сценария репозитория.
@@ -340,8 +347,8 @@ mod tests {
         let text = write_replay(&record(two_units(), &flat_map()));
         assert_eq!(
             text,
-            "version 33\n\
-             hash 6b54e3a93e30d3d7\n\
+            "version 34\n\
+             hash a51d91be047a953b\n\
              seed 2026\n\
              ticks 10\n\
              map maps/flat_64.txt\n\
@@ -466,7 +473,7 @@ mod tests {
         replay.hash = WorldHash::from_raw(0x1111_2222_3333_4444);
         let message = check_replay(&replay, &flat_map()).expect_err("хеш испорчен");
         assert!(message.contains("1111222233334444"), "{message}");
-        assert!(message.contains("6b54e3a93e30d3d7"), "{message}");
+        assert!(message.contains("a51d91be047a953b"), "{message}");
     }
 
     #[test]
@@ -630,6 +637,23 @@ mod tests {
             text.ends_with("at 1 attack 2 0 1\nat 50 attack_move 60 30 1 0\n"),
             "{text}"
         );
+        let parsed = parse_replay(&text).expect("реплей правильный");
+        assert_eq!(parsed, replay);
+        assert_eq!(
+            run_scenario(&parsed.scenario, &flat_map()).hash,
+            replay.hash
+        );
+    }
+
+    #[test]
+    fn facing_survives_write_and_parse_and_passes_the_check() {
+        let text = "seed 1\nticks 200\nmap maps/flat_64.txt\n\
+             unit 10 10 vehicle\nunit 20 10\n\
+             at 1 group 40 10 0 1\nat 1 face -3 4 0 1\n";
+        let scenario = parse_scenario(text).expect("сценарий правильный");
+        let replay = record(scenario, &flat_map());
+        let text = write_replay(&replay);
+        assert!(text.ends_with("at 1 face -3 4 0 1\n"), "{text}");
         let parsed = parse_replay(&text).expect("реплей правильный");
         assert_eq!(parsed, replay);
         assert_eq!(

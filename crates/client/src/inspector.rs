@@ -130,6 +130,10 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
     if let Some(threat) = unit.threat {
         lines.push(format!("Facing threat: unit {}", threat.index));
     }
+    // Строка есть, только когда игрок задал курс.
+    if let Some(facing) = unit.facing {
+        lines.push(format!("Ordered facing: {}", point_text(facing)));
+    }
     // Строка есть, только когда что-то выбито.
     if let Some(line) = modules_line(&unit.modules) {
         lines.push(line);
@@ -344,6 +348,18 @@ mod tests {
         assert_eq!(state_text(unit), "moving");
         unit.passing_target = Some(ids[2]);
         assert_eq!(state_text(unit), "moving, firing at unit 2");
+    }
+
+    #[test]
+    fn ordered_facing_is_shown_only_when_it_is_set() {
+        let (mut world, ids) = world_with_three_units();
+        let is_shown = |world: &SimulationWorld| {
+            inspector_lines(&[ids[0]], world).contains(&"Ordered facing: 0.00, -1.00".to_string())
+        };
+        assert!(!is_shown(&world));
+        let unit = world.units.get_mut(ids[0]).expect("юнит есть");
+        unit.facing = Some(Vec2Fixed::from_ints(0, -1));
+        assert!(is_shown(&world));
     }
 
     #[test]

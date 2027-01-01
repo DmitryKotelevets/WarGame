@@ -118,7 +118,8 @@ fn checked_command(
         ScenarioAction::Move { .. }
         | ScenarioAction::MoveGroup { .. }
         | ScenarioAction::AttackMove { .. }
-        | ScenarioAction::SetStance { .. } => {
+        | ScenarioAction::SetStance { .. }
+        | ScenarioAction::Face { .. } => {
             // Кроме юнитов, у этих приказов проверять нечего.
         }
     }
@@ -132,7 +133,11 @@ fn unit_numbers(action: &ScenarioAction) -> Vec<usize> {
         ScenarioAction::Move { unit, target: _ } => vec![*unit],
         ScenarioAction::MoveGroup { units, target: _ }
         | ScenarioAction::AttackMove { units, target: _ }
-        | ScenarioAction::SetStance { units, stance: _ } => units.clone(),
+        | ScenarioAction::SetStance { units, stance: _ }
+        | ScenarioAction::Face {
+            units,
+            direction: _,
+        } => units.clone(),
         ScenarioAction::Attack { units, target } => {
             let mut numbers = units.clone();
             numbers.push(*target);
@@ -255,7 +260,7 @@ mod tests {
         // Эталон `battle.txt` из `scenario/src/determinism.rs`.
         assert_eq!(
             world_hash(&state),
-            WorldHash::from_raw(0x162a_f289_a1b7_2c8b)
+            WorldHash::from_raw(0x0568_21b1_bccf_5091)
         );
     }
 
@@ -289,9 +294,10 @@ mod tests {
              at 3 attack 3 0 2\n\
              at 4 attack_move 50 51 1\n\
              at 5 stance hold_fire 0-1\n\
-             at 6 spawn 60 61 vehicle second\n",
+             at 6 spawn 60 61 vehicle second\n\
+             at 7 face 0 -1 1-2\n",
         );
-        assert_eq!(text, Ok("queued 6 orders, world tick 0".to_string()));
+        assert_eq!(text, Ok("queued 7 orders, world tick 0".to_string()));
 
         let world = world_of(&state);
         let ids: Vec<UnitId> = world.units.iter().map(|unit| unit.id).collect();
@@ -321,12 +327,16 @@ mod tests {
                 side: Side::Second,
                 position: Vec2Fixed::from_ints(60, 61),
             },
+            Command::Face {
+                units: vec![ids[1], ids[2]],
+                direction: Vec2Fixed::from_ints(0, -1),
+            },
         ];
         let scheduled = world.commands.scheduled();
         assert_eq!(scheduled.len(), expected.len());
         for (index, command) in expected.iter().enumerate() {
             assert_eq!(&scheduled[index].command, command);
-            // Приказы стоят на тиках 1, 2, ... 6.
+            // Приказы стоят на тиках 1, 2, ... 7.
             let tick = u32::try_from(index + 1).expect("число маленькое");
             assert_eq!(scheduled[index].tick, Tick::from_raw(tick));
         }
@@ -434,7 +444,7 @@ mod tests {
             .expect("сценарий из репозитория загружается");
         let check = ReplayCheck {
             tick: Tick::from_raw(10),
-            hash: WorldHash::from_raw(0x6b54_e3a9_3e30_d3d7),
+            hash: WorldHash::from_raw(0xa51d_91be_047a_953b),
         };
         state.replay_check = Some(check);
 

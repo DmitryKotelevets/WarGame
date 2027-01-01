@@ -441,3 +441,40 @@ fn wrecks_close_the_pass_and_then_open_it() {
         assert!(unit.position.y < Fixed::from_int(30), "{:?}", unit.position);
     }
 }
+
+#[test]
+fn group_keeps_its_ordered_facing_and_turns_to_a_passing_threat() {
+    let (scenario, map) = load("facing.txt");
+    let mut world = build_world(&scenario, map);
+    let ids = unit_ids(&world);
+    let (tanks, soldier, enemy) = (&ids[0..3], ids[3], ids[4]);
+    let north = Vec2Fixed::from_ints(0, 1);
+
+    // До выезда врага все приехали и стоят по курсу.
+    while world.tick.raw() < 300 {
+        world.step();
+    }
+    for id in &ids[0..4] {
+        assert!(is_standing(&alive(&world, *id)));
+        assert_eq!(alive(&world, *id).heading, north, "{id:?}");
+    }
+
+    // Каждый танк хотя бы раз смотрел точно на врага, пехотинец никогда.
+    let mut faced_the_enemy = [false; 3];
+    while world.tick.raw() < scenario.ticks {
+        world.step();
+        for (number, id) in tanks.iter().enumerate() {
+            let tank = alive(&world, *id);
+            let to_enemy = (alive(&world, enemy).position - tank.position).normalize();
+            if tank.threat == Some(enemy) && to_enemy == Some(tank.heading) {
+                faced_the_enemy[number] = true;
+            }
+        }
+        assert_eq!(alive(&world, soldier).heading, north);
+    }
+    assert_eq!(faced_the_enemy, [true; 3]);
+    for id in tanks {
+        assert_eq!(alive(&world, *id).threat, None);
+        assert_eq!(alive(&world, *id).heading, north, "{id:?}");
+    }
+}

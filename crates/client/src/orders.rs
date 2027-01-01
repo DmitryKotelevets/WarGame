@@ -168,7 +168,8 @@ pub fn give_orders(
         | Command::MoveGroup { .. }
         | Command::SpawnUnit { .. }
         | Command::SetGameData(_)
-        | Command::SetStance { .. } => false,
+        | Command::SetStance { .. }
+        | Command::Face { .. } => false,
     };
 
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе

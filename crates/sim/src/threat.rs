@@ -19,10 +19,12 @@
 //!
 //! Угрозу танк выбирает раз в несколько тиков, как цель, а поворачивается
 //! каждый тик. Поэтому выбранный враг хранится в `Unit::threat`.
-//! Угрозы не стало: корпус остаётся как стоял.
+//! Угрозы не стало: корпус возвращается к заданному курсу (`facing.rs`),
+//! а если он не задан, остаётся как стоял.
 
 use crate::TICKS_PER_SECOND;
 use crate::armor::damage_through;
+use crate::facing::wanted_facing;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::spatial_grid::SpatialGrid;
@@ -48,8 +50,9 @@ pub fn threat_of(game_data: &GameData, kind: UnitKind, enemy: &Unit) -> Fixed {
     Fixed::ONE + damage_per_second
 }
 
-/// Система: стоящие танки поворачиваются лбом к главной угрозе. В
-/// `World::step()` идёт после движения и перед башнями.
+/// Система: стоящие танки поворачиваются лбом к главной угрозе, а все, кому
+/// никто не грозит, к заданному курсу (`facing.rs`). В `World::step()` идёт
+/// после движения и перед башнями.
 ///
 /// `grid` должна быть построена из нынешних позиций юнитов.
 pub fn face_threats(world: &mut World, grid: &SpatialGrid) {
@@ -152,19 +155,23 @@ fn choose_threat(
     best.map(|(id, _)| id)
 }
 
-/// Курс юнита в конце этого тика: на шаг ближе к угрозе.
+/// Курс юнита в конце этого тика: на шаг ближе к угрозе, а без неё
+/// к заданному курсу.
 fn next_heading(world: &World, unit: &Unit, threat: Option<UnitId>) -> Vec2Fixed {
-    // Угрозы нет, или она погибла, а новую юнит выберет, когда будет думать.
-    let enemy = match threat.and_then(|id| world.units.get(id)) {
-        Some(enemy) => enemy,
-        None => return unit.heading,
+    let stats = world.game_data.unit_stats(unit.kind);
+    let desired = match threat {
+        Some(id) => match world.units.get(id) {
+            // `None` здесь, если враг в той же точке: направления к нему нет.
+            Some(enemy) => (enemy.position - unit.position).normalize(),
+            // Угроза погибла, а новую юнит выберет, когда будет думать.
+            // Начни он возвращаться к курсу уже сейчас, корпус дёргался бы
+            // между двумя врагами.
+            None => None,
+        },
+        None => wanted_facing(unit, stats),
     };
-    match (enemy.position - unit.position).normalize() {
-        Some(direction) => {
-            let turning = world.game_data.unit_stats(unit.kind).turning;
-            turn_towards(unit.heading, direction, turning)
-        }
-        // Враг в той же точке: направления к нему нет.
+    match desired {
+        Some(direction) => turn_towards(unit.heading, direction, stats.turning),
         None => unit.heading,
     }
 }

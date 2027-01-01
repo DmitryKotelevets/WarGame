@@ -30,6 +30,9 @@ pub mod damage;
 mod death_tests;
 pub mod enemy_hold;
 pub mod event;
+pub mod facing;
+#[cfg(test)]
+mod facing_tests;
 #[cfg(test)]
 mod fire_on_the_move_tests;
 pub mod firing;
@@ -93,7 +96,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 33;
+pub const SIM_VERSION: u32 = 34;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

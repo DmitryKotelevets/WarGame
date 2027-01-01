@@ -15,6 +15,7 @@
 //! это часть правил игры, и он не должен зависеть от случая.
 
 use crate::attack::order_attack;
+use crate::facing::order_face;
 use crate::formation::{assign_places, formation_points};
 use crate::game_data::{GameData, set_game_data};
 use crate::group_request::{GroupMember, GroupRequest};
@@ -78,6 +79,16 @@ pub enum Command {
     /// «Ведите себя так»: юниты получают режим `stance`. Приказ, который
     /// они выполняют, не отменяется. Правила в `stance.rs`.
     SetStance { units: Vec<UnitId>, stance: Stance },
+    /// «Стойте лицом туда»: юниты доворачивают корпус вдоль `direction`,
+    /// когда стоят. Это направление, а не точка; длина не важна, нулевое
+    /// пропускается. Правила в `facing.rs`.
+    ///
+    /// «Ехать с курсом» это приказ ехать и за ним `Face` на том же тике.
+    /// В обратном порядке курс пропадёт: приказ ехать его стирает.
+    Face {
+        units: Vec<UnitId>,
+        direction: Vec2Fixed,
+    },
 }
 
 /// Команда вместе с тиком, на котором её нужно применить.
@@ -238,6 +249,13 @@ impl CommandQueue {
                     hash_units(units, hasher);
                     stance.hash_into(hasher);
                 }
+                Command::Face { units, direction } => {
+                    hasher.write_u8(7);
+                    hash_units(units, hasher);
+                    let Vec2Fixed { x, y } = *direction;
+                    hasher.write_i64(x.raw());
+                    hasher.write_i64(y.raw());
+                }
             }
         }
     }
@@ -313,6 +331,8 @@ pub fn apply_commands(world: &mut World) {
                     found.drive_along(Vec::new());
                     // Приказ личный: из группы юнит вышел.
                     found.group_order = None;
+                    // Курс относился к прежнему приказу (`facing.rs`).
+                    found.facing = None;
                     // Вплотную к стене корпус не встанет: точка
                     // отодвигается, иначе юнит ехал бы в неё вечно.
                     let target = push_out_of_walls(&world.map, target, UNIT_RADIUS);
@@ -342,6 +362,7 @@ pub fn apply_commands(world: &mut World) {
             // `*` достаёт параметры из `Box`: дальше ими владеет мир.
             Command::SetGameData(game_data) => set_game_data(world, *game_data),
             Command::SetStance { units, stance } => set_stance(world, &units, stance),
+            Command::Face { units, direction } => order_face(world, &units, direction),
         }
     }
 }
@@ -401,6 +422,7 @@ fn move_group(world: &mut World, units: &[UnitId], target: Vec2Fixed, state: Uni
         unit.drive_along(Vec::new());
         unit.state = state;
         unit.group_order = group_order;
+        unit.facing = None;
         group_members.push(GroupMember {
             unit: *id,
             place: assigned[number],
