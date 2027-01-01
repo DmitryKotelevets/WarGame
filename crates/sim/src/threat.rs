@@ -40,7 +40,12 @@ pub fn threat_of(game_data: &GameData, kind: UnitKind, enemy: &Unit) -> Fixed {
         Some(weapon) if enemy.is_gun_working() => weapon,
         Some(_) | None => return Fixed::ONE,
     };
-    let armor = game_data.unit_stats(kind).armor.weakest();
+    let armor = game_data.unit_stats(kind).armor;
+    let armor = match weapon.lob {
+        // Навесной снаряд бьёт только в крышу.
+        Some(_) => armor.top,
+        None => armor.weakest(),
+    };
     let damage = damage_through(armor, weapon.damage, weapon.penetration);
     let damage_per_second = capped_ratio(
         u64::from(damage) * u64::from(TICKS_PER_SECOND),
@@ -90,12 +95,14 @@ fn may_face_threats(game_data: &GameData, unit: &Unit) -> bool {
     unit.path.is_empty() && unit.can_drive() && game_data.unit_stats(unit.kind).turret.is_some()
 }
 
-/// Самая большая дальность среди всего оружия: дальше искать врагов,
-/// которые достают до юнита, незачем.
+/// Самая большая дальность среди оружия, от которого спасает лоб: дальше
+/// искать врагов незачем. Навесное сюда не входит: оно бьёт в крышу.
 fn longest_range(game_data: &GameData) -> Fixed {
     let mut longest = Fixed::ZERO;
     for weapon in &game_data.weapons {
-        longest = longest.max(weapon.range);
+        if weapon.lob.is_none() {
+            longest = longest.max(weapon.range);
+        }
     }
     longest
 }
@@ -128,6 +135,10 @@ fn choose_threat(
             Some(weapon) => weapon,
             None => continue,
         };
+        // Крыша одинаково открыта с любой стороны: лоб от навеса не спасает.
+        if weapon.lob.is_some() {
+            continue;
+        }
         let distance = (enemy.position - unit.position).length();
         if distance > weapon.range {
             continue;

@@ -48,7 +48,10 @@ fn hits(world: &World) -> Vec<Hit> {
     for event in &world.events {
         match event {
             WorldEvent::Hit(hit) => hits.push(*hit),
-            WorldEvent::Shot(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
+            WorldEvent::Shot(_)
+            | WorldEvent::Exploded(_)
+            | WorldEvent::ModuleBroken(_)
+            | WorldEvent::Died(_) => {}
         }
     }
     hits
@@ -60,7 +63,10 @@ fn shots(world: &World) -> Vec<Shot> {
     for event in &world.events {
         match event {
             WorldEvent::Shot(shot) => shots.push(*shot),
-            WorldEvent::Hit(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
+            WorldEvent::Hit(_)
+            | WorldEvent::Exploded(_)
+            | WorldEvent::ModuleBroken(_)
+            | WorldEvent::Died(_) => {}
         }
     }
     shots

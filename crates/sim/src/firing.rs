@@ -12,6 +12,9 @@
 //! если не изменит курс и скорость. Без упреждения едущий поперёк танк
 //! не получал бы ни одного попадания.
 //!
+//! Навесное оружие целится так же, но снаряд летит в точку и ложится
+//! с разбросом (`lobbed.rs`). На разброс тоже уходят случайные числа.
+//!
 //! Перезарядка (`Unit::reload_left`) идёт всегда, и на ходу тоже.
 //! С выбитым орудием (`modules.rs`) юнит не стреляет.
 //!
@@ -25,6 +28,7 @@ use crate::armor::{flight_to, strike};
 use crate::damage::apply_hits;
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::fixed::Fixed;
+use crate::lobbed::{Launch, launch};
 use crate::rng::Rng;
 use crate::shell::Shell;
 use crate::target_choice::closeness;
@@ -42,6 +46,8 @@ fn fire_cone_cos() -> Fixed {
 /// Что вылетело из ствола.
 enum Fired {
     Shell(Shell),
+    /// Навесной снаряд: куда он ляжет, решит бросок.
+    Lobbed(Launch),
     /// Пуля: попадёт в `hit` с вероятностью `chance`, от 0 до 1.
     Bullet {
         hit: Hit,
@@ -81,6 +87,10 @@ pub fn fire_weapons(world: &mut World) {
         world.events.push(WorldEvent::Shot(shot));
         match fired {
             Fired::Shell(shell) => world.shells.push(shell),
+            Fired::Lobbed(shot) => {
+                let shell = launch(&mut world.rng, &shot);
+                world.shells.push(shell);
+            }
             Fired::Bullet { hit, chance } => {
                 if happens(&mut world.rng, chance) {
                     hits.push(hit);
@@ -159,6 +169,20 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     };
 
     let aim = lead_point(unit.position, target, speed);
+    if let Some(lob) = weapon.lob {
+        let launch = Launch {
+            shooter: unit.id,
+            side: unit.side,
+            from: unit.position,
+            aim,
+            speed,
+            range: weapon.range,
+            damage: weapon.damage,
+            penetration: weapon.penetration,
+            lob,
+        };
+        return Some((shot, Fired::Lobbed(launch)));
+    }
     let direction = match (aim - unit.position).normalize() {
         Some(direction) => direction,
         None => unit.aim,
@@ -178,6 +202,7 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
         damage: weapon.damage,
         penetration: weapon.penetration,
         shooter: unit.id,
+        lob: None,
     };
     Some((shot, Fired::Shell(shell)))
 }
@@ -273,6 +298,7 @@ mod tests {
             damage: 60,
             penetration: 0,
             shooter,
+            lob: None,
         };
         assert_eq!(world.shells, vec![expected]);
     }

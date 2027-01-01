@@ -12,14 +12,18 @@
 //! Свои и стены снаряд пока не задерживают: юниты не умеют искать линию
 //! огня и без конца стреляли бы в стену (шаг 8.6). Высоты у полёта тоже нет.
 //!
+//! Навесной снаряд (`Shell::lob`) летит в точку и по дороге никого не задевает.
+//! Двигается он здесь же, а взрыв это `lobbed.rs`.
+//!
 //! Номера у снаряда нет: на него никто не ссылается. Попавший снаряд
 //! исчезает, а урон и событие это `damage.rs`.
 
 use crate::armor::strike;
 use crate::damage::apply_hits;
-use crate::event::Hit;
+use crate::event::{Exploded, Hit, WorldEvent};
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
+use crate::lobbed::{Lob, explode};
 use crate::spatial_grid::SpatialGrid;
 use crate::unit::{Side, UNIT_RADIUS, UnitId};
 use crate::vec2::Vec2Fixed;
@@ -29,7 +33,8 @@ use crate::world::World;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shell {
     pub position: Vec2Fixed,
-    /// Смещение за тик: и направление, и скорость. Не ноль.
+    /// Смещение за тик: и направление, и скорость. Ноль бывает только
+    /// у навесного: стреляли в точку под собой.
     pub step: Vec2Fixed,
     /// Чей снаряд: своих он не задевает.
     pub side: Side,
@@ -43,6 +48,8 @@ pub struct Shell {
     pub penetration: u32,
     /// Кто стрелял: для события о попадании. Сам он мог уже исчезнуть.
     pub shooter: UnitId,
+    /// Летит навесом. `None`: прямой выстрел.
+    pub lob: Option<Lob>,
 }
 
 /// Записывает снаряды в хеш мира: сначала их число, потом сами снаряды.
@@ -63,6 +70,7 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
             damage,
             penetration,
             shooter,
+            lob,
         } = shell;
         hasher.write_i64(position.x.raw());
         hasher.write_i64(position.y.raw());
@@ -74,6 +82,18 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
         hasher.write_u32(*penetration);
         hasher.write_u32(shooter.index);
         hasher.write_u32(shooter.generation);
+        // Сначала «навесной ли», потом его поля.
+        match lob {
+            None => hasher.write_u8(0),
+            Some(Lob {
+                blast_radius,
+                flight_ticks,
+            }) => {
+                hasher.write_u8(1);
+                hasher.write_i64(blast_radius.raw());
+                hasher.write_u32(*flight_ticks);
+            }
+        }
     }
 }
 
@@ -82,8 +102,23 @@ pub fn hash_shells(shells: &[Shell], hasher: &mut StateHasher) {
 /// `grid` должна быть построена из нынешних позиций юнитов.
 pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
     let mut flying = Vec::new();
+    let mut explosions = Vec::new();
     let mut hits = Vec::new();
     for shell in &world.shells {
+        if let Some(lob) = shell.lob {
+            if shell.ticks_left == 1 {
+                let position = shell.position + shell.step;
+                explosions.push(Exploded {
+                    shooter: shell.shooter,
+                    position,
+                    radius: lob.blast_radius,
+                });
+                hits.extend(explode(world, grid, shell, lob.blast_radius, position));
+            } else {
+                flying.push(one_step_further(shell));
+            }
+            continue;
+        }
         if let Some((target, position)) = first_hit(world, grid, shell) {
             let unit = match world.units.get(target) {
                 Some(unit) => unit,
@@ -104,17 +139,26 @@ pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
             });
             continue;
         }
-        let ticks_left = shell.ticks_left - 1;
-        if ticks_left > 0 {
-            flying.push(Shell {
-                position: shell.position + shell.step,
-                ticks_left,
-                ..*shell
-            });
+        if shell.ticks_left > 1 {
+            flying.push(one_step_further(shell));
         }
     }
     world.shells = flying;
+    // Сначала взрывы, потом попадания: кто читает события, видит причину
+    // раньше следствия.
+    for exploded in explosions {
+        world.events.push(WorldEvent::Exploded(exploded));
+    }
     apply_hits(world, &hits);
+}
+
+/// Тот же снаряд через тик полёта.
+fn one_step_further(shell: &Shell) -> Shell {
+    Shell {
+        position: shell.position + shell.step,
+        ticks_left: shell.ticks_left - 1,
+        ..*shell
+    }
 }
 
 /// Первый враг на пути снаряда за этот тик и точка касания. Если двух снаряд касается
@@ -206,6 +250,7 @@ mod tests {
                 index: 9,
                 generation: 0,
             },
+            lob: None,
         }
     }
 

@@ -44,6 +44,9 @@ pub mod group_request;
 pub mod group_search;
 pub mod hash;
 pub mod invariants;
+pub mod lobbed;
+#[cfg(test)]
+mod lobbed_tests;
 pub mod lost_point;
 pub mod map;
 pub mod map_picture;
@@ -96,7 +99,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 34;
+pub const SIM_VERSION: u32 = 35;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

@@ -64,10 +64,11 @@ pub fn check_invariants(world: &World) {
         panic!("invariant violated: bad game data: {message}");
     }
 
-    // Долетевший снаряд убирается в тот же тик, а неподвижный не долетел бы
-    // никогда.
+    // Долетевший снаряд убирается в тот же тик. Неподвижный прямой ни в кого
+    // не попал бы, а навесной взорвётся под собой.
     for shell in shells {
-        if shell.ticks_left == 0 || shell.step == Vec2Fixed::ZERO {
+        let is_stuck = shell.step == Vec2Fixed::ZERO && shell.lob.is_none();
+        if shell.ticks_left == 0 || is_stuck {
             panic!("invariant violated: dead shell in the world: {shell:?}");
         }
     }

@@ -122,6 +122,7 @@ fn broken_by(side: ArmorSide, roll: u32) -> Option<Module> {
         ArmorSide::Front => (Module::Gun, Module::Tracks),
         ArmorSide::Side => (Module::Tracks, Module::Gun),
         ArmorSide::Rear => (Module::Engine, Module::Tracks),
+        ArmorSide::Top => (Module::Engine, Module::Gun),
     };
     if roll < 2 {
         Some(main)
@@ -181,6 +182,7 @@ mod tests {
             (ArmorSide::Front, Module::Gun, Module::Tracks),
             (ArmorSide::Side, Module::Tracks, Module::Gun),
             (ArmorSide::Rear, Module::Engine, Module::Tracks),
+            (ArmorSide::Top, Module::Engine, Module::Gun),
         ];
         for (side, main, other) in cases {
             let mut results = Vec::new();

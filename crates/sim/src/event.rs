@@ -12,6 +12,7 @@
 //! и в хеш мира они не входят.
 
 use crate::armor::Strike;
+use crate::fixed::Fixed;
 use crate::modules::Module;
 use crate::unit::{UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
@@ -20,6 +21,7 @@ use crate::vec2::Vec2Fixed;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WorldEvent {
     Shot(Shot),
+    Exploded(Exploded),
     Hit(Hit),
     ModuleBroken(ModuleBroken),
     Died(Died),
@@ -42,6 +44,16 @@ pub struct Shot {
     pub to: Vec2Fixed,
 }
 
+/// Взрыв навесного снаряда. Кого он задел, говорят события `Hit` после него.
+/// Без них взрыв это промах.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Exploded {
+    /// Кто стрелял. Пока летел снаряд, он мог исчезнуть из мира.
+    pub shooter: UnitId,
+    pub position: Vec2Fixed,
+    pub radius: Fixed,
+}
+
 /// Попадание.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hit {
@@ -49,7 +61,7 @@ pub struct Hit {
     pub shooter: UnitId,
     /// В кого попали.
     pub target: UnitId,
-    /// Где: у снаряда точка касания, у винтовки место цели.
+    /// Где: у снаряда точка касания, у винтовки и взрыва место цели.
     pub position: Vec2Fixed,
     /// В какую сторону, пробита ли броня и сколько урона прошло. Здоровья
     /// могло убавиться меньше: см. `damage.rs`.

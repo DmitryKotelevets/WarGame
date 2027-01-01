@@ -37,6 +37,18 @@ pub struct WeaponStats {
     /// Скорость снаряда, единиц мира за тик. `None`: снаряда нет, оружие
     /// действует мгновенно (стрелковое, `firing.rs`).
     pub shell_speed: Option<Fixed>,
+    /// Стрельба навесом. `None`: оружие бьёт прямо.
+    pub lob: Option<LobStats>,
+}
+
+/// Чем навесное оружие отличается от прямого (`lobbed.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LobStats {
+    /// Радиус взрыва, единиц мира.
+    pub blast_radius: Fixed,
+    /// Насколько далеко от точки прицеливания может лечь снаряд
+    /// при стрельбе на полную дальность, единиц мира.
+    pub scatter: Fixed,
 }
 
 /// Все параметры игры.
@@ -71,6 +83,7 @@ impl GameData {
                     // Ноль: брони в образцовых параметрах нет.
                     penetration: 0,
                     shell_speed: None,
+                    lob: None,
                 },
                 // Пушка: номер 1, у техники.
                 WeaponStats {
@@ -80,6 +93,7 @@ impl GameData {
                     penetration: 0,
                     // 120 м/с.
                     shell_speed: Some(Fixed::from_int(4)),
+                    lob: None,
                 },
             ],
             // Минута.
@@ -99,6 +113,7 @@ impl GameData {
             front: 150,
             side: 80,
             rear: 40,
+            top: 30,
         };
         // 25 секунд.
         data.vehicle.module_repair_ticks = Some(750);
@@ -163,6 +178,9 @@ impl GameData {
                     "weapon {number}: shell_speed must be from 30 to 300 m/s, or 'instant'"
                 ));
             }
+            if let Some(lob) = weapon.lob {
+                check_lob(number, &lob, weapon.shell_speed.is_some())?;
+            }
         }
         if self.wreck_ticks == 0 {
             return Err("wreck vehicle: lifetime must be above 0".to_string());
@@ -199,6 +217,7 @@ impl GameData {
                 damage,
                 penetration,
                 shell_speed,
+                lob,
             } = weapon;
             hasher.write_i64(range.raw());
             hasher.write_u32(*reload_ticks);
@@ -212,11 +231,43 @@ impl GameData {
                     hasher.write_i64(speed.raw());
                 }
             }
+            // Так же «навесное ли», потом его числа.
+            match lob {
+                None => hasher.write_u8(0),
+                Some(LobStats {
+                    blast_radius,
+                    scatter,
+                }) => {
+                    hasher.write_u8(1);
+                    hasher.write_i64(blast_radius.raw());
+                    hasher.write_i64(scatter.raw());
+                }
+            }
         }
         hasher.write_u32(*wreck_ticks);
         hasher.write_i64(defensive_chase.raw());
         hasher.write_i64(aggressive_chase.raw());
     }
+}
+
+/// Проверяет навесное оружие номер `number`. Верхние границы держат взрыв
+/// меньше дальности любого разумного оружия, а поиск задетых дешёвым.
+fn check_lob(number: usize, lob: &LobStats, has_shell: bool) -> Result<(), String> {
+    if !has_shell {
+        return Err(format!(
+            "weapon {number}: blast_radius needs a shell, but shell_speed is 'instant'"
+        ));
+    }
+    let limit = Fixed::from_int(20);
+    if lob.blast_radius <= Fixed::ZERO || lob.blast_radius > limit {
+        return Err(format!(
+            "weapon {number}: blast_radius must be above 0 and at most 20 m"
+        ));
+    }
+    if lob.scatter < Fixed::ZERO || lob.scatter > limit {
+        return Err(format!("weapon {number}: scatter must be from 0 to 20 m"));
+    }
+    Ok(())
 }
 
 /// Проверяет предел погони режима `name`. Верхняя граница держит поиск
@@ -292,7 +343,13 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         weight,
         weapon,
         max_health,
-        armor: Armor { front, side, rear },
+        armor:
+            Armor {
+                front,
+                side,
+                rear,
+                top,
+            },
         module_repair_ticks,
     } = stats;
     hasher.write_i64(max_speed.raw());
@@ -320,6 +377,7 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
     hasher.write_u32(*front);
     hasher.write_u32(*side);
     hasher.write_u32(*rear);
+    hasher.write_u32(*top);
     // Сначала «есть ли модули», потом срок ремонта.
     match module_repair_ticks {
         None => hasher.write_u8(0),
@@ -390,6 +448,7 @@ mod tests {
             front: 150,
             side: 80,
             rear: 40,
+            top: 30,
         };
         assert_eq!(data.vehicle.armor, tank);
         assert_eq!(data.infantry.armor, Armor::NONE);
@@ -411,10 +470,17 @@ mod tests {
         assert_eq!(world.game_data, GameData::reference());
     }
 
+    fn some_lob(blast_radius: i32, scatter: i32) -> Option<LobStats> {
+        Some(LobStats {
+            blast_radius: Fixed::from_int(blast_radius),
+            scatter: Fixed::from_int(scatter),
+        })
+    }
+
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 34] = [
+        let edits: [Edit; 40] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -443,6 +509,12 @@ mod tests {
             |data| data.vehicle.armor.front = 1,
             |data| data.vehicle.armor.side = 1,
             |data| data.vehicle.armor.rear = 1,
+            |data| data.infantry.armor.top = 1,
+            |data| data.vehicle.armor.top = 1,
+            |data| data.weapons[1].lob = some_lob(5, 6),
+            |data| data.weapons[1].lob = some_lob(6, 6),
+            |data| data.weapons[1].lob = some_lob(5, 5),
+            |data| data.weapons[0].lob = some_lob(5, 6),
             |data| data.infantry.module_repair_ticks = Some(1),
             |data| data.vehicle.module_repair_ticks = Some(1),
             |data| data.vehicle.module_repair_ticks = Some(2),
@@ -465,7 +537,7 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 16] = [
+        let cases: [(Edit, &str); 21] = [
             (
                 |data| data.vehicle.module_repair_ticks = Some(0),
                 "vehicle: module_repair",
@@ -503,6 +575,26 @@ mod tests {
             (
                 |data| data.weapons[1].shell_speed = Some(Fixed::from_ratio(101, 10)),
                 "weapon 1: shell_speed",
+            ),
+            (
+                |data| data.weapons[0].lob = some_lob(5, 6),
+                "weapon 0: blast_radius needs a shell",
+            ),
+            (
+                |data| data.weapons[1].lob = some_lob(0, 6),
+                "weapon 1: blast_radius must be",
+            ),
+            (
+                |data| data.weapons[1].lob = some_lob(21, 6),
+                "weapon 1: blast_radius must be",
+            ),
+            (
+                |data| data.weapons[1].lob = some_lob(5, -1),
+                "weapon 1: scatter must be",
+            ),
+            (
+                |data| data.weapons[1].lob = some_lob(5, 21),
+                "weapon 1: scatter must be",
             ),
             (|data| data.infantry.max_health = 0, "infantry: health"),
             (|data| data.vehicle.max_health = 0, "vehicle: health"),

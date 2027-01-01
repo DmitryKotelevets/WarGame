@@ -362,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xdfa8_2dbb_6280_d857));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x2a52_de1b_a0cf_7f6d));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -445,6 +445,13 @@ mod tests {
             damage: 6,
             penetration: 8,
             shooter: id,
+            lob: None,
+        };
+        let some_lob = |blast_radius, flight_ticks| {
+            Some(crate::lobbed::Lob {
+                blast_radius: crate::fixed::Fixed::from_int(blast_radius),
+                flight_ticks,
+            })
         };
         // Каждый следующий снаряд отличается от первого одним полем.
         for shell in [
@@ -468,6 +475,18 @@ mod tests {
             Shell { damage: 7, ..shell },
             Shell {
                 penetration: 9,
+                ..shell
+            },
+            Shell {
+                lob: some_lob(5, 9),
+                ..shell
+            },
+            Shell {
+                lob: some_lob(6, 9),
+                ..shell
+            },
+            Shell {
+                lob: some_lob(5, 8),
                 ..shell
             },
             Shell {
@@ -618,7 +637,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xa51d_91be_047a_953b));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xf7b1_1bd0_5a14_f921));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

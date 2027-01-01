@@ -70,13 +70,21 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("shells {}\n", world.shells.len()));
     for shell in &world.shells {
         text.push_str(&format!(
-            "  at {}, step {}, side {}, {} ticks left, damage {}, penetration {}\n",
+            "  at {}, step {}, side {}, {} ticks left, damage {}, penetration {}{}\n",
             point_text(shell.position),
             point_text(shell.step),
             side_text(shell.side),
             shell.ticks_left,
             shell.damage,
-            shell.penetration
+            shell.penetration,
+            // У прямого снаряда не печатается: это обычный случай.
+            match &shell.lob {
+                Some(lob) => format!(
+                    ", lobbed for {} ticks, blast {:?}",
+                    lob.flight_ticks, lob.blast_radius
+                ),
+                None => String::new(),
+            }
         ));
     }
 
@@ -359,6 +367,12 @@ pub fn event_text(event: &WorldEvent) -> String {
             point_text(shot.from),
             point_text(shot.to)
         ),
+        WorldEvent::Exploded(exploded) => format!(
+            "shell of {} exploded at {}, radius {:?}",
+            unit_name(exploded.shooter),
+            point_text(exploded.position),
+            exploded.radius
+        ),
         WorldEvent::Hit(hit) => format!(
             "{} hit {} at {}, damage {}, {}, {}",
             unit_name(hit.shooter),
@@ -391,6 +405,7 @@ fn armor_side_text(side: ArmorSide) -> &'static str {
         ArmorSide::Front => "front",
         ArmorSide::Side => "side",
         ArmorSide::Rear => "rear",
+        ArmorSide::Top => "top",
     }
 }
 
@@ -905,6 +920,7 @@ mod tests {
             damage: 60,
             penetration: 100,
             shooter: id,
+            lob: None,
         });
         world.wrecks.push(crate::wreck::Wreck {
             cell: crate::map::CellCoord { x: 2, y: 5 },
@@ -945,6 +961,38 @@ mod tests {
         assert!(dump.contains(lines), "{dump}");
         let dump = unit_dump(&world, unit_of(&world, id));
         assert!(dump.contains("reload 7 of 120 ticks\n"), "{dump}");
+    }
+
+    #[test]
+    fn lobbed_shell_and_its_explosion_are_shown() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let shooter = world.units.spawn(point(3, 5));
+        let radius = crate::fixed::Fixed::from_int(5);
+        world.shells.push(crate::shell::Shell {
+            position: point(1, 2),
+            step: point(2, 0),
+            side: Side::First,
+            ticks_left: 9,
+            damage: 60,
+            penetration: 50,
+            shooter,
+            lob: Some(crate::lobbed::Lob {
+                blast_radius: radius,
+                flight_ticks: 12,
+            }),
+        });
+        world
+            .events
+            .push(WorldEvent::Exploded(crate::event::Exploded {
+                shooter,
+                position: point(6, 7),
+                radius,
+            }));
+        let dump = world_dump(&world);
+        let line = "9 ticks left, damage 60, penetration 50, lobbed for 12 ticks, blast 5.0000\n";
+        assert!(dump.contains(line), "{dump}");
+        let line = "  shell of unit 0 gen 0 exploded at (6.0000, 7.0000), radius 5.0000\n";
+        assert!(dump.contains(line), "{dump}");
     }
 
     #[test]

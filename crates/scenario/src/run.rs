@@ -289,7 +289,7 @@ mod tests {
         // Число взято из `sim`, а не посчитано здесь: `tools` приходит
         // к тому же миру своим путём, через сценарий.
         let summary = run_scenario(&reference_scenario(), &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0xa51d_91be_047a_953b));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xf7b1_1bd0_5a14_f921));
     }
 
     #[test]
@@ -403,7 +403,7 @@ mod tests {
         let scenario = parse_scenario(text).expect("файл сценария из репозитория правильный");
         assert_eq!(scenario, reference_scenario());
         let summary = run_scenario(&scenario, &flat_map());
-        assert_eq!(summary.hash, WorldHash::from_raw(0xa51d_91be_047a_953b));
+        assert_eq!(summary.hash, WorldHash::from_raw(0xf7b1_1bd0_5a14_f921));
     }
 
     /// Три юнита в ряд и приказы: одиночный, групповой, одиночный,

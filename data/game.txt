@@ -19,6 +19,7 @@
 #   armor_front   броня лба, борта и кормы, целые числа. Сторону решает
 #   armor_side    корпус, а не башня: до 45 градусов от носа это лоб,
 #   armor_rear    до 45 градусов от кормы корма, остальное борт
+#   armor_top     броня крыши, целое число: в нее бьют навесом
 #   module_repair сколько секунд экипаж чинит выбитый модуль (гусеницу,
 #                 двигатель, орудие), или none: модулей нет. Выбить модуль
 #                 может только пробившее попадание
@@ -31,6 +32,13 @@
 #                 снаряда нет, попадание сразу
 #                 Такое оружие промахивается: вплотную попадает всегда,
 #                 на краю дальности через раз.
+#   blast_radius  радиус взрыва, м, до 20, или none: оружие бьет прямо.
+#                 С числом оно бьет навесом: снаряд летит через стены
+#                 и юнитов в точку и ранит всех вокруг, своих тоже. К краю
+#                 взрыва урон падает до половины
+#   scatter       разброс навеса, м, от 0 до 20: как далеко от цели может
+#                 лечь снаряд на полной дальности. Вплотную разброса нет.
+#                 У прямого оружия none
 #   lifetime      сколько секунд лежит остов подбитой техники. Правка
 #                 действует на новые остовы, лежащие доживают свой срок
 #   chase         как далеко от своего места стоящий без приказа едет
@@ -42,6 +50,8 @@ weapon rifle
     damage 5
     penetration 10
     shell_speed instant
+    blast_radius none
+    scatter none
 
 weapon cannon
     range 40
@@ -49,6 +59,19 @@ weapon cannon
     damage 60
     penetration 100
     shell_speed 70
+    blast_radius none
+    scatter none
+
+# Пока ее никто не носит: артиллерия это шаг 8.5.2. Посмотреть можно,
+# поставив технике ниже weapon howitzer.
+weapon howitzer
+    range 80
+    reload 8
+    damage 60
+    penetration 50
+    shell_speed 40
+    blast_radius 5
+    scatter 6
 
 unit infantry
     speed 7.5
@@ -61,6 +84,7 @@ unit infantry
     armor_front 0
     armor_side 0
     armor_rear 0
+    armor_top 0
     module_repair none
 
 unit vehicle
@@ -74,6 +98,7 @@ unit vehicle
     armor_front 150
     armor_side 80
     armor_rear 40
+    armor_top 30
     module_repair 25
 
 wreck vehicle

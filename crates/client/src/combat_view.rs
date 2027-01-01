@@ -9,7 +9,8 @@
 //! это пурпурная звёздочка посередине машины; какой именно модуль выбит,
 //! говорит значок над ней (`module_badges`).
 //! Снаряды рисует `shell_view`, отсюда у них только
-//! звёздочка. Настоящий вид выстрела и взрыва это веха 16.
+//! звёздочка, а у навесного ещё кольцо на земле по радиусу взрыва. Настоящий
+//! вид выстрела и взрыва это веха 16.
 //!
 //! Событие живёт в мире один тик, а за кадр на ускорении проходит несколько
 //! тиков. Поэтому события собираются в `FixedUpdate` сразу после каждого
@@ -20,12 +21,13 @@
 //! поэтому хотя бы один кадр виден на любой скорости.
 
 use bevy::prelude::*;
-use sim::event::{Hit, ModuleBroken, Shot, WorldEvent};
+use sim::event::{Exploded, Hit, ModuleBroken, Shot, WorldEvent};
 use sim::tick::Tick;
 use sim::world::World as SimState;
 
+use crate::ground_height::ring_on_ground;
 use crate::simulation::SimWorld;
-use crate::unit_view::standing_position;
+use crate::unit_view::{fixed_to_f32, standing_position};
 
 /// Сколько секунд видна линия винтовки.
 const LIFETIME: f32 = 0.1;
@@ -40,6 +42,9 @@ const DEATH_LIFETIME: f32 = 0.3;
 /// Сколько секунд видна вспышка «модуль выбит». Дольше остальных: событие
 /// редкое и важное, его нельзя пропустить.
 const MODULE_LIFETIME: f32 = 0.6;
+
+/// Сколько секунд видно кольцо взрыва.
+const BLAST_LIFETIME: f32 = 0.5;
 
 /// Цвет линии винтовки: жёлтый.
 const TRACER_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
@@ -107,11 +112,19 @@ struct Flash {
     age: f32,
 }
 
+/// Кольцо на земле в месте взрыва: его радиус это радиус взрыва.
+#[derive(Clone, PartialEq, Debug)]
+struct BlastRing {
+    points: Vec<Vec3>,
+    age: f32,
+}
+
 /// Следы боя, которые сейчас на экране.
 #[derive(Resource, Default)]
 pub struct CombatEffects {
     tracers: Vec<Tracer>,
     flashes: Vec<Flash>,
+    blasts: Vec<BlastRing>,
     /// Тик, события которого уже собраны. `FixedUpdate` может сработать
     /// и без шага мира: сценарий, дойдя до конца, стоит на месте.
     collected: Option<Tick>,
@@ -121,7 +134,10 @@ pub struct CombatEffects {
 impl CombatEffects {
     /// Нет ни следов, ни памяти о собранном тике. Для теста рестарта.
     pub fn is_empty(&self) -> bool {
-        self.tracers.is_empty() && self.flashes.is_empty() && self.collected.is_none()
+        self.tracers.is_empty()
+            && self.flashes.is_empty()
+            && self.blasts.is_empty()
+            && self.collected.is_none()
     }
 }
 
@@ -141,6 +157,7 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                     effects.tracers.push(tracer);
                 }
             }
+            WorldEvent::Exploded(exploded) => effects.blasts.push(blast_ring(world, exploded)),
             WorldEvent::Hit(hit) => effects.flashes.push(hit_flash(world, hit)),
             WorldEvent::ModuleBroken(broken) => {
                 if let Some(flash) = module_flash(world, broken) {
@@ -155,6 +172,16 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                 age: 0.0,
             }),
         }
+    }
+}
+
+/// Кольцо взрыва. Оно есть и при промахе: по нему видно, куда лёг снаряд
+/// и кого мог задеть.
+fn blast_ring(world: &SimState, exploded: &Exploded) -> BlastRing {
+    let center = standing_position(&world.map, exploded.position);
+    BlastRing {
+        points: ring_on_ground(&world.map, center, fixed_to_f32(exploded.radius)),
+        age: 0.0,
     }
 }
 
@@ -208,6 +235,10 @@ pub fn draw(effects: Res<CombatEffects>, mut lines: Gizmos, mut flash_lines: Giz
     for tracer in &effects.tracers {
         lines.line(tracer.from, tracer.to, TRACER_COLOR);
     }
+    for blast in &effects.blasts {
+        // `clone`: линия забирает точки себе, а кольцо живёт ещё много кадров.
+        flash_lines.linestrip(blast.points.clone(), FLASH_COLOR);
+    }
     for flash in &effects.flashes {
         // Три скрещённых отрезка: звёздочка видна с любой стороны.
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
@@ -227,8 +258,12 @@ pub fn age(time: Res<Time>, mut effects: ResMut<CombatEffects>) {
     for flash in &mut effects.flashes {
         flash.age += passed;
     }
+    for blast in &mut effects.blasts {
+        blast.age += passed;
+    }
     effects.tracers.retain(|tracer| tracer.age < LIFETIME);
     effects.flashes.retain(|flash| flash.age < flash.lifetime);
+    effects.blasts.retain(|blast| blast.age < BLAST_LIFETIME);
 }
 
 #[cfg(test)]
@@ -355,6 +390,39 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(app.world().resource::<CombatEffects>().flashes.len(), 1);
+    }
+
+    #[test]
+    fn explosion_leaves_a_ring_of_its_radius_for_half_a_second() {
+        let mut world = sim::world::World::new(1, Map::new(16, 16));
+        world.events.push(WorldEvent::Exploded(Exploded {
+            shooter: sim::unit::UnitId {
+                index: 0,
+                generation: 0,
+            },
+            position: Vec2Fixed::from_ints(16, 16),
+            radius: sim::fixed::Fixed::from_int(5),
+        }));
+        let mut app = App::new();
+        app.insert_resource(SimWorld { world })
+            .init_resource::<CombatEffects>()
+            .add_systems(Update, collect);
+        app.update();
+        let effects = app.world().resource::<CombatEffects>();
+        assert!(effects.flashes.is_empty());
+        assert_eq!(effects.blasts.len(), 1);
+        for point in &effects.blasts[0].points {
+            let radius = Vec2::new(point.x - 16.0, point.z + 16.0).length();
+            assert!((radius - 5.0).abs() < 0.001, "{radius}");
+        }
+
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(300));
+        app.insert_resource(time).add_systems(Last, age);
+        app.update();
+        assert_eq!(app.world().resource::<CombatEffects>().blasts.len(), 1);
+        app.update();
+        assert!(app.world().resource::<CombatEffects>().blasts.is_empty());
     }
 
     #[test]

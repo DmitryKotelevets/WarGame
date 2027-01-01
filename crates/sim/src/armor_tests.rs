@@ -56,7 +56,10 @@ fn step_until_hit(world: &mut World) -> Hit {
         for event in &world.events {
             match event {
                 WorldEvent::Hit(hit) => return *hit,
-                WorldEvent::Shot(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
+                WorldEvent::Shot(_)
+                | WorldEvent::Exploded(_)
+                | WorldEvent::ModuleBroken(_)
+                | WorldEvent::Died(_) => {}
             }
         }
     }

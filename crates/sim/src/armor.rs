@@ -9,6 +9,9 @@
 //! урона два одинаковых танка лоб в лоб не убили бы друг друга никогда.
 //! А у винтовки десятая часть это ноль, и танку она не опасна.
 //!
+//! Навесной снаряд (`lobbed.rs`) падает сверху и бьёт в крышу, как бы
+//! корпус ни стоял.
+//!
 //! У пехоты броня нулевая: её пробивает любое оружие с любой стороны.
 
 use crate::fixed::Fixed;
@@ -23,16 +26,17 @@ pub enum ArmorSide {
     /// Борт, левый или правый: броня у них одна.
     Side,
     Rear,
+    /// Крыша: сюда бьёт только навесной снаряд.
+    Top,
 }
 
 /// Толщина брони по сторонам, в тех же единицах, что пробитие оружия.
-/// Крыша появится вместе с артиллерией (шаг 8.5.1): раньше по ней никто
-/// не бьёт.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Armor {
     pub front: u32,
     pub side: u32,
     pub rear: u32,
+    pub top: u32,
 }
 
 impl Armor {
@@ -41,9 +45,11 @@ impl Armor {
         front: 0,
         side: 0,
         rear: 0,
+        top: 0,
     };
 
-    /// Броня самой слабой стороны.
+    /// Броня самой слабой стороны из тех, что подставляют под прямой
+    /// выстрел. Крыши здесь нет: пушка в неё не бьёт.
     pub fn weakest(&self) -> u32 {
         self.front.min(self.side).min(self.rear)
     }
@@ -53,6 +59,7 @@ impl Armor {
             ArmorSide::Front => self.front,
             ArmorSide::Side => self.side,
             ArmorSide::Rear => self.rear,
+            ArmorSide::Top => self.top,
         }
     }
 }
@@ -99,6 +106,21 @@ pub fn strike(
     penetration: u32,
 ) -> Strike {
     let side = side_hit(target.heading, flight);
+    strike_side(game_data, target, side, damage, penetration)
+}
+
+/// Попадание в крышу `target`.
+pub fn strike_top(game_data: &GameData, target: &Unit, damage: u32, penetration: u32) -> Strike {
+    strike_side(game_data, target, ArmorSide::Top, damage, penetration)
+}
+
+fn strike_side(
+    game_data: &GameData,
+    target: &Unit,
+    side: ArmorSide,
+    damage: u32,
+    penetration: u32,
+) -> Strike {
     let armor = game_data.unit_stats(target.kind).armor.of_side(side);
     Strike {
         side,
@@ -126,13 +148,17 @@ pub fn flight_to(shooter: &Unit, target: &Unit) -> Vec2Fixed {
 }
 
 /// Сколько урона один выстрел `shooter` нанёс бы `enemy` сейчас, в сторону,
-/// которой тот повёрнут к стрелку. Ноль: стрелять незачем.
+/// которой тот повёрнут к стрелку, а навесом в крышу. Ноль: стрелять
+/// незачем.
 pub fn expected_damage(
     game_data: &GameData,
     weapon: &WeaponStats,
     shooter: &Unit,
     enemy: &Unit,
 ) -> u32 {
+    if weapon.lob.is_some() {
+        return strike_top(game_data, enemy, weapon.damage, weapon.penetration).damage;
+    }
     let flight = flight_to(shooter, enemy);
     strike(game_data, enemy, flight, weapon.damage, weapon.penetration).damage
 }
