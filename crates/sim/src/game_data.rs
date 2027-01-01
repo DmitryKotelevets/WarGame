@@ -89,6 +89,24 @@ impl GameData {
         }
     }
 
+    /// Образцовые параметры с бронёй: для сценариев со строкой `armor`
+    /// и тестов брони. Отдельный набор, а не правка `reference`: прежние
+    /// тесты и сценарии проверяют другие правила, и броня сделала бы
+    /// пехоту в них бессильной.
+    pub fn reference_with_armor() -> GameData {
+        let mut data = GameData::reference();
+        data.vehicle.armor = Armor {
+            front: 150,
+            side: 80,
+            rear: 40,
+        };
+        // Винтовка танку не опасна ни с какой стороны, пушка пробивает
+        // борт и корму, но не лоб.
+        data.weapons[0].penetration = 10;
+        data.weapons[1].penetration = 100;
+        data
+    }
+
     /// Оружие вида. `None`: вид безоружен.
     ///
     /// Что номер оружия есть в списке, проверяет `check`.
@@ -336,6 +354,26 @@ mod tests {
     #[test]
     fn reference_data_passes_its_own_check() {
         assert_eq!(GameData::reference().check(), Ok(()));
+    }
+
+    #[test]
+    fn armored_reference_differs_only_in_armor_and_penetration() {
+        let mut data = GameData::reference_with_armor();
+        assert_eq!(data.check(), Ok(()));
+        let tank = Armor {
+            front: 150,
+            side: 80,
+            rear: 40,
+        };
+        assert_eq!(data.vehicle.armor, tank);
+        assert_eq!(data.infantry.armor, Armor::NONE);
+        assert_eq!(data.weapons[0].penetration, 10);
+        assert_eq!(data.weapons[1].penetration, 100);
+
+        data.vehicle.armor = Armor::NONE;
+        data.weapons[0].penetration = 0;
+        data.weapons[1].penetration = 0;
+        assert_eq!(data, GameData::reference());
     }
 
     #[test]

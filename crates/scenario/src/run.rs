@@ -15,6 +15,7 @@
 
 use crate::parse::{Scenario, ScenarioAction};
 use sim::command::Command;
+use sim::game_data::GameData;
 use sim::hash::WorldHash;
 use sim::invariants::check_invariants;
 use sim::map::Map;
@@ -44,7 +45,12 @@ pub struct RunSummary {
 /// на той мир и строится. Карта передаётся во владение (без `&`):
 /// мир забирает её себе.
 pub fn build_world(scenario: &Scenario, map: Map) -> World {
-    let mut world = World::new(scenario.seed, map);
+    let game_data = if scenario.has_armor {
+        GameData::reference_with_armor()
+    } else {
+        GameData::reference()
+    };
+    let mut world = World::with_data(scenario.seed, map, game_data);
 
     // Идентификаторы в порядке строк `unit`: номер юнита из сценария
     // это ключ в `unit_ids`.
@@ -160,6 +166,7 @@ mod tests {
             seed: 2026,
             ticks: 10,
             map_path: "maps/flat_64.txt".to_string(),
+            has_armor: false,
             units: vec![
                 ScenarioUnit {
                     position: Vec2Fixed::from_ints(3, 4),
@@ -307,11 +314,23 @@ mod tests {
     }
 
     #[test]
+    fn armor_line_chooses_the_parameters_of_the_world() {
+        let mut scenario = reference_scenario();
+        let world = build_world(&scenario, flat_map());
+        assert_eq!(world.game_data, GameData::reference());
+        scenario.has_armor = true;
+        let world = build_world(&scenario, flat_map());
+        assert_eq!(world.game_data, GameData::reference_with_armor());
+        assert_ne!(world.game_data, GameData::reference());
+    }
+
+    #[test]
     fn empty_scenario_gives_the_hash_of_a_new_world() {
         let scenario = Scenario {
             seed: 77,
             ticks: 0,
             map_path: "no_such_file.txt".to_string(),
+            has_armor: false,
             units: Vec::new(),
             orders: Vec::new(),
         };

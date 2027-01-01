@@ -13,6 +13,7 @@
 //! seed 2026
 //! ticks 10
 //! map maps/flat_64.txt
+//! armor                     # только если броня в сценарии есть
 //! unit 3 4 infantry first
 //! at 2 move 0 10 -20
 //! at 5 group 40 30 0 2 3 4
@@ -80,6 +81,9 @@ pub fn write_replay(replay: &Replay) -> String {
     text.push_str(&format!("seed {}\n", replay.scenario.seed));
     text.push_str(&format!("ticks {}\n", replay.scenario.ticks));
     text.push_str(&format!("map {}\n", replay.scenario.map_path));
+    if replay.scenario.has_armor {
+        text.push_str("armor\n");
+    }
 
     for unit in &replay.scenario.units {
         let x = whole_coordinate(unit.position.x);
@@ -376,6 +380,25 @@ mod tests {
     }
 
     #[test]
+    fn armor_survives_write_and_parse_and_passes_the_check() {
+        // Без строки `armor` в реплее её нет: см. тест
+        // `written_replay_has_the_documented_lines`.
+        let mut scenario = mixed_kinds();
+        scenario.has_armor = true;
+        let replay = record(scenario, &flat_map());
+        let text = write_replay(&replay);
+        assert!(
+            text.contains("\nmap maps/flat_64.txt\narmor\nunit "),
+            "{text}"
+        );
+        let parsed = parse_replay(&text).expect("реплей правильный");
+        assert_eq!(parsed, replay);
+        check_replay(&parsed, &flat_map()).expect("хеш сходится");
+        // Броня в хеше: без неё тот же сценарий даёт другой мир.
+        assert_ne!(replay.hash, record(mixed_kinds(), &flat_map()).hash);
+    }
+
+    #[test]
     fn replay_keeps_the_side_of_every_unit() {
         let scenario = parse_scenario(
             "seed 7\nticks 9\nmap maps/flat_64.txt\nunit 10 10 vehicle second\n\
@@ -468,6 +491,7 @@ mod tests {
                 seed: 1,
                 ticks: 1,
                 map_path: "maps/flat_64.txt".to_string(),
+                has_armor: false,
                 units: Vec::new(),
                 orders: vec![ScenarioOrder {
                     tick: Tick::from_raw(0),

@@ -68,6 +68,7 @@ mod tests {
             seed: 1,
             ticks: 0,
             map_path: map_path.to_string(),
+            has_armor: false,
             units: Vec::new(),
             orders: Vec::new(),
         }

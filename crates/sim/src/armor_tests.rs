@@ -1,14 +1,15 @@
 //! Тесты брони (шаг 8.2.1): сторона, пробитие, урон и выбор цели.
 //!
-//! Образцовые параметры без брони, поэтому здесь она задаётся явно:
-//! танк 150 / 80 / 40, пушка пробивает 100, винтовка 10.
+//! Обычные образцовые параметры без брони, поэтому здесь мир берёт
+//! `GameData::reference_with_armor`: танк 150 / 80 / 40, пушка пробивает 100, винтовка 10.
 //!
 //! Враги не стреляют сами: проверяется только тот, кто в них стреляет.
 
-use crate::armor::{Armor, ArmorSide, Strike, side_hit, strike};
+use crate::armor::{ArmorSide, Strike, side_hit, strike};
 use crate::command::Command;
 use crate::event::{Hit, WorldEvent};
 use crate::fixed::Fixed;
+use crate::game_data::GameData;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
 use crate::stance::Stance;
@@ -27,14 +28,7 @@ fn unit(world: &World, id: UnitId) -> &Unit {
 
 /// Мир, где в (20, 60) стоит свой юнит вида `kind`.
 fn armored_world(kind: UnitKind) -> (World, UnitId) {
-    let mut world = World::new(0, Map::new(64, 64));
-    world.game_data.vehicle.armor = Armor {
-        front: 150,
-        side: 80,
-        rear: 40,
-    };
-    world.game_data.weapons[0].penetration = 10;
-    world.game_data.weapons[1].penetration = 100;
+    let mut world = World::with_data(0, Map::new(64, 64), GameData::reference_with_armor());
     let id = world.create_unit(point(20, 60), kind, Side::First);
     (world, id)
 }

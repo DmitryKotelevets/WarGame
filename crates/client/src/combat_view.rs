@@ -3,7 +3,9 @@
 //! Винтовка снаряда не выпускает: в мире от её выстрела остаётся только
 //! событие (`sim::event`). По событиям здесь появляются следы: тонкая линия
 //! от стрелка к цели и звёздочка в точке попадания. Промах это линия
-//! без звёздочки. На месте погибшего звёздочка крупнее и держится дольше.
+//! без звёздочки. Пробившее броню попадание оранжевое, не пробившее
+//! голубое и мельче: видно, что стрелять в эту сторону почти без толку.
+//! На месте погибшего звёздочка крупнее и держится дольше.
 //! Снаряды рисует `shell_view`, отсюда у них только
 //! звёздочка. Настоящий вид выстрела и взрыва это веха 16.
 //!
@@ -16,15 +18,19 @@
 //! поэтому хотя бы один кадр виден на любой скорости.
 
 use bevy::prelude::*;
-use sim::event::{Shot, WorldEvent};
+use sim::event::{Hit, Shot, WorldEvent};
 use sim::tick::Tick;
 use sim::world::World as SimState;
 
 use crate::simulation::SimWorld;
 use crate::unit_view::standing_position;
 
-/// Сколько секунд видна линия или вспышка попадания.
+/// Сколько секунд видна линия винтовки.
 const LIFETIME: f32 = 0.1;
+
+/// Сколько секунд видна вспышка попадания. Дольше линии: за 0,1 секунды
+/// не разглядеть цвет.
+const HIT_LIFETIME: f32 = 0.25;
 
 /// Сколько секунд видна вспышка гибели.
 const DEATH_LIFETIME: f32 = 0.3;
@@ -32,11 +38,18 @@ const DEATH_LIFETIME: f32 = 0.3;
 /// Цвет линии винтовки: жёлтый.
 const TRACER_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
 
-/// Цвет вспышки: оранжевый, чтобы отличалась от линий и снарядов.
+/// Цвет вспышки, если броня пробита, и вспышки гибели: оранжевый, чтобы
+/// отличалась от линий и снарядов.
 const FLASH_COLOR: Color = Color::srgb(1.0, 0.45, 0.1);
+
+/// Цвет вспышки, если броня не пробита: бледно-голубой.
+const BLOCKED_COLOR: Color = Color::srgb(0.65, 0.85, 1.0);
 
 /// Длина луча вспышки от центра, метры.
 const FLASH_RADIUS: f32 = 0.8;
+
+/// То же, если броня не пробита.
+const BLOCKED_RADIUS: f32 = 0.4;
 
 /// То же у вспышки гибели: больше самого юнита.
 const DEATH_RADIUS: f32 = 2.5;
@@ -71,10 +84,12 @@ struct Tracer {
     age: f32,
 }
 
-/// Вспышка: попадание или гибель. Они отличаются размером и временем.
+/// Вспышка: попадание или гибель. Они отличаются цветом, размером
+/// и временем.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Flash {
     position: Vec3,
+    color: Color,
     radius: f32,
     lifetime: f32,
     age: f32,
@@ -114,19 +129,31 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                     effects.tracers.push(tracer);
                 }
             }
-            WorldEvent::Hit(hit) => effects.flashes.push(Flash {
-                position: standing_position(&world.map, hit.position),
-                radius: FLASH_RADIUS,
-                lifetime: LIFETIME,
-                age: 0.0,
-            }),
+            WorldEvent::Hit(hit) => effects.flashes.push(hit_flash(world, hit)),
             WorldEvent::Died(died) => effects.flashes.push(Flash {
                 position: standing_position(&world.map, died.position),
+                color: FLASH_COLOR,
                 radius: DEATH_RADIUS,
                 lifetime: DEATH_LIFETIME,
                 age: 0.0,
             }),
         }
+    }
+}
+
+/// Вспышка попадания: по ней видно, пробита ли броня.
+fn hit_flash(world: &SimState, hit: &Hit) -> Flash {
+    let (color, radius) = if hit.strike.is_pierced {
+        (FLASH_COLOR, FLASH_RADIUS)
+    } else {
+        (BLOCKED_COLOR, BLOCKED_RADIUS)
+    };
+    Flash {
+        position: standing_position(&world.map, hit.position),
+        color,
+        radius,
+        lifetime: HIT_LIFETIME,
+        age: 0.0,
     }
 }
 
@@ -155,7 +182,7 @@ pub fn draw(effects: Res<CombatEffects>, mut lines: Gizmos, mut flash_lines: Giz
         // Три скрещённых отрезка: звёздочка видна с любой стороны.
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             let ray = axis * flash.radius;
-            flash_lines.line(flash.position - ray, flash.position + ray, FLASH_COLOR);
+            flash_lines.line(flash.position - ray, flash.position + ray, flash.color);
         }
     }
 }
@@ -301,6 +328,28 @@ mod tests {
     }
 
     #[test]
+    fn blocked_hit_looks_different_from_a_piercing_one() {
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
+        let at = Vec2Fixed::from_ints(5, 5);
+        let id = world.create_unit(at, UnitKind::Vehicle, Side::First);
+        let hit = |is_pierced| Hit {
+            shooter: id,
+            target: id,
+            position: at,
+            strike: sim::armor::Strike {
+                side: sim::armor::ArmorSide::Front,
+                is_pierced,
+                damage: 6,
+            },
+        };
+        let pierced = hit_flash(&world, &hit(true));
+        let blocked = hit_flash(&world, &hit(false));
+        assert_ne!(pierced.color, blocked.color);
+        assert!(blocked.radius < pierced.radius);
+        assert_eq!(pierced.position, blocked.position);
+    }
+
+    #[test]
     fn old_effects_disappear() {
         let mut app = App::new();
         let mut time = Time::<()>::default();
@@ -310,6 +359,7 @@ mod tests {
             .add_systems(Update, age);
         let flash = Flash {
             position: Vec3::ZERO,
+            color: FLASH_COLOR,
             radius: FLASH_RADIUS,
             lifetime: LIFETIME,
             age: 0.0,

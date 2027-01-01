@@ -6,6 +6,7 @@
 //! seed 2026             # сид мира, ровно один раз
 //! ticks 10              # сколько шагов сделать, ровно один раз
 //! map maps/example.txt  # файл карты, ровно один раз
+//! armor                 # техника с бронёй, не больше одного раза
 //! unit 3 4              # юнит в точке (3, 4), пехотинец
 //! unit 8 4 vehicle      # техника в точке (8, 4)
 //! unit 9 4 vehicle second # то же, но второй стороны
@@ -17,6 +18,10 @@
 //! at 6 stance hold_position 0-2 # они же: держать позицию
 //! at 7 spawn 20 30 vehicle # на тике 7 в точке (20, 30) создаётся техника
 //! ```
+//!
+//! Строка `armor` чисел не несёт: она включает второй набор образцовых
+//! параметров (`GameData::reference_with_armor`). Без неё брони нет,
+//! так читаются сценарии, написанные до её появления.
 //!
 //! В строке `group` точка стоит перед списком юнитов, потому что список
 //! переменной длины. Юниты перечисляются номерами через пробел; несколько
@@ -52,7 +57,7 @@
 //! Карта обязательна: мира без карты не бывает, а запасная карта
 //! по умолчанию спрятала бы забытую строку.
 //!
-//! Формат свой и разбирается вручную: десять видов строк не стоят
+//! Формат свой и разбирается вручную: одиннадцать видов строк не стоят
 //! нового крейта. Координаты целые, дробные появятся, когда понадобятся.
 //!
 //! Этот модуль только читает текст: файл карты он не открывает, только
@@ -126,6 +131,9 @@ pub struct Scenario {
     pub ticks: u32,
     /// Путь к файлу карты, как он записан в строке `map`.
     pub map_path: String,
+    /// Есть ли строка `armor`: у техники броня, у оружия пробитие
+    /// (`GameData::reference_with_armor`).
+    pub has_armor: bool,
     /// Юниты в порядке строк `unit`. Создаются до первого шага.
     pub units: Vec<ScenarioUnit>,
     /// Приказы в порядке строк файла. Список один на все виды приказов:
@@ -142,6 +150,8 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
     let mut seed: Option<u64> = None;
     let mut ticks: Option<u32> = None;
     let mut map_path: Option<String> = None;
+    // Строка необязательна, и её отсутствие это ответ «брони нет».
+    let mut has_armor = false;
     let mut units = Vec::new();
     let mut orders = Vec::new();
     // Номера строк приказов, по одному на элемент `orders`. Нужны для
@@ -184,6 +194,17 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
                     return Err(format!("line {line_number}: 'map' is given twice"));
                 }
                 map_path = Some(words[1].to_string());
+            }
+            "armor" => {
+                if words.len() != 1 {
+                    return Err(format!(
+                        "line {line_number}: expected 'armor' without values"
+                    ));
+                }
+                if has_armor {
+                    return Err(format!("line {line_number}: 'armor' is given twice"));
+                }
+                has_armor = true;
             }
             "unit" => {
                 if words.len() < 3 || words.len() > 5 {
@@ -277,6 +298,7 @@ pub fn parse_scenario(text: &str) -> Result<Scenario, String> {
         seed,
         ticks,
         map_path,
+        has_armor,
         units,
         orders,
     })
@@ -624,6 +646,7 @@ mod tests {
                 seed: 2026,
                 ticks: 10,
                 map_path: "maps/flat_64.txt".to_string(),
+                has_armor: false,
                 units: vec![infantry(3, 4), infantry(-5, 6)],
                 orders: vec![
                     ScenarioOrder {
@@ -904,6 +927,27 @@ mod tests {
         assert_eq!(
             error_of("seed 1\nticks 1\nmap a.txt\n\nmap a.txt\n"),
             "line 5: 'map' is given twice"
+        );
+    }
+
+    #[test]
+    fn armor_line_turns_the_armor_on() {
+        let with = parse_scenario("seed 1\narmor # броня\nticks 2\nmap a.txt\n");
+        assert!(with.expect("сценарий правильный").has_armor);
+        let without = parse_scenario("seed 1\nticks 2\nmap a.txt\n");
+        assert!(!without.expect("сценарий правильный").has_armor);
+    }
+
+    #[test]
+    fn armor_line_errors_name_the_line() {
+        let head = "seed 1\nticks 2\nmap a.txt\n";
+        assert_eq!(
+            error_of(&format!("{head}armor\narmor\n")),
+            "line 5: 'armor' is given twice"
+        );
+        assert_eq!(
+            error_of(&format!("{head}armor 150 80 40\n")),
+            "line 4: expected 'armor' without values"
         );
     }
 

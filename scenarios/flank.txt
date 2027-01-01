@@ -1,0 +1,32 @@
+# Заход с борта (шаг 8.2.2): один танк против двух, две сцены рядом.
+# Двое стоят носом на восток и с места не сходят.
+#   Сцена 1, внизу слева: одиночка заходит с востока, в лоб. Броню
+#   не пробивает и гибнет, не убив никого.
+#   Сцена 2, вверху справа: одиночка заходит с юга, в борт. Пробивает
+#   каждым выстрелом и убивает обоих.
+# Сцены далеко друг от друга: до чужого врага никто не достаёт.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/flank.txt
+# В окне: cargo run -p client -- scenarios/flank.txt
+
+seed 1
+ticks 3600
+map maps/flat_64.txt
+armor
+
+# Сцена 1.
+unit 80 20 vehicle first      # 0
+unit 20 16 vehicle second     # 1
+unit 20 24 vehicle second     # 2
+
+# Сцена 2.
+unit 100 60 vehicle first     # 3
+unit 96 120 vehicle second    # 4
+unit 104 120 vehicle second   # 5
+
+at 0 stance hold_position 1-2
+at 0 stance hold_position 4-5
+# Точки приказов не доходят до врагов: после боя ехать сквозь остовы незачем.
+at 0 attack_move 50 20 0
+at 0 attack_move 100 90 3

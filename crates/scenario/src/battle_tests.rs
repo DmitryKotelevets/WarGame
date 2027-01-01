@@ -14,6 +14,7 @@
 use crate::determinism::load;
 use crate::parse::Scenario;
 use crate::run::build_world;
+use sim::armor::ArmorSide;
 use sim::event::WorldEvent;
 use sim::fixed::Fixed;
 use sim::map::Map;
@@ -219,6 +220,48 @@ fn only_the_armed_and_willing_turret_fires_while_driving_by() {
         let unit = world.units.get(ids[number]).expect("в них не стреляют");
         assert!(is_standing(unit), "юнит {number}");
         assert_eq!(unit.position, Vec2Fixed::from_ints(118, y));
+    }
+}
+
+#[test]
+fn flank_attack_wins_the_battle_that_is_lost_head_on() {
+    let (scenario, map) = load("flank.txt");
+    let mut world = build_world(&scenario, map);
+    let ids = unit_ids(&world);
+    // Сколько раз попал одиночка каждой сцены.
+    let mut front_hits = 0;
+    let mut side_hits = 0;
+    for _ in 0..scenario.ticks {
+        world.step();
+        for event in &world.events {
+            match event {
+                WorldEvent::Hit(hit) => {
+                    let tick = world.tick;
+                    if hit.shooter == ids[0] {
+                        assert_eq!(hit.strike.side, ArmorSide::Front, "{tick:?}");
+                        assert!(!hit.strike.is_pierced, "{tick:?}");
+                        front_hits += 1;
+                    } else if hit.shooter == ids[3] {
+                        assert_eq!(hit.strike.side, ArmorSide::Side, "{tick:?}");
+                        assert!(hit.strike.is_pierced, "{tick:?}");
+                        side_hits += 1;
+                    }
+                }
+                WorldEvent::Shot(_) | WorldEvent::Died(_) => {}
+            }
+        }
+    }
+    // В лоб: одиночка погиб, оба врага живы.
+    assert!(front_hits > 0);
+    assert!(world.units.get(ids[0]).is_none());
+    for number in [1, 2] {
+        assert!(world.units.get(ids[number]).is_some(), "враг {number}");
+    }
+    // С борта: одиночка жив, врагов нет. По пять попаданий на каждого.
+    assert_eq!(side_hits, 10);
+    assert!(world.units.get(ids[3]).is_some());
+    for number in [4, 5] {
+        assert!(world.units.get(ids[number]).is_none(), "враг {number}");
     }
 }
 
