@@ -11,6 +11,7 @@ use crate::event::{Hit, WorldEvent};
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::map::Map;
+use crate::modules::Module;
 use crate::spatial_grid::SpatialGrid;
 use crate::stance::Stance;
 use crate::target_choice::{aimed_damage, choose_target};
@@ -290,6 +291,9 @@ fn tank_shot_from_the_side_dies_ten_times_faster() {
         let (mut world, id) = armored_world(UnitKind::Vehicle);
         world.game_data.weapons[1].reload_ticks = 10;
         let target = enemy_tank(&mut world, point(50, 60), heading);
+        // Без гусеницы цель не повернётся лбом к стрелку (шаг 8.4).
+        let modules = &mut world.units.get_mut(target).expect("создан").modules;
+        modules.break_module(Module::Tracks, 750);
         order_attack(&mut world, id, target);
         let mut hits = 0;
         while world.units.get(target).is_some() {

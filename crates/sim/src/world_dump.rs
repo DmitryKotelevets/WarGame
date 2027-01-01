@@ -238,6 +238,9 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         world.game_data.reload_ticks_of(unit.kind)
     ));
     text.push_str(&format!("stance {}\n", stance_text(unit.stance)));
+    if let Some(threat) = unit.threat {
+        text.push_str(&format!("threat {}\n", unit_name(threat)));
+    }
     if let Some(modules) = modules_text(&unit.modules) {
         text.push_str(&format!("broken {modules}\n"));
     }

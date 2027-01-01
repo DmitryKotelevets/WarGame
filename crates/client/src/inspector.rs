@@ -126,6 +126,10 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         ),
         format!("Stance: {}", stance_words(unit.stance)),
     ];
+    // Строка есть, только когда есть к кому стоять лбом.
+    if let Some(threat) = unit.threat {
+        lines.push(format!("Facing threat: unit {}", threat.index));
+    }
     // Строка есть, только когда что-то выбито.
     if let Some(line) = modules_line(&unit.modules) {
         lines.push(line);

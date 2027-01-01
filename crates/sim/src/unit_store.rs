@@ -121,6 +121,7 @@ impl UnitStore {
             heading: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
             aim: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
             passing_target: None,
+            threat: None,
             speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
@@ -338,6 +339,14 @@ impl UnitStore {
                         panic!(
                             "invariant violated: unit has a passing target but may not \
                              fire on the move (slot {index}, unit id {:?}, state {:?})",
+                            unit.id, unit.state
+                        );
+                    }
+                    // Лбом к угрозе поворачивается только стоящий с башней.
+                    if unit.threat.is_some() && (!unit.path.is_empty() || !has_turret) {
+                        panic!(
+                            "invariant violated: unit has a threat but may not turn to it \
+                             (slot {index}, unit id {:?}, state {:?})",
                             unit.id, unit.state
                         );
                     }

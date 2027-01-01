@@ -6,8 +6,8 @@
 //! угроза / время на уничтожение * близость
 //! ```
 //!
-//! - угроза: 1 плюс урон его оружия в секунду. Единица, чтобы целью был
-//!   и безоружный;
+//! - угроза: 1 плюс урон его оружия в секунду по моей слабой стороне
+//!   (`threat.rs`). Единица, чтобы целью был и тот, кто мне не опасен;
 //! - время: сколько моих выстрелов нужно на его нынешнее здоровье,
 //!   в секундах. Поэтому раненый выгоднее целого. Урон берётся по той
 //!   стороне, которой враг сейчас повёрнут (`armor.rs`), поэтому
@@ -30,8 +30,9 @@ use crate::avoidance::slot_of;
 use crate::fixed::{FRACTION_BITS, Fixed};
 use crate::game_data::WeaponStats;
 use crate::spatial_grid::SpatialGrid;
+use crate::threat::threat_of;
 use crate::tick::Tick;
-use crate::unit::{Unit, UnitId, UnitState};
+use crate::unit::{Unit, UnitId, UnitKind, UnitState};
 use crate::world::World;
 
 /// Раз во сколько тиков юнит выбирает цель: треть секунды.
@@ -115,7 +116,7 @@ pub fn choose_target(
         // Оружие, каким оно оказывается против этого врага.
         let weapon = WeaponStats { damage, ..*weapon };
         let distance = (enemy.position - unit.position).length();
-        let mut enemy_score = score(world, &weapon, enemy, distance);
+        let mut enemy_score = score(world, unit.kind, &weapon, enemy, distance);
 
         // Свой собственный залп добиванием не считается.
         let is_current = current == Some(id);
@@ -142,19 +143,17 @@ pub fn choose_target(
     best.map(|(id, _)| id)
 }
 
-/// Оценка врага без поправок на нынешнюю цель и на добивание.
-fn score(world: &World, weapon: &WeaponStats, enemy: &Unit, distance: Fixed) -> Fixed {
+/// Оценка врага без поправок на нынешнюю цель и на добивание. `kind` это
+/// вид того, кто выбирает: от его брони зависит, опасен ли ему враг.
+fn score(
+    world: &World,
+    kind: UnitKind,
+    weapon: &WeaponStats,
+    enemy: &Unit,
+    distance: Fixed,
+) -> Fixed {
     let ticks_per_second = u64::from(TICKS_PER_SECOND);
-
-    let damage_per_second = match world.game_data.weapon_of(enemy.kind) {
-        Some(weapon) => capped_ratio(
-            u64::from(weapon.damage) * ticks_per_second,
-            u64::from(weapon.reload_ticks),
-            10_000,
-        ),
-        None => Fixed::ZERO,
-    };
-    let threat = Fixed::ONE + damage_per_second;
+    let threat = threat_of(&world.game_data, kind, enemy);
 
     let shots = enemy.health.div_ceil(weapon.damage);
     let seconds = capped_ratio(
@@ -177,7 +176,7 @@ pub fn closeness(distance: Fixed, range: Fixed) -> Fixed {
 /// Частное, но не больше `cap`. Урон и перезарядка из файла параметров
 /// бывают любыми, а `Fixed` вмещает числа до двух миллиардов. Там, где
 /// предел срабатывает, разница между врагами уже не важна.
-fn capped_ratio(numerator: u64, denominator: u64, cap: i32) -> Fixed {
+pub fn capped_ratio(numerator: u64, denominator: u64, cap: i32) -> Fixed {
     // `u128`: сдвинутое на 32 бита произведение в `u64` не помещается.
     let raw = (u128::from(numerator) << FRACTION_BITS) / u128::from(denominator);
     let cap = Fixed::from_int(cap);
@@ -191,7 +190,7 @@ fn capped_ratio(numerator: u64, denominator: u64, cap: i32) -> Fixed {
 mod tests {
     use super::*;
     use crate::map::Map;
-    use crate::unit::{AttackReason, Side, UnitKind};
+    use crate::unit::{AttackReason, Side};
     use crate::vec2::Vec2Fixed;
     use proptest::prelude::*;
 
@@ -229,6 +228,12 @@ mod tests {
         let grid = SpatialGrid::build(&world.map, &world.units);
         let unit = world.units.get(shooter).expect("юнит есть");
         choose_target(world, &grid, &aimed_damage(world), unit)
+    }
+
+    /// Оценка без брони. Кому враг грозит, здесь всё равно: в образцовых
+    /// параметрах урон по всем одинаковый.
+    fn score(world: &World, weapon: &WeaponStats, enemy: &Unit, distance: Fixed) -> Fixed {
+        super::score(world, UnitKind::Infantry, weapon, enemy, distance)
     }
 
     /// Оценка целого врага вида `target` вплотную, без поправок.

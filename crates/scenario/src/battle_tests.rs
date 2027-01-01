@@ -229,7 +229,8 @@ fn flank_attack_wins_the_battle_that_is_lost_head_on() {
     let (scenario, map) = load("flank.txt");
     let mut world = build_world(&scenario, map);
     let ids = unit_ids(&world);
-    // Сколько раз попал одиночка каждой сцены.
+    let head_on = [ids[0], ids[1]];
+    let flanker = ids[6];
     let mut front_hits = 0;
     let mut side_hits = 0;
     for _ in 0..scenario.ticks {
@@ -238,11 +239,11 @@ fn flank_attack_wins_the_battle_that_is_lost_head_on() {
             match event {
                 WorldEvent::Hit(hit) => {
                     let tick = world.tick;
-                    if hit.shooter == ids[0] {
+                    if head_on.contains(&hit.shooter) {
                         assert_eq!(hit.strike.side, ArmorSide::Front, "{tick:?}");
                         assert!(!hit.strike.is_pierced, "{tick:?}");
                         front_hits += 1;
-                    } else if hit.shooter == ids[3] {
+                    } else if hit.shooter == flanker {
                         assert_eq!(hit.strike.side, ArmorSide::Side, "{tick:?}");
                         assert!(hit.strike.is_pierced, "{tick:?}");
                         side_hits += 1;
@@ -252,16 +253,21 @@ fn flank_attack_wins_the_battle_that_is_lost_head_on() {
             }
         }
     }
-    // В лоб: одиночка погиб, оба врага живы.
+    // В лоб: оба погибли, все трое врагов живы.
     assert!(front_hits > 0);
-    assert!(world.units.get(ids[0]).is_none());
-    for number in [1, 2] {
+    for number in [0, 1] {
+        assert!(world.units.get(ids[number]).is_none(), "танк {number}");
+    }
+    for number in [2, 3, 4] {
         assert!(world.units.get(ids[number]).is_some(), "враг {number}");
     }
-    // С борта: одиночка жив, врагов нет. По пять попаданий на каждого.
-    assert_eq!(side_hits, 10);
-    assert!(world.units.get(ids[3]).is_some());
-    for number in [4, 5] {
+    // С борта: оба живы, врагов нет. Почти всё сделал заходивший с борта:
+    // на троих нужно 15 попаданий, одно заменил огонь первого в лоб.
+    assert_eq!(side_hits, 14);
+    for number in [5, 6] {
+        assert!(world.units.get(ids[number]).is_some(), "танк {number}");
+    }
+    for number in [7, 8, 9] {
         assert!(world.units.get(ids[number]).is_none(), "враг {number}");
     }
 }
@@ -272,7 +278,6 @@ fn every_broken_module_stops_its_own_work_until_repaired() {
     let mut world = build_world(&scenario, map);
     let ids = unit_ids(&world);
     let (tracks_tank, engine_tank, gun_tank) = (ids[0], ids[2], ids[4]);
-    let enemy_of_gun_tank = ids[5];
     let slow_speed = world.game_data.vehicle.max_speed / Fixed::from_int(3);
 
     // Что выбито у наших, по порядку событий.
@@ -325,11 +330,10 @@ fn every_broken_module_stops_its_own_work_until_repaired() {
         }
     }
 
-    // У каждого выбит только свой модуль. В двигатель попали дважды.
+    // У каждого выбит только свой модуль.
     assert_eq!(
         broken,
         vec![
-            (engine_tank, Module::Engine),
             (engine_tank, Module::Engine),
             (gun_tank, Module::Gun),
             (tracks_tank, Module::Tracks),
@@ -339,14 +343,13 @@ fn every_broken_module_stops_its_own_work_until_repaired() {
     for ticks in broken_ticks {
         assert!(ticks >= 749, "{broken_ticks:?}");
     }
-    // После ремонта двое доехали, третий убил врага.
+    // После ремонта двое доехали, третий снова стреляет.
     for (id, goal) in [(tracks_tank, (110, 16)), (engine_tank, (120, 64))] {
         let unit = alive(&world, id);
         assert!(is_standing(&unit), "{id:?}");
         assert_eq!(unit.position, Vec2Fixed::from_ints(goal.0, goal.1));
     }
     assert!(shots_after_repair > 0);
-    assert!(world.units.get(enemy_of_gun_tank).is_none());
 }
 
 /// Копия юнита, который обязан быть жив. Копия, потому что тест сравнивает

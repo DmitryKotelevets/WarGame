@@ -142,6 +142,10 @@ pub struct Unit {
     /// Лежит здесь, а не внутри состояния: приказ и обмен местами в группе
     /// заново записывают состояние, а цель при этом должна остаться.
     pub passing_target: Option<UnitId>,
+    /// К кому стоящий танк поворачивается лбом (`threat.rs`). `None`
+    /// у едущего и у того, кому никто не опасен. Это не обязательно его
+    /// цель: башня может бить другого.
+    pub threat: Option<UnitId>,
     /// Сколько единиц мира юнит проезжает за тик сейчас. От нуля
     /// до `max_speed` своего вида; у стоящего ноль.
     pub speed: Fixed,
@@ -241,6 +245,7 @@ impl Unit {
             heading,
             aim,
             passing_target,
+            threat,
             speed,
             radius,
             path,
@@ -277,6 +282,15 @@ impl Unit {
         hasher.write_i64(aim_y.raw());
         // Сначала «есть ли цель», как у номера приказа ниже.
         match passing_target {
+            None => hasher.write_u8(0),
+            Some(UnitId { index, generation }) => {
+                hasher.write_u8(1);
+                hasher.write_u32(*index);
+                hasher.write_u32(*generation);
+            }
+        }
+        // Так же, как цель по дороге.
+        match threat {
             None => hasher.write_u8(0),
             Some(UnitId { index, generation }) => {
                 hasher.write_u8(1);

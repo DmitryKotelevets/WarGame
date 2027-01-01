@@ -43,6 +43,11 @@ impl Armor {
         rear: 0,
     };
 
+    /// Броня самой слабой стороны.
+    pub fn weakest(&self) -> u32 {
+        self.front.min(self.side).min(self.rear)
+    }
+
     fn of_side(&self, side: ArmorSide) -> u32 {
         match side {
             ArmorSide::Front => self.front,
@@ -95,15 +100,19 @@ pub fn strike(
 ) -> Strike {
     let side = side_hit(target.heading, flight);
     let armor = game_data.unit_stats(target.kind).armor.of_side(side);
-    let is_pierced = penetration >= armor;
     Strike {
         side,
-        is_pierced,
-        damage: if is_pierced {
-            damage
-        } else {
-            damage / UNPIERCED_DIVISOR
-        },
+        is_pierced: penetration >= armor,
+        damage: damage_through(armor, damage, penetration),
+    }
+}
+
+/// Сколько урона проходит сквозь броню толщины `armor`.
+pub fn damage_through(armor: u32, damage: u32, penetration: u32) -> u32 {
+    if penetration >= armor {
+        damage
+    } else {
+        damage / UNPIERCED_DIVISOR
     }
 }
 

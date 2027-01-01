@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(advanced["result"]["isError"], false);
         assert_eq!(
             advanced["result"]["content"][0]["text"],
-            "tick 10, units 2\nhash 7a93a5f34a4da3ab"
+            "tick 10, units 2\nhash 6b54e3a93e30d3d7"
         );
     }
 
