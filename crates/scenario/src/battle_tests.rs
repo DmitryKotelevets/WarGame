@@ -18,6 +18,7 @@ use sim::armor::ArmorSide;
 use sim::event::WorldEvent;
 use sim::fixed::Fixed;
 use sim::map::Map;
+use sim::modules::Module;
 use sim::unit::{Side, Unit, UnitId, UnitKind, UnitState};
 use sim::vec2::Vec2Fixed;
 use sim::world::World;
@@ -262,6 +263,98 @@ fn flank_attack_wins_the_battle_that_is_lost_head_on() {
     assert!(world.units.get(ids[3]).is_some());
     for number in [4, 5] {
         assert!(world.units.get(ids[number]).is_none(), "враг {number}");
+    }
+}
+
+#[test]
+fn every_broken_module_stops_its_own_work_until_repaired() {
+    let (scenario, map) = load("modules.txt");
+    let mut world = build_world(&scenario, map);
+    let ids = unit_ids(&world);
+    let (tracks_tank, engine_tank, gun_tank) = (ids[0], ids[2], ids[4]);
+    let enemy_of_gun_tank = ids[5];
+    let slow_speed = world.game_data.vehicle.max_speed / Fixed::from_int(3);
+
+    // Что выбито у наших, по порядку событий.
+    let mut broken = Vec::new();
+    // Сколько тиков каждый провёл с выбитым модулем.
+    let mut broken_ticks = [0, 0, 0];
+    let mut shots_after_repair = 0;
+    for _ in 0..scenario.ticks {
+        let tracks_before = alive(&world, tracks_tank);
+        let engine_before = alive(&world, engine_tank);
+        let gun_before = alive(&world, gun_tank);
+        world.step();
+        let tick = world.tick;
+        let tracks_now = alive(&world, tracks_tank);
+        let engine_now = alive(&world, engine_tank);
+        let gun_now = alive(&world, gun_tank);
+
+        // Модуль выбивают в конце тика, а чинят в начале. Поэтому он точно
+        // не работал весь тик, если выбит и до шага, и после.
+        if tracks_before.modules.tracks > 0 && tracks_now.modules.tracks > 0 {
+            assert_eq!(tracks_before.position, tracks_now.position, "{tick:?}");
+            broken_ticks[0] += 1;
+        }
+        if engine_before.modules.engine > 0 && engine_now.modules.engine > 0 {
+            assert!(engine_now.speed <= slow_speed, "{tick:?}");
+            assert!(engine_now.speed > Fixed::ZERO, "{tick:?}");
+            broken_ticks[1] += 1;
+        }
+        let gun_is_broken = gun_before.modules.gun > 0 && gun_now.modules.gun > 0;
+        if gun_is_broken {
+            broken_ticks[2] += 1;
+        }
+        for event in &world.events {
+            match event {
+                WorldEvent::ModuleBroken(event) => {
+                    if [tracks_tank, engine_tank, gun_tank].contains(&event.unit) {
+                        broken.push((event.unit, event.module));
+                    }
+                }
+                WorldEvent::Shot(shot) => {
+                    if shot.shooter == gun_tank {
+                        assert!(!gun_is_broken, "{tick:?}");
+                        if broken_ticks[2] > 0 {
+                            shots_after_repair += 1;
+                        }
+                    }
+                }
+                WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
+            }
+        }
+    }
+
+    // У каждого выбит только свой модуль. В двигатель попали дважды.
+    assert_eq!(
+        broken,
+        vec![
+            (engine_tank, Module::Engine),
+            (engine_tank, Module::Engine),
+            (gun_tank, Module::Gun),
+            (tracks_tank, Module::Tracks),
+        ]
+    );
+    // Никто не простоял меньше полного ремонта.
+    for ticks in broken_ticks {
+        assert!(ticks >= 749, "{broken_ticks:?}");
+    }
+    // После ремонта двое доехали, третий убил врага.
+    for (id, goal) in [(tracks_tank, (110, 16)), (engine_tank, (120, 64))] {
+        let unit = alive(&world, id);
+        assert!(is_standing(&unit), "{id:?}");
+        assert_eq!(unit.position, Vec2Fixed::from_ints(goal.0, goal.1));
+    }
+    assert!(shots_after_repair > 0);
+    assert!(world.units.get(enemy_of_gun_tank).is_none());
+}
+
+/// Копия юнита, который обязан быть жив. Копия, потому что тест сравнивает
+/// его до шага и после, а шаг меняет мир.
+fn alive(world: &World, id: UnitId) -> Unit {
+    match world.units.get(id) {
+        Some(unit) => unit.clone(),
+        None => panic!("{id:?} погиб к тику {:?}", world.tick),
     }
 }
 

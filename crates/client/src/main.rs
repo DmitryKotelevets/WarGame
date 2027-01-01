@@ -32,6 +32,7 @@ mod ground_height;
 mod inspector;
 mod key_layout;
 mod menu;
+mod module_badges;
 mod order_marker;
 mod orders;
 mod overlay;
@@ -300,11 +301,12 @@ fn main() -> ExitCode {
         // Рестарт из меню: до тиков кадра, поэтому они идут уже в новом мире.
         .add_systems(PreUpdate, restart::restart.run_if(restart::is_requested))
         // Проход egui по главному окну: здесь рисуются отладочные окна,
-        // подписи над юнитами и меню.
+        // подписи и значки над юнитами и меню.
         .add_systems(
             EguiPrimaryContextPass,
             (
                 combat_debug::draw_labels,
+                module_badges::draw,
                 inspector::show,
                 console::show,
                 menu::show,

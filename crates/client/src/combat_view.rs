@@ -5,7 +5,9 @@
 //! от стрелка к цели и звёздочка в точке попадания. Промах это линия
 //! без звёздочки. Пробившее броню попадание оранжевое, не пробившее
 //! голубое и мельче: видно, что стрелять в эту сторону почти без толку.
-//! На месте погибшего звёздочка крупнее и держится дольше.
+//! На месте погибшего звёздочка крупнее и держится дольше. Выбитый модуль
+//! это пурпурная звёздочка посередине машины; какой именно модуль выбит,
+//! говорит значок над ней (`module_badges`).
 //! Снаряды рисует `shell_view`, отсюда у них только
 //! звёздочка. Настоящий вид выстрела и взрыва это веха 16.
 //!
@@ -18,7 +20,7 @@
 //! поэтому хотя бы один кадр виден на любой скорости.
 
 use bevy::prelude::*;
-use sim::event::{Hit, Shot, WorldEvent};
+use sim::event::{Hit, ModuleBroken, Shot, WorldEvent};
 use sim::tick::Tick;
 use sim::world::World as SimState;
 
@@ -35,6 +37,10 @@ const HIT_LIFETIME: f32 = 0.25;
 /// Сколько секунд видна вспышка гибели.
 const DEATH_LIFETIME: f32 = 0.3;
 
+/// Сколько секунд видна вспышка «модуль выбит». Дольше остальных: событие
+/// редкое и важное, его нельзя пропустить.
+const MODULE_LIFETIME: f32 = 0.6;
+
 /// Цвет линии винтовки: жёлтый.
 const TRACER_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
 
@@ -45,6 +51,9 @@ const FLASH_COLOR: Color = Color::srgb(1.0, 0.45, 0.1);
 /// Цвет вспышки, если броня не пробита: бледно-голубой.
 const BLOCKED_COLOR: Color = Color::srgb(0.65, 0.85, 1.0);
 
+/// Цвет вспышки «модуль выбит»: пурпурный, больше ни у чего в бою его нет.
+const MODULE_COLOR: Color = Color::srgb(1.0, 0.2, 0.9);
+
 /// Длина луча вспышки от центра, метры.
 const FLASH_RADIUS: f32 = 0.8;
 
@@ -53,6 +62,9 @@ const BLOCKED_RADIUS: f32 = 0.4;
 
 /// То же у вспышки гибели: больше самого юнита.
 const DEATH_RADIUS: f32 = 2.5;
+
+/// То же, если выбит модуль: больше попадания, меньше гибели.
+const MODULE_RADIUS: f32 = 1.5;
 
 /// Толщина лучей вспышки в пикселях. У линий винтовок обычные 2.
 const FLASH_WIDTH: f32 = 5.0;
@@ -84,7 +96,7 @@ struct Tracer {
     age: f32,
 }
 
-/// Вспышка: попадание или гибель. Они отличаются цветом, размером
+/// Вспышка: попадание, выбитый модуль или гибель. Они отличаются цветом, размером
 /// и временем.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Flash {
@@ -130,8 +142,11 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                 }
             }
             WorldEvent::Hit(hit) => effects.flashes.push(hit_flash(world, hit)),
-            // Своя вспышка появится в шаге 8.3.2.
-            WorldEvent::ModuleBroken(_) => {}
+            WorldEvent::ModuleBroken(broken) => {
+                if let Some(flash) = module_flash(world, broken) {
+                    effects.flashes.push(flash);
+                }
+            }
             WorldEvent::Died(died) => effects.flashes.push(Flash {
                 position: standing_position(&world.map, died.position),
                 color: FLASH_COLOR,
@@ -157,6 +172,19 @@ fn hit_flash(world: &SimState, hit: &Hit) -> Flash {
         lifetime: HIT_LIFETIME,
         age: 0.0,
     }
+}
+
+/// Вспышка «модуль выбит» посередине машины. `None`: в этом же тике машину
+/// убило другое попадание, в мире её уже нет, и видна вспышка гибели.
+fn module_flash(world: &SimState, broken: &ModuleBroken) -> Option<Flash> {
+    let unit = world.units.get(broken.unit)?;
+    Some(Flash {
+        position: standing_position(&world.map, unit.position),
+        color: MODULE_COLOR,
+        radius: MODULE_RADIUS,
+        lifetime: MODULE_LIFETIME,
+        age: 0.0,
+    })
 }
 
 /// Линия выстрела. `None`: стреляли снарядом, его видно и так.
@@ -349,6 +377,40 @@ mod tests {
         assert_ne!(pierced.color, blocked.color);
         assert!(blocked.radius < pierced.radius);
         assert_eq!(pierced.position, blocked.position);
+    }
+
+    #[test]
+    fn broken_module_has_its_own_flash_unless_the_unit_is_dead() {
+        let mut world = sim::world::World::new(1, Map::new(8, 8));
+        let at = Vec2Fixed::from_ints(5, 5);
+        let id = world.create_unit(at, UnitKind::Vehicle, Side::First);
+        let broken = WorldEvent::ModuleBroken(ModuleBroken {
+            unit: id,
+            module: sim::modules::Module::Tracks,
+        });
+        world.events.push(broken);
+
+        let mut app = App::new();
+        app.insert_resource(SimWorld { world })
+            .init_resource::<CombatEffects>()
+            .add_systems(Update, collect);
+        app.update();
+        let flashes = &app.world().resource::<CombatEffects>().flashes;
+        assert_eq!(flashes.len(), 1);
+        assert_eq!(flashes[0].position, Vec3::new(5.0, 1.0, -5.0));
+        assert_ne!(flashes[0].color, FLASH_COLOR);
+        assert_ne!(flashes[0].color, BLOCKED_COLOR);
+        assert!(flashes[0].radius > FLASH_RADIUS);
+
+        // Следующий тик: модуль выбит, и машина тут же погибла.
+        let mut sim_world = app.world_mut().resource_mut::<SimWorld>();
+        sim_world.world.step();
+        sim_world.world.units.mark_for_removal(id);
+        sim_world.world.units.remove_marked();
+        sim_world.world.events.push(broken);
+        app.update();
+        let flashes = &app.world().resource::<CombatEffects>().flashes;
+        assert_eq!(flashes.len(), 1);
     }
 
     #[test]
