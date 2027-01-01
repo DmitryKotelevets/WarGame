@@ -40,9 +40,19 @@ pub fn is_straight_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
         Some(cell) => cell,
         None => return false,
     };
-    if !map.is_passable(from_cell) {
-        return false;
-    }
+    map.is_passable(from_cell) && map.is_passable(to_cell) && is_clear_between_ends(map, from, to)
+}
+
+/// То же, но клетки, где лежат сами концы отрезка, могут быть закрыты:
+/// проверяются только клетки между ними. Нужна линии огня
+/// (`line_of_fire.rs`).
+///
+/// `false`, если один из концов вне карты.
+pub fn is_clear_between_ends(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool {
+    let (from_cell, to_cell) = match (map.cell_at(from), map.cell_at(to)) {
+        (Some(from_cell), Some(to_cell)) => (from_cell, to_cell),
+        (None, _) | (_, None) => return false,
+    };
 
     let along_x = axis_walk(from.x, to.x, from_cell.x, to_cell.x);
     let along_y = axis_walk(from.y, to.y, from_cell.y, to_cell.y);
@@ -92,7 +102,7 @@ pub fn is_straight_way_clear(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> bool 
             x: along_x.cell_after(steps_x),
             y: along_y.cell_after(steps_y),
         };
-        if !map.is_passable(cell) {
+        if cell != to_cell && !map.is_passable(cell) {
             return false;
         }
     }

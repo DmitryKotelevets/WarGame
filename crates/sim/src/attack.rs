@@ -31,8 +31,9 @@
 //! По приказу `Attack` юнит поворачивается и к такому врагу, но молчит
 //! и ждёт, пока тот отойдёт. Сам он не отъезжает.
 //!
-//! Дальность меряется между центрами по прямой, стены не мешают: линия
-//! огня это шаг 8.6.
+//! Дальность меряется между центрами по прямой. Врага за стеной прямое
+//! оружие не достаёт (`line_of_fire.rs`): сам юнит его целью не берёт,
+//! а по приказу `Attack` едет к нему, пока не увидит.
 //!
 //! Цель хранится номером (`UnitId`), а не ссылкой: погибшего хранилище
 //! просто не найдёт. Чтобы понять, где цель, юнит смотрит на неё каждый
@@ -43,7 +44,8 @@
 //! потом они применяются.
 
 use crate::fixed::Fixed;
-use crate::game_data::GameData;
+use crate::game_data::{GameData, WeaponStats};
+use crate::line_of_fire::can_fire_at;
 use crate::path_queue::PathRequest;
 use crate::pursuit::{Pursuit, choose_pursuit, stop_distance};
 use crate::spatial_grid::SpatialGrid;
@@ -70,7 +72,7 @@ enum Decision {
         target: UnitId,
         reason: AttackReason,
     },
-    /// Цель далеко: ехать к этой точке, состояние прежнее.
+    /// Цель далеко или за стеной: ехать к этой точке, состояние прежнее.
     Chase(Vec2Fixed),
     /// Ехать к врагу самому, без приказа, по прямой.
     Pursue { pursuit: Pursuit, post: Vec2Fixed },
@@ -191,12 +193,12 @@ fn decide(
         UnitState::Attacking { target, reason } => {
             let when_calm = match reason {
                 AttackReason::Ordered => {
-                    let range = weapon_range(world, unit.kind);
-                    let (enemy, range) = match (world.units.get(target), range) {
-                        (Some(enemy), Some(range)) => (enemy, range),
+                    let weapon = world.game_data.weapon_of(unit.kind);
+                    let (enemy, weapon) = match (world.units.get(target), weapon) {
+                        (Some(enemy), Some(weapon)) => (enemy, weapon),
                         (None, _) | (_, None) => return Some(Decision::Stand),
                     };
-                    return decide_chase(world, unit, enemy, range, is_waiting);
+                    return decide_chase(world, unit, enemy, weapon, is_waiting);
                 }
                 AttackReason::OnTheMove { goal } => Decision::Resume(goal),
                 AttackReason::OnGuard { post } => {
@@ -287,9 +289,13 @@ fn continue_on_guard(
 
 /// Подъехал ли юнит к живой цели так, что пора встать и стрелять.
 fn is_close_enough_to_stop(world: &World, unit: &Unit, target: UnitId) -> bool {
-    match (world.units.get(target), weapon_range(world, unit.kind)) {
-        (Some(target), Some(range)) => {
-            (target.position - unit.position).length() <= stop_distance(range)
+    match (
+        world.units.get(target),
+        world.game_data.weapon_of(unit.kind),
+    ) {
+        (Some(target), Some(weapon)) => {
+            (target.position - unit.position).length() <= stop_distance(weapon.range)
+                && can_fire_at(&world.map, weapon, unit.position, target.position)
         }
         // Оружие могла убрать правка параметров посреди погони.
         (_, None) => false,
@@ -302,16 +308,18 @@ fn decide_chase(
     world: &World,
     unit: &Unit,
     enemy: &Unit,
-    range: Fixed,
+    weapon: &WeaponStats,
     is_waiting: bool,
 ) -> Option<Decision> {
     let is_chasing = is_waiting || !unit.path.is_empty();
     let stop_distance = if is_chasing {
-        stop_distance(range)
+        stop_distance(weapon.range)
     } else {
-        range
+        weapon.range
     };
-    if (enemy.position - unit.position).length() <= stop_distance {
+    if (enemy.position - unit.position).length() <= stop_distance
+        && can_fire_at(&world.map, weapon, unit.position, enemy.position)
+    {
         return Some(Decision::Aim {
             target: enemy.id,
             reason: AttackReason::Ordered,

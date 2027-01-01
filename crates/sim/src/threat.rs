@@ -14,7 +14,8 @@
 //! тоже не важен: поворот это не езда и не огонь.
 //!
 //! Враг не в счёт, если лоб от него не спасает: урон в лоб такой же, как
-//! в слабую сторону. Поэтому пехота и техника без брони к угрозе
+//! в слабую сторону. Или если между ними стена (`line_of_fire.rs`): выстрелить
+//! он не может. Поэтому пехота и техника без брони к угрозе
 //! не поворачиваются никогда.
 //!
 //! Угрозу танк выбирает раз в несколько тиков, как цель, а поворачивается
@@ -27,6 +28,7 @@ use crate::armor::damage_through;
 use crate::facing::wanted_facing;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
+use crate::line_of_fire::can_fire_at;
 use crate::spatial_grid::SpatialGrid;
 use crate::target_choice::{capped_ratio, closeness, is_thinking};
 use crate::turning::turn_towards;
@@ -159,7 +161,8 @@ fn choose_threat(
             Some((_, best_danger)) => danger > best_danger,
             None => true,
         };
-        if is_worse {
+        // Линия огня проверяется последней: это самая долгая проверка.
+        if is_worse && can_fire_at(&world.map, weapon, enemy.position, unit.position) {
             best = Some((id, danger));
         }
     }

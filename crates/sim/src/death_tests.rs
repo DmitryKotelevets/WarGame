@@ -146,7 +146,8 @@ fn guard_takes_the_next_enemy_after_a_kill() {
     let mut world = world_with_unarmed(UnitKind::Vehicle);
     let guard = world.create_unit(point(40, 40), UnitKind::Infantry, Side::First);
     let near = world.create_unit(point(45, 40), UnitKind::Vehicle, Side::Second);
-    let far = world.create_unit(point(60, 40), UnitKind::Vehicle, Side::Second);
+    // В стороне: прямо за первым его закрыл бы остов.
+    let far = world.create_unit(point(60, 30), UnitKind::Vehicle, Side::Second);
     set_health(&mut world, near, 5);
     step_until_dead(&mut world, near);
     for _ in 0..THINK_PERIOD_TICKS {

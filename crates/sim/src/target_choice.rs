@@ -12,7 +12,8 @@
 //!   в секундах. Поэтому раненый выгоднее целого. Урон берётся по той
 //!   стороне, которой враг сейчас повёрнут (`armor.rs`), поэтому
 //!   подставивший борт выгоднее стоящего лбом. Кому урона нет совсем,
-//!   тот не цель. Как и тот, кто ближе наименьшей дальности оружия;
+//!   тот не цель. Как и тот, кто ближе наименьшей дальности оружия
+//!   или закрыт от прямого выстрела стеной (`line_of_fire.rs`);
 //! - близость: от 1 вплотную до 1/2 на краю дальности;
 //! - врага, которого и так добивают свои, оценка вдвое меньше;
 //! - у нынешней цели оценка на четверть больше: иначе юнит метался бы
@@ -29,6 +30,7 @@ use crate::armor::expected_damage;
 use crate::avoidance::slot_of;
 use crate::fixed::{FRACTION_BITS, Fixed};
 use crate::game_data::WeaponStats;
+use crate::line_of_fire::can_fire_at;
 use crate::spatial_grid::SpatialGrid;
 use crate::threat::threat_of;
 use crate::tick::Tick;
@@ -143,7 +145,8 @@ pub fn choose_target(
             Some((_, best_score)) => enemy_score > best_score,
             None => true,
         };
-        if is_better {
+        // Линия огня проверяется последней: это самая долгая проверка.
+        if is_better && can_fire_at(&world.map, &weapon, unit.position, enemy.position) {
             best = Some((id, enemy_score));
         }
     }

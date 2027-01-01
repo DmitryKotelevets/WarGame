@@ -1,8 +1,9 @@
 //! Выстрелы: кто из атакующих стреляет в этом тике и чем.
 //!
 //! Стреляет юнит, у которого есть цель, если она на дальности, оружие
-//! заряжено и ствол (`Unit::aim`) смотрит почти на неё. Кого атаковать,
-//! решает `attack.rs`, ствол поворачивает `turret.rs`.
+//! заряжено, ствол (`Unit::aim`) смотрит почти на неё и её не закрывает
+//! стена (`line_of_fire.rs`). Кого атаковать, решает `attack.rs`, ствол
+//! поворачивает `turret.rs`.
 //!
 //! На ходу стреляет только тот, у кого есть башня. Точность на ходу та же:
 //! у пушки разброса нет вовсе.
@@ -28,6 +29,7 @@ use crate::armor::{flight_to, strike};
 use crate::damage::apply_hits;
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::fixed::Fixed;
+use crate::line_of_fire::can_fire_at;
 use crate::lobbed::{Launch, launch};
 use crate::rng::Rng;
 use crate::shell::Shell;
@@ -138,6 +140,10 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     if let Some(direction) = to_target.normalize()
         && unit.aim.dot(direction) < fire_cone_cos()
     {
+        return None;
+    }
+    // Цель зашла за стену, а новую юнит выберет, когда будет думать.
+    if !can_fire_at(&world.map, weapon, unit.position, target.position) {
         return None;
     }
 

@@ -9,8 +9,9 @@
 //! снаряд перепрыгивал бы юнитов. Юнит за тик сдвигается на долю метра,
 //! и на время проверки он считается неподвижным.
 //!
-//! Свои и стены снаряд пока не задерживают: юниты не умеют искать линию
-//! огня и без конца стреляли бы в стену (шаг 8.6). Высоты у полёта тоже нет.
+//! В стене и в остове прямой снаряд гаснет без урона и без события. За краем
+//! карты тоже: там никого нет. Свои снаряд пока не задерживают. Высоты
+//! у полёта нет.
 //!
 //! Навесной снаряд (`Shell::lob`) летит в точку и по дороге никого не задевает.
 //! Двигается он здесь же, а взрыв это `lobbed.rs`.
@@ -24,8 +25,10 @@ use crate::event::{Exploded, Hit, WorldEvent};
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
 use crate::lobbed::{Lob, explode};
+use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
-use crate::unit::{Side, UNIT_RADIUS, UnitId};
+use crate::straight_way::is_clear_between_ends;
+use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
 
@@ -139,7 +142,7 @@ pub fn move_shells(world: &mut World, grid: &SpatialGrid) {
             });
             continue;
         }
-        if shell.ticks_left > 1 {
+        if shell.ticks_left > 1 && is_step_clear(&world.map, shell) {
             flying.push(one_step_further(shell));
         }
     }
@@ -161,15 +164,48 @@ fn one_step_further(shell: &Shell) -> Shell {
     }
 }
 
+/// Не врезался ли снаряд за этот тик в стену или остов и не покинул ли
+/// карту.
+///
+/// Закрытую клетку, из которой снаряд начал тик, он проходит: там стоит
+/// стрелок, под которым появился остов. В чужую закрытую клетку снаряд
+/// войти не может, он погас бы в ней тиком раньше.
+fn is_step_clear(map: &Map, shell: &Shell) -> bool {
+    let end = shell.position + shell.step;
+    let end_cell = match map.cell_at(end) {
+        Some(cell) => cell,
+        None => return false,
+    };
+    let is_end_open = map.is_passable(end_cell) || map.cell_at(shell.position) == Some(end_cell);
+    is_end_open && is_clear_between_ends(map, shell.position, end)
+}
+
+/// Долетает ли снаряд до точки `contact`, где он коснётся врага, стоящего
+/// в `target`, или по дороге есть стена.
+///
+/// Клетка касания не бывает закрытой, кроме клетки самого врага: под ним мог
+/// появиться остов. Иначе это стена, к которой враг прижался с той стороны.
+fn is_contact_clear(map: &Map, shell: &Shell, contact: Vec2Fixed, target: Vec2Fixed) -> bool {
+    let contact_cell = match map.cell_at(contact) {
+        Some(cell) => cell,
+        None => return false,
+    };
+    let is_contact_open = map.is_passable(contact_cell)
+        || map.cell_at(target) == Some(contact_cell)
+        || map.cell_at(shell.position) == Some(contact_cell);
+    is_contact_open && is_clear_between_ends(map, shell.position, contact)
+}
+
 /// Первый враг на пути снаряда за этот тик и точка касания. Если двух снаряд касается
-/// одновременно, это враг с меньшим номером.
+/// одновременно, это враг с меньшим номером. `None` и тогда, когда врага
+/// закрыла стена: остальные ещё дальше, за той же стеной.
 fn first_hit(world: &World, grid: &SpatialGrid, shell: &Shell) -> Option<(UnitId, Vec2Fixed)> {
     // Круг, в который помещается весь отрезок вместе с юнитами, которых он
     // может коснуться. Сотая доля сверху закрывает округление длины.
     let half_step = shell.step.scale(Fixed::from_ratio(1, 2));
     let search_radius = half_step.length() + UNIT_RADIUS + Fixed::from_ratio(1, 100);
 
-    let mut first: Option<(UnitId, Fixed)> = None;
+    let mut first: Option<(&Unit, Fixed)> = None;
     // Соседи идут по порядку номеров: при равенстве остаётся первый.
     for id in grid.units_in_radius(shell.position + half_step, search_radius) {
         let unit = match world.units.get(id) {
@@ -188,11 +224,15 @@ fn first_hit(world: &World, grid: &SpatialGrid, shell: &Shell) -> Option<(UnitId
             None => true,
         };
         if is_closer {
-            first = Some((id, distance));
+            first = Some((unit, distance));
         }
     }
-    let (id, distance) = first?;
-    Some((id, shell.position + direction_of(shell).scale(distance)))
+    let (unit, distance) = first?;
+    let contact = shell.position + direction_of(shell).scale(distance);
+    if !is_contact_clear(&world.map, shell, contact, unit.position) {
+        return None;
+    }
+    Some((unit.id, contact))
 }
 
 /// Куда летит снаряд: вектор длины 1.
@@ -229,7 +269,6 @@ fn distance_to_circle(shell: &Shell, center: Vec2Fixed, radius: Fixed) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{CellCoord, Map};
     use crate::unit::UnitKind;
     use proptest::prelude::*;
 
@@ -338,11 +377,8 @@ mod tests {
     }
 
     #[test]
-    fn friends_and_walls_do_not_stop_the_shell() {
-        let mut map = Map::new(64, 64);
-        map.set_passable(CellCoord { x: 6, y: 5 }, false);
-        let mut world = World::new(0, map);
-        world.shells.push(shell_at(10, 10));
+    fn friends_do_not_stop_the_shell() {
+        let mut world = world_with_shell();
         infantry(&mut world, point(12, 10), Side::First);
         let enemy = infantry(&mut world, point(17, 10), Side::Second);
         fly(&mut world);

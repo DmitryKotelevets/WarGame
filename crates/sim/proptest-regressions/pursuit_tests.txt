@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5eec477e51cf5c9d50982c5b06f78ec6dbd1456c06df3fbdebc519cad70ef176 # shrinks to walls = [], guards = [(4, 4, false, false)], enemies = [(4, 4)], walks = []

@@ -18,11 +18,13 @@
 //!
 //! Только по прямой. С обычным поиском пути юнит мог бы пойти в обход
 //! стены, выйти за предел, вернуться на пост и начать сначала. Зато
-//! за угол он не заглянет.
+//! за угол он не заглянет. И только туда, откуда врага видно: иначе юнит
+//! упёрся бы в стену, за которой тот стоит, и ждал бы там зря.
 
 use crate::armor::expected_damage;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
+use crate::line_of_fire::can_fire_at;
 use crate::movement::skip_clearance;
 use crate::spatial_grid::SpatialGrid;
 use crate::stance::Stance;
@@ -105,8 +107,10 @@ pub fn choose_pursuit(
             continue;
         }
         let point = nearest_allowed_point(post, enemy.position, limit);
-        // Дорога проверяется последней: это самая долгая проверка.
-        if is_wide_way_clear(&world.map, unit.position, point, skip_clearance()) {
+        // Дорога и линия огня проверяются последними: это самые долгие проверки.
+        if is_wide_way_clear(&world.map, unit.position, point, skip_clearance())
+            && can_fire_at(&world.map, weapon, point, enemy.position)
+        {
             best = Some((Pursuit { target: id, point }, distance));
         }
     }

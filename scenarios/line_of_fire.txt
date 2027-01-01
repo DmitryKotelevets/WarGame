@@ -1,0 +1,30 @@
+# Линия огня (шаг 8.6.1): прямой выстрел стена останавливает, навесной нет.
+#   Сцена 1, слева: танк и гаубица стоят рядом, в 30 м от них за длинной
+#   стеной танк врага. Наш танк достаёт по дальности, но молчит, а гаубица
+#   бьёт поверх стены и убивает.
+#   Сцена 2, справа: танку приказано атаковать пехотинца за стеной. Он объезжает
+#   её, останавливается, как только видит цель, и убивает её.
+# Враги не стреляют и стоят на месте: смотреть надо на наших.
+# Сцены далеко друг от друга: до чужого врага никто не достаёт.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/line_of_fire.txt
+# В окне: cargo run -p client -- scenarios/line_of_fire.txt
+
+seed 1
+ticks 1800
+map maps/field_big.txt
+armor
+
+# Сцена 1.
+unit 46 26 vehicle first      # 0
+unit 52 26 artillery first    # 1
+unit 49 56 vehicle second     # 2
+
+# Сцена 2.
+unit 124 110 vehicle first    # 3
+unit 104 110 infantry second  # 4
+
+at 0 stance hold_position 0 1
+at 0 stance hold_fire 2 4
+at 0 attack 4 3

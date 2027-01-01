@@ -22,6 +22,8 @@ mod battle_tests;
 #[cfg(test)]
 mod determinism;
 pub mod files;
+#[cfg(test)]
+mod line_of_fire_tests;
 pub mod parse;
 pub mod replay;
 pub mod run;
