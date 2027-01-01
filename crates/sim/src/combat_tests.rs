@@ -9,6 +9,7 @@ use crate::event::{Hit, Shot, WorldEvent};
 use crate::firing::fire_weapons;
 use crate::fixed::Fixed;
 use crate::map::Map;
+use crate::spatial_grid::SpatialGrid;
 use crate::unit::{AttackReason, Side, UnitId, UnitKind, UnitState};
 use crate::vec2::Vec2Fixed;
 use crate::world::World;
@@ -57,6 +58,12 @@ fn hits(world: &World) -> Vec<Hit> {
     hits
 }
 
+/// Выстрелы без остальных систем тика.
+fn fire(world: &mut World) {
+    let grid = SpatialGrid::build(&world.map, &world.units);
+    fire_weapons(world, &grid);
+}
+
 /// Выстрелы последнего тика.
 fn shots(world: &World) -> Vec<Shot> {
     let mut shots = Vec::new();
@@ -80,7 +87,7 @@ fn rifle_hits(distance: i32, count: u32) -> u32 {
     for _ in 0..count {
         world.units.get_mut(shooter).expect("есть").reload_left = 0;
         world.events.clear();
-        fire_weapons(&mut world);
+        fire(&mut world);
         assert_eq!(shots(&world).len(), 1);
         hit_count += u32::try_from(hits(&world).len()).expect("не больше одного");
     }
@@ -93,7 +100,7 @@ fn shell_takes_health_from_whom_it_hits_not_from_the_target() {
     let in_the_way = world.create_unit(point(35, 60), UnitKind::Infantry, Side::Second);
     world.units.get_mut(in_the_way).expect("есть").health = 40;
     world.game_data.weapons[1].damage = 15;
-    fire_weapons(&mut world);
+    fire(&mut world);
     world.units.get_mut(shooter).expect("есть").stand_here();
 
     // Правка файла в полёте на летящий снаряд не действует.
@@ -131,7 +138,7 @@ fn rifle_always_hits_point_blank_and_half_the_time_at_the_edge() {
 fn rifle_takes_health_only_from_its_target() {
     let (mut world, shooter, target) = duel(0, UnitKind::Infantry, point(20, 60));
     let bystander = world.create_unit(point(21, 60), UnitKind::Infantry, Side::Second);
-    fire_weapons(&mut world);
+    fire(&mut world);
     assert_eq!(health(&world, target), 295);
     assert_eq!(health(&world, bystander), 40);
     let expected = Hit {
@@ -161,7 +168,7 @@ fn only_a_rifle_shot_takes_a_random_number() {
         for _ in 0..numbers {
             expected.next_u64();
         }
-        fire_weapons(&mut world);
+        fire(&mut world);
         assert_eq!(world.rng, expected, "{kind:?}, перезарядка {reload_left}");
     }
 }
@@ -231,7 +238,7 @@ fn rifle_miss_is_a_shot_without_a_hit() {
         world.units.get_mut(shooter).expect("есть").reload_left = 0;
         world.events.clear();
         let health_before = health(&world, target);
-        fire_weapons(&mut world);
+        fire(&mut world);
         assert_eq!(shots(&world).len(), 1);
         if hits(&world).is_empty() {
             misses += 1;

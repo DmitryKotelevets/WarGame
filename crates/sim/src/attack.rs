@@ -33,7 +33,10 @@
 //!
 //! Дальность меряется между центрами по прямой. Врага за стеной прямое
 //! оружие не достаёт (`line_of_fire.rs`): сам юнит его целью не берёт,
-//! а по приказу `Attack` едет к нему, пока не увидит.
+//! а по приказу `Attack` едет к нему, пока не увидит. Так же мешает
+//! стоящий свой (`friends_in_line.rs`): юнит едет, пока тот не перестанет
+//! закрывать врага. Гаубица из-за своих не едет, а стоит и ждёт: им опасно
+//! место взрыва, а оно от переезда не изменится.
 //!
 //! Цель хранится номером (`UnitId`), а не ссылкой: погибшего хранилище
 //! просто не найдёт. Чтобы понять, где цель, юнит смотрит на неё каждый
@@ -44,6 +47,7 @@
 //! потом они применяются.
 
 use crate::fixed::Fixed;
+use crate::friends_in_line::{Friends, is_shot_clear_of_friends};
 use crate::game_data::{GameData, WeaponStats};
 use crate::line_of_fire::can_fire_at;
 use crate::path_queue::PathRequest;
@@ -72,7 +76,7 @@ enum Decision {
         target: UnitId,
         reason: AttackReason,
     },
-    /// Цель далеко или за стеной: ехать к этой точке, состояние прежнее.
+    /// Цель далеко, за стеной или за стоящим своим: ехать к этой точке, состояние прежнее.
     Chase(Vec2Fixed),
     /// Ехать к врагу самому, без приказа, по прямой.
     Pursue { pursuit: Pursuit, post: Vec2Fixed },
@@ -198,7 +202,7 @@ fn decide(
                         (Some(enemy), Some(weapon)) => (enemy, weapon),
                         (None, _) | (_, None) => return Some(Decision::Stand),
                     };
-                    return decide_chase(world, unit, enemy, weapon, is_waiting);
+                    return decide_chase(world, grid, unit, enemy, weapon, is_waiting);
                 }
                 AttackReason::OnTheMove { goal } => Decision::Resume(goal),
                 AttackReason::OnGuard { post } => {
@@ -212,7 +216,7 @@ fn decide(
                             None => Some(calm),
                         };
                     }
-                    return continue_on_guard(world, unit, target, post);
+                    return continue_on_guard(world, grid, unit, target, post);
                 }
             };
             if !may_open_fire {
@@ -251,7 +255,7 @@ fn choose_on_guard(
     let reason = AttackReason::OnGuard { post };
     let in_range = choose_target(world, grid, aimed, unit);
     if let Some(target) = in_range
-        && (unit.path.is_empty() || is_close_enough_to_stop(world, unit, target))
+        && (unit.path.is_empty() || is_close_enough_to_stop(world, grid, unit, target))
     {
         return Some(Decision::Aim { target, reason });
     }
@@ -266,6 +270,7 @@ fn choose_on_guard(
 /// смотрит, не пора ли встать.
 fn continue_on_guard(
     world: &World,
+    grid: &SpatialGrid,
     unit: &Unit,
     target: UnitId,
     post: Vec2Fixed,
@@ -281,21 +286,21 @@ fn continue_on_guard(
     if !is_straight_way_clear(&world.map, unit.position, end) {
         return Some(Decision::Calm { post });
     }
-    if world.units.get(target).is_some() && is_close_enough_to_stop(world, unit, target) {
+    if world.units.get(target).is_some() && is_close_enough_to_stop(world, grid, unit, target) {
         return Some(Decision::Aim { target, reason });
     }
     None
 }
 
 /// Подъехал ли юнит к живой цели так, что пора встать и стрелять.
-fn is_close_enough_to_stop(world: &World, unit: &Unit, target: UnitId) -> bool {
+fn is_close_enough_to_stop(world: &World, grid: &SpatialGrid, unit: &Unit, target: UnitId) -> bool {
     match (
         world.units.get(target),
         world.game_data.weapon_of(unit.kind),
     ) {
         (Some(target), Some(weapon)) => {
             (target.position - unit.position).length() <= stop_distance(weapon.range)
-                && can_fire_at(&world.map, weapon, unit.position, target.position)
+                && is_good_place(world, grid, unit, weapon, target.position)
         }
         // Оружие могла убрать правка параметров посреди погони.
         (_, None) => false,
@@ -303,9 +308,26 @@ fn is_close_enough_to_stop(world: &World, unit: &Unit, target: UnitId) -> bool {
     }
 }
 
+/// Стоит ли стрелять отсюда по цели в `to`, если дальности хватает. Если нет,
+/// ехать дальше полезно: за стеной или за спиной своего место плохое.
+fn is_good_place(
+    world: &World,
+    grid: &SpatialGrid,
+    unit: &Unit,
+    weapon: &WeaponStats,
+    to: Vec2Fixed,
+) -> bool {
+    if !can_fire_at(&world.map, weapon, unit.position, to) {
+        return false;
+    }
+    weapon.lob.is_some()
+        || is_shot_clear_of_friends(world, grid, unit, weapon, to, Friends::Standing)
+}
+
 /// Решение для юнита, которому приказано атаковать именно `enemy`.
 fn decide_chase(
     world: &World,
+    grid: &SpatialGrid,
     unit: &Unit,
     enemy: &Unit,
     weapon: &WeaponStats,
@@ -318,7 +340,7 @@ fn decide_chase(
         weapon.range
     };
     if (enemy.position - unit.position).length() <= stop_distance
-        && can_fire_at(&world.map, weapon, unit.position, enemy.position)
+        && is_good_place(world, grid, unit, weapon, enemy.position)
     {
         return Some(Decision::Aim {
             target: enemy.id,

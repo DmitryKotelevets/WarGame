@@ -260,7 +260,7 @@ mod tests {
         // Эталон `battle.txt` из `scenario/src/determinism.rs`.
         assert_eq!(
             world_hash(&state),
-            WorldHash::from_raw(0x6e62_0f00_6978_a4f0)
+            WorldHash::from_raw(0x1e6f_b66a_40df_9c94)
         );
     }
 

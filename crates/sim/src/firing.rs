@@ -1,8 +1,9 @@
 //! Выстрелы: кто из атакующих стреляет в этом тике и чем.
 //!
 //! Стреляет юнит, у которого есть цель, если она на дальности, оружие
-//! заряжено, ствол (`Unit::aim`) смотрит почти на неё и её не закрывает
-//! стена (`line_of_fire.rs`). Кого атаковать, решает `attack.rs`, ствол
+//! заряжено, ствол (`Unit::aim`) смотрит почти на неё, её не закрывает
+//! стена (`line_of_fire.rs`) и выстрел не заденет своих
+//! (`friends_in_line.rs`). Кого атаковать, решает `attack.rs`, ствол
 //! поворачивает `turret.rs`.
 //!
 //! На ходу стреляет только тот, у кого есть башня. Точность на ходу та же:
@@ -29,10 +30,12 @@ use crate::armor::{flight_to, strike};
 use crate::damage::apply_hits;
 use crate::event::{Hit, Shot, WorldEvent};
 use crate::fixed::Fixed;
+use crate::friends_in_line::{Friends, is_shot_clear_of_friends};
 use crate::line_of_fire::can_fire_at;
 use crate::lobbed::{Launch, launch};
 use crate::rng::Rng;
 use crate::shell::Shell;
+use crate::spatial_grid::SpatialGrid;
 use crate::target_choice::closeness;
 use crate::unit::{Unit, UnitState};
 use crate::vec2::Vec2Fixed;
@@ -60,7 +63,9 @@ enum Fired {
 /// Система: перезаряжает оружие и стреляет.
 ///
 /// События ложатся так: сначала все выстрелы тика, потом попадания винтовок.
-pub fn fire_weapons(world: &mut World) {
+///
+/// `grid` должна быть построена из нынешних позиций юнитов.
+pub fn fire_weapons(world: &mut World, grid: &SpatialGrid) {
     for unit in world.units.iter_mut() {
         if unit.reload_left > 0 {
             unit.reload_left -= 1;
@@ -71,7 +76,7 @@ pub fn fire_weapons(world: &mut World) {
     // одновременно. Снаряды ложатся в список по порядку номеров юнитов.
     let mut shots: Vec<(Shot, Fired)> = Vec::new();
     for unit in world.units.iter() {
-        if let Some(shot) = shot_of(world, unit) {
+        if let Some(shot) = shot_of(world, grid, unit) {
             shots.push(shot);
         }
     }
@@ -112,7 +117,7 @@ fn happens(rng: &mut Rng, chance: Fixed) -> bool {
 }
 
 /// Выстрел юнита в этом тике. `None`: не стреляет.
-fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
+fn shot_of(world: &World, grid: &SpatialGrid, unit: &Unit) -> Option<(Shot, Fired)> {
     if unit.reload_left > 0 || !unit.is_gun_working() {
         return None;
     }
@@ -144,6 +149,16 @@ fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
     }
     // Цель зашла за стену, а новую юнит выберет, когда будет думать.
     if !can_fire_at(&world.map, weapon, unit.position, target.position) {
+        return None;
+    }
+    // Гаубице важно, куда снаряд упадёт, а прямому оружию, кто стоит
+    // на линии до самой цели.
+    let point = match (weapon.lob, weapon.shell_speed) {
+        (Some(_), Some(speed)) => lead_point(unit.position, target, speed),
+        (Some(_), None) | (None, _) => target.position,
+    };
+    // Проверка последняя: она самая долгая.
+    if !is_shot_clear_of_friends(world, grid, unit, weapon, point, Friends::All) {
         return None;
     }
 
@@ -256,6 +271,12 @@ mod tests {
         (world, shooter, target)
     }
 
+    /// Выстрелы без остальных систем тика.
+    fn fire(world: &mut World) {
+        let grid = SpatialGrid::build(&world.map, &world.units);
+        fire_weapons(world, &grid);
+    }
+
     /// Номера тиков из первых `count`, в которых появился снаряд.
     fn shot_ticks(world: &mut World, count: u32) -> Vec<u32> {
         let full_reload = world.game_data.reload_ticks_of(UnitKind::Vehicle);
@@ -294,7 +315,7 @@ mod tests {
     #[test]
     fn shell_starts_at_the_shooter_and_flies_one_and_a_half_ranges() {
         let (mut world, shooter, _) = duel(UnitKind::Vehicle, point(50, 60));
-        fire_weapons(&mut world);
+        fire(&mut world);
         let expected = Shell {
             position: point(20, 60),
             step: point(4, 0),
@@ -314,7 +335,7 @@ mod tests {
         let fires = |change: fn(&mut World, UnitId, UnitId)| {
             let (mut world, shooter, target) = duel(UnitKind::Vehicle, point(50, 60));
             change(&mut world, shooter, target);
-            fire_weapons(&mut world);
+            fire(&mut world);
             !world.shells.is_empty()
         };
         assert!(fires(|_, _, _| {}));

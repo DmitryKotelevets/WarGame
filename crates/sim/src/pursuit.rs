@@ -19,10 +19,13 @@
 //! Только по прямой. С обычным поиском пути юнит мог бы пойти в обход
 //! стены, выйти за предел, вернуться на пост и начать сначала. Зато
 //! за угол он не заглянет. И только туда, откуда врага видно: иначе юнит
-//! упёрся бы в стену, за которой тот стоит, и ждал бы там зря.
+//! упёрся бы в стену, за которой тот стоит, и ждал бы там зря. То же
+//! со стоящими своими (`friends_in_line.rs`): задний ряд выходит вперёд,
+//! только если оттуда сможет стрелять.
 
 use crate::armor::expected_damage;
 use crate::fixed::Fixed;
+use crate::friends_in_line::{Friends, danger_margin, friends_around, is_clear_of_friends};
 use crate::game_data::GameData;
 use crate::line_of_fire::can_fire_at;
 use crate::movement::skip_clearance;
@@ -79,9 +82,19 @@ pub fn choose_pursuit(
     let limit = chase_limit(&world.game_data, unit.stance)?;
     let weapon = world.game_data.weapon_of(unit.kind)?;
 
+    let reach = limit + stop_distance(weapon.range);
+    let friends = friends_around(
+        world,
+        grid,
+        unit,
+        post,
+        reach + danger_margin(weapon),
+        Friends::Standing,
+    );
+
     let mut best: Option<(Pursuit, Fixed)> = None;
     // Соседи идут по порядку номеров: при равенстве остаётся первый.
-    for id in grid.units_in_radius(post, limit + stop_distance(weapon.range)) {
+    for id in grid.units_in_radius(post, reach) {
         let enemy = match world.units.get(id) {
             Some(enemy) => enemy,
             None => panic!("choose_pursuit: {id:?} is not in the world: the grid is stale"),
@@ -99,6 +112,11 @@ pub fn choose_pursuit(
         if distance < weapon.min_range() {
             continue;
         }
+        // Навесом он и так достаёт, а молчит из-за своих рядом с врагом.
+        // Подъезжать незачем: их надо ждать.
+        if weapon.lob.is_some() && distance <= stop_distance(weapon.range) {
+            continue;
+        }
         let is_nearer = match &best {
             Some((_, best_distance)) => distance < *best_distance,
             None => true,
@@ -107,9 +125,10 @@ pub fn choose_pursuit(
             continue;
         }
         let point = nearest_allowed_point(post, enemy.position, limit);
-        // Дорога и линия огня проверяются последними: это самые долгие проверки.
+        // Дорога, стены и свои проверяются последними: это самые долгие проверки.
         if is_wide_way_clear(&world.map, unit.position, point, skip_clearance())
             && can_fire_at(&world.map, weapon, point, enemy.position)
+            && is_clear_of_friends(&friends, weapon, point, enemy.position)
         {
             best = Some((Pursuit { target: id, point }, distance));
         }

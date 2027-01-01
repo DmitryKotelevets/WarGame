@@ -52,11 +52,16 @@ pub struct Launch {
     pub lob: LobStats,
 }
 
+/// Радиус круга, в который ляжет снаряд, если стрелять на `distance`.
+/// Круг растёт с расстоянием: `scatter` это его радиус на полной дальности.
+pub fn scatter_radius(lob: &LobStats, distance: Fixed, range: Fixed) -> Fixed {
+    lob.scatter * distance / range
+}
+
 /// Снаряд этого выстрела. Берёт из `rng` случайную точку падения.
 pub fn launch(rng: &mut Rng, shot: &Launch) -> Shell {
-    // Круг растёт с расстоянием: `scatter` это его радиус на полной дальности.
     let distance = (shot.aim - shot.from).length();
-    let radius = shot.lob.scatter * distance / shot.range;
+    let radius = scatter_radius(&shot.lob, distance, shot.range);
     let landing = shot.aim + random_in_circle(rng).scale(radius);
 
     let path = landing - shot.from;

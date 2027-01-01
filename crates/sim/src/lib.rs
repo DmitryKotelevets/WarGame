@@ -41,6 +41,9 @@ pub mod firing;
 pub mod fixed;
 pub mod fixed_sqrt;
 pub mod formation;
+pub mod friends_in_line;
+#[cfg(test)]
+mod friends_in_line_tests;
 pub mod game_data;
 pub mod group_request;
 pub mod group_search;
@@ -104,7 +107,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 37;
+pub const SIM_VERSION: u32 = 38;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

@@ -23,6 +23,8 @@ mod battle_tests;
 mod determinism;
 pub mod files;
 #[cfg(test)]
+mod friends_in_line_tests;
+#[cfg(test)]
 mod line_of_fire_tests;
 pub mod parse;
 pub mod replay;

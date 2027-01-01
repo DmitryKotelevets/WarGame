@@ -13,7 +13,8 @@
 //!   стороне, которой враг сейчас повёрнут (`armor.rs`), поэтому
 //!   подставивший борт выгоднее стоящего лбом. Кому урона нет совсем,
 //!   тот не цель. Как и тот, кто ближе наименьшей дальности оружия
-//!   или закрыт от прямого выстрела стеной (`line_of_fire.rs`);
+//!   или закрыт от прямого выстрела стеной (`line_of_fire.rs`). Или если
+//!   выстрел заденет стоящего своего (`friends_in_line.rs`);
 //! - близость: от 1 вплотную до 1/2 на краю дальности;
 //! - врага, которого и так добивают свои, оценка вдвое меньше;
 //! - у нынешней цели оценка на четверть больше: иначе юнит метался бы
@@ -29,6 +30,7 @@ use crate::TICKS_PER_SECOND;
 use crate::armor::expected_damage;
 use crate::avoidance::slot_of;
 use crate::fixed::{FRACTION_BITS, Fixed};
+use crate::friends_in_line::{Friends, danger_margin, friends_around, is_clear_of_friends};
 use crate::game_data::WeaponStats;
 use crate::line_of_fire::can_fire_at;
 use crate::spatial_grid::SpatialGrid;
@@ -105,6 +107,15 @@ pub fn choose_target(
     let weapon = world.game_data.weapon_of(unit.kind)?;
     let current = aimed_target(unit);
 
+    let friends = friends_around(
+        world,
+        grid,
+        unit,
+        unit.position,
+        weapon.range + danger_margin(weapon),
+        Friends::Standing,
+    );
+
     let mut best: Option<(UnitId, Fixed)> = None;
     // Соседи идут по порядку номеров: при равенстве остаётся первый.
     for id in grid.units_in_radius(unit.position, weapon.range) {
@@ -145,8 +156,12 @@ pub fn choose_target(
             Some((_, best_score)) => enemy_score > best_score,
             None => true,
         };
-        // Линия огня проверяется последней: это самая долгая проверка.
-        if is_better && can_fire_at(&world.map, &weapon, unit.position, enemy.position) {
+        // Стены и свои проверяются последними: это самые долгие проверки.
+        let (from, to) = (unit.position, enemy.position);
+        if is_better
+            && can_fire_at(&world.map, &weapon, from, to)
+            && is_clear_of_friends(&friends, &weapon, from, to)
+        {
             best = Some((id, enemy_score));
         }
     }

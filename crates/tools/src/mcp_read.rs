@@ -281,11 +281,11 @@ mod tests {
         let mut state = state_with("scenarios/battle.txt", 2700);
         let text = events_of(&state, 2700);
         assert!(
-            text.starts_with("ticks 0 to 2699: shots 69, hits 41, died 14\n  tick 117: unit "),
+            text.starts_with("ticks 0 to 2699: shots 73, hits 42, died 14\n  tick 117: unit "),
             "{text}"
         );
         // Первая строка итог, дальше по строке на событие.
-        assert_eq!(text.lines().count(), 1 + 69 + 41 + 14);
+        assert_eq!(text.lines().count(), 1 + 73 + 42 + 14);
 
         // Журнал не зависит от того, какими порциями шёл прогон.
         load_scenario(&mut state, &json!({ "path": "scenarios/battle.txt" }))
@@ -313,13 +313,13 @@ mod tests {
     #[test]
     fn long_event_list_keeps_the_latest_lines_and_says_so() {
         let mut state = state_with("scenarios/battle.txt", 2700);
-        // Весь бой дважды: 248 событий, больше предела.
+        // Весь бой дважды: 258 событий, больше предела.
         let copy = state.event_log.clone();
         state.event_log.extend(copy);
         let last = events_of(&state, 2700);
         let lines: Vec<&str> = last.lines().collect();
-        assert_eq!(lines[0], "ticks 0 to 2699: shots 138, hits 82, died 28");
-        assert_eq!(lines[1], "  48 earlier events are not listed");
+        assert_eq!(lines[0], "ticks 0 to 2699: shots 146, hits 84, died 28");
+        assert_eq!(lines[1], "  58 earlier events are not listed");
         assert_eq!(lines.len(), 2 + MAX_EVENT_LINES);
         assert!(lines[lines.len() - 1].starts_with("  tick 623: "), "{last}");
     }

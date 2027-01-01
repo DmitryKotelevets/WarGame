@@ -251,14 +251,15 @@ mod tests {
             }
             for id in &group {
                 let unit = unit(&world, *id);
-                // Враг рядом, поэтому вставший уже целится в него.
+                // Враг рядом, поэтому вставший уже целится в него. А кому врага
+                // закрыли свои, тот стоит: погоня здесь отключена.
                 assert!(
                     matches!(
                         unit.state,
                         UnitState::Attacking {
                             reason: AttackReason::OnGuard { .. },
                             ..
-                        }
+                        } | UnitState::Standing { .. }
                     ),
                     "{kind:?}: {:?}",
                     unit.state
