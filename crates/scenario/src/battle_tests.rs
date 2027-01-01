@@ -190,6 +190,38 @@ fn each_stance_treats_its_enemy_in_its_own_way() {
     }
 }
 
+#[test]
+fn only_the_armed_and_willing_turret_fires_while_driving_by() {
+    let (scenario, map) = load("drive_by.txt");
+    let mut world = build_world(&scenario, map);
+    let ids = unit_ids(&world);
+    let mut targets: Vec<UnitId> = Vec::new();
+    for _ in 0..scenario.ticks {
+        world.step();
+        for event in &world.events {
+            match event {
+                WorldEvent::Shot(shot) => {
+                    assert_eq!(shot.shooter, ids[0]);
+                    let shooter = world.units.get(ids[0]).expect("в машины не стреляют");
+                    assert!(!shooter.path.is_empty(), "стрелял стоя");
+                    targets.push(shot.target);
+                }
+                WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
+            }
+        }
+    }
+    // Первый танк стрелял по обоим врагам у своей дороги.
+    for enemy in [3, 4] {
+        assert!(targets.contains(&ids[enemy]), "враг {enemy}: {targets:?}");
+    }
+    // Доехали все трое.
+    for (number, y) in [(0, 30), (1, 70), (2, 110)] {
+        let unit = world.units.get(ids[number]).expect("в них не стреляют");
+        assert!(is_standing(unit), "юнит {number}");
+        assert_eq!(unit.position, Vec2Fixed::from_ints(118, y));
+    }
+}
+
 /// Ряд клеток стены, в котором стоит проход: y от 40 до 42.
 const WALL_ROW: i64 = 20;
 /// Клетки прохода: x от 84 до 88.

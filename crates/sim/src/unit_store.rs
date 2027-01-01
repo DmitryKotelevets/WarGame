@@ -119,6 +119,7 @@ impl UnitStore {
             position,
             heading: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
             aim: Vec2Fixed::new(Fixed::ONE, Fixed::ZERO),
+            passing_target: None,
             speed: Fixed::ZERO,
             radius: UNIT_RADIUS,
             path: Vec::new(),
@@ -325,6 +326,17 @@ impl UnitStore {
                             "invariant violated: bad unit aim \
                              (slot {index}, unit id {:?}, aim {:?}, heading {:?})",
                             unit.id, unit.aim, unit.heading
+                        );
+                    }
+                    // Цель по дороге бывает только у едущего по обычному
+                    // приказу и только с башней.
+                    if unit.passing_target.is_some()
+                        && (unit.state != UnitState::Moving || !has_turret)
+                    {
+                        panic!(
+                            "invariant violated: unit has a passing target but may not \
+                             fire on the move (slot {index}, unit id {:?}, state {:?})",
+                            unit.id, unit.state
                         );
                     }
                     // Правило 7: скорость от нуля до наибольшей для вида.

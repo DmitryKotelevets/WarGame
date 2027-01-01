@@ -193,10 +193,13 @@ mod tests {
         test_app(StartPoint::Game { map }, Some(data_file))
     }
 
-    /// Сценарий, в котором гибнут юниты и остаются остовы.
+    /// Сценарий, в котором стреляют и гибнут.
     fn scenario_app() -> (App, WorldHash) {
+        app_of("scenarios/enemy_line.txt")
+    }
+
+    fn app_of(path: &str) -> (App, WorldHash) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let path = "scenarios/enemy_line.txt";
         let (scenario, map) = scenario_run::load(&root, path).expect("a file of the repository");
         let expected = scenario::run::run_scenario(&scenario, &map).hash;
         let run = scenario_run::new_scenario_run(path, &scenario);
@@ -284,9 +287,11 @@ mod tests {
 
     #[test]
     fn shapes_are_rebuilt_and_wrecks_disappear() {
-        let (mut app, _) = scenario_app();
+        // Здесь гибнет машина, и от неё остаётся остов.
+        let (mut app, _) = app_of("scenarios/attack.txt");
         let units_at_start = sim(&app).units.len();
-        // До первого остова: они лежат минуту, прогон идёт полминуты.
+        // Машина гибнет на 15-й секунде, остов лежит минуту, а прошло
+        // полминуты.
         frames(&mut app, 150);
         let killed = units_at_start - sim(&app).units.len();
         assert!(killed > 0, "the scenario must kill somebody");

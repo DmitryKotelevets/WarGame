@@ -1,0 +1,26 @@
+# Стрельба на ходу (шаг 8.1.1): трое едут мимо врагов по одному и тому же
+# приказу «ехать».
+# Внизу танк: башня поворачивается к врагам, он стреляет не тормозя.
+# В середине пехотинец: стреляет только стоя, поэтому едет молча.
+# Вверху танк в режиме «не стрелять»: тоже едет молча, ствол вперёд.
+# Враги не стреляют и стоят на месте: смотреть надо на едущих.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/drive_by.txt
+# В окне: cargo run -p client -- scenarios/drive_by.txt
+seed 1
+ticks 600
+map maps/flat_64.txt
+
+unit 10 30 vehicle first      # 0
+unit 10 70 infantry first     # 1
+unit 10 110 vehicle first     # 2
+unit 50 45 infantry second    # 3
+unit 65 45 vehicle second     # 4
+unit 60 85 infantry second    # 5
+unit 60 122 infantry second   # 6
+
+at 0 stance hold_fire 2-6
+at 0 move 0 118 30
+at 0 move 1 118 70
+at 0 move 2 118 110

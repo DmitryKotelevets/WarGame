@@ -68,7 +68,10 @@ pub fn state_text(unit: &Unit) -> String {
         UnitState::Standing { .. } => "standing".to_string(),
         // Приказ уже есть, а путь ещё ищет очередь.
         UnitState::Moving if unit.path.is_empty() => "waiting for a path".to_string(),
-        UnitState::Moving => "moving".to_string(),
+        UnitState::Moving => match unit.passing_target {
+            Some(target) => format!("moving, firing at unit {}", target.index),
+            None => "moving".to_string(),
+        },
         UnitState::Returning { .. } => "returning to its post".to_string(),
         UnitState::AttackMoving => "attack-moving".to_string(),
         UnitState::Attacking { target, .. } => format!("attacking unit {}", target.index),
@@ -294,6 +297,16 @@ mod tests {
             world.units.get_mut(ids[0]).expect("юнит есть").state = state;
             assert_eq!(inspector_lines(&[ids[0]], &world)[4], line);
         }
+    }
+
+    #[test]
+    fn moving_unit_shows_whom_it_fires_at() {
+        let (mut world, ids) = world_with_three_units();
+        let unit = world.units.get_mut(ids[0]).expect("юнит есть");
+        unit.drive_along(vec![Vec2Fixed::from_ints(3, 4)]);
+        assert_eq!(state_text(unit), "moving");
+        unit.passing_target = Some(ids[2]);
+        assert_eq!(state_text(unit), "moving, firing at unit 2");
     }
 
     #[test]

@@ -43,7 +43,7 @@ use crate::fixed::Fixed;
 use crate::map::Map;
 use crate::spatial_grid::SpatialGrid;
 use crate::turning::{is_on_course, turn_towards};
-use crate::unit::{UNIT_RADIUS, Unit, UnitState};
+use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitState};
 use crate::unit_stats::UnitStats;
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::{body_fits, wall_overlap};
@@ -244,11 +244,24 @@ fn arrive(unit: &mut Unit, target: Vec2Fixed) {
     if unit.path.is_empty() {
         // Это была конечная точка: юнит стоит, и теперь его место здесь.
         unit.speed = Fixed::ZERO;
+        // `take` забирает цель и оставляет на её месте `None`: стоящему
+        // она не положена.
+        let passing_target = unit.passing_target.take();
         match unit.state {
             UnitState::Standing { .. }
             | UnitState::Moving
             | UnitState::Returning { .. }
-            | UnitState::AttackMoving => unit.state = UnitState::Standing { post: target },
+            | UnitState::AttackMoving => {
+                unit.state = match passing_target {
+                    // Стрелял на ходу: продолжает с нового поста, не ждёт
+                    // обдумывания. Иначе башня отвернулась бы на треть секунды.
+                    Some(enemy) => UnitState::Attacking {
+                        target: enemy,
+                        reason: AttackReason::OnGuard { post: target },
+                    },
+                    None => UnitState::Standing { post: target },
+                };
+            }
             // Доехал туда, где цель была: где она теперь, посмотрит
             // `attack.rs` в следующем тике.
             UnitState::Attacking { .. } => {}

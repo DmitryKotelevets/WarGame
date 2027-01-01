@@ -39,9 +39,15 @@ fn next_aim(world: &World, unit: &Unit) -> Vec2Fixed {
         Some(turning) => turning,
         None => return unit.heading,
     };
-    let desired = match unit.state {
-        // И стоящий, и едущий к цели: подъехав, он выстрелит сразу.
-        UnitState::Attacking { target, .. } => match world.units.get(target) {
+    let target = match unit.state {
+        // И стоящий, и едущий к цели: на дальности он выстрелит сразу.
+        UnitState::Attacking { target, .. } => Some(target),
+        // Стреляет по дороге; у остальных едущих цели нет.
+        UnitState::Moving => unit.passing_target,
+        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => None,
+    };
+    let desired = match target {
+        Some(target) => match world.units.get(target) {
             Some(target) => match (target.position - unit.position).normalize() {
                 Some(direction) => direction,
                 // Цель в той же точке: направления к ней нет.
@@ -52,10 +58,7 @@ fn next_aim(world: &World, unit: &Unit) -> Vec2Fixed {
             // между двумя целями.
             None => unit.aim,
         },
-        UnitState::Standing { .. }
-        | UnitState::Moving
-        | UnitState::Returning { .. }
-        | UnitState::AttackMoving => unit.heading,
+        None => unit.heading,
     };
     turn_towards(unit.aim, desired, turning)
 }
@@ -140,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn turret_follows_the_target_on_the_way_and_fires_on_arrival() {
+    fn turret_follows_the_target_on_the_way_and_fires_as_soon_as_in_range() {
         // Стена поперёк дороги: курс в объезд не совпадает
         // с направлением на цель.
         let mut map = Map::new(64, 64);
@@ -164,9 +167,12 @@ mod tests {
             if vehicle.heading.dot(to_target) < Fixed::from_ratio(9, 10) {
                 went_around = true;
             }
-            // Встал: выстрел в этом же тике.
-            assert_eq!(vehicle.path.is_empty(), vehicle.reload_left > 0);
+            // Первый выстрел ещё на ходу: дальность уже есть, а встанет
+            // он чуть ближе.
+            assert!(!vehicle.path.is_empty());
         }
+        let distance = (unit(&world, target).position - unit(&world, vehicle).position).length();
+        assert!(distance > Fixed::from_int(39), "{distance:?}");
         assert!(went_around);
     }
 
@@ -177,9 +183,11 @@ mod tests {
         assert_eq!(unit(&world, vehicle).aim, point(0, 1));
 
         order_move(&mut world, vehicle, point(110, 60));
+        // Пока цель на дальности, башня смотрит на неё (стрельба на ходу,
+        // `fire_on_the_move_tests.rs`), а потом возвращается.
         steps(&mut world, 1);
-        assert_ne!(unit(&world, vehicle).aim, point(0, 1));
-        steps(&mut world, 40);
+        assert!(unit(&world, vehicle).aim.y > Fixed::from_ratio(999, 1000));
+        steps(&mut world, 180);
         let vehicle = unit(&world, vehicle);
         assert!(!vehicle.path.is_empty());
         assert_eq!(vehicle.aim, vehicle.heading);

@@ -13,8 +13,11 @@
 //! Стоящий без приказа атакует сам: берёт цель на дальности, а если таких
 //! нет, подъезжает к врагу, но недалеко от своего поста (`pursuit.rs`).
 //! Возвращающийся на пост отвечает врагу на дальности, но новую погоню
-//! с дороги не начинает. Едущий по обычному приказу врагов не замечает:
-//! приказ важнее инициативы.
+//! с дороги не начинает.
+//!
+//! Едущий по обычному приказу ради врага не останавливается и пути
+//! не меняет: приказ важнее инициативы. Но если у него есть башня, он бьёт
+//! врагов на дальности по дороге (`Unit::passing_target`).
 //!
 //! Режим `Stance::HoldFire` отменяет всякую инициативу: юнит сам цель
 //! не берёт, а взятую самостоятельно бросает сразу, не дожидаясь
@@ -36,6 +39,7 @@
 //! потом они применяются.
 
 use crate::fixed::Fixed;
+use crate::game_data::GameData;
 use crate::path_queue::PathRequest;
 use crate::pursuit::{Pursuit, choose_pursuit, stop_distance};
 use crate::spatial_grid::SpatialGrid;
@@ -82,20 +86,64 @@ enum Decision {
 ///
 /// `grid` должна быть построена из нынешних позиций юнитов.
 pub fn update_attacks(world: &mut World, grid: &SpatialGrid) {
+    clear_passing_targets(world);
+
     // Проход 1: только чтение.
     let waiting = world.path_queue.waiting_units();
     let aimed = aimed_damage(world);
     let mut decisions: Vec<(UnitId, Decision)> = Vec::new();
+    let mut passing_targets: Vec<(UnitId, Option<UnitId>)> = Vec::new();
     for unit in world.units.iter() {
         let is_waiting = waiting.contains(&unit.id);
         if let Some(decision) = decide(world, grid, &aimed, unit, is_waiting) {
             decisions.push((unit.id, decision));
+        }
+        if may_fire_on_the_move(&world.game_data, unit) && is_thinking(world.tick, unit.id) {
+            passing_targets.push((unit.id, choose_target(world, grid, &aimed, unit)));
         }
     }
 
     // Проход 2: решения применяются.
     for (id, decision) in decisions {
         apply(world, id, decision);
+    }
+    for (id, target) in passing_targets {
+        match world.units.get_mut(id) {
+            Some(unit) => unit.passing_target = target,
+            None => panic!("update_attacks: {id:?} was in the world a moment ago"),
+        }
+    }
+}
+
+/// Вправе ли юнит сейчас стрелять по дороге: едет по обычному приказу,
+/// есть башня, огонь открывать разрешено.
+fn may_fire_on_the_move(game_data: &GameData, unit: &Unit) -> bool {
+    let is_moving = match unit.state {
+        UnitState::Moving => true,
+        UnitState::Standing { .. }
+        | UnitState::Returning { .. }
+        | UnitState::AttackMoving
+        | UnitState::Attacking { .. } => false,
+    };
+    is_moving && may_open_fire(unit.stance) && game_data.unit_stats(unit.kind).turret.is_some()
+}
+
+/// Убирает цели у тех, кто по дороге не стреляет. Причин много: другой
+/// приказ, режим «не стрелять», правка параметров без башни. Поэтому это
+/// сделано в одном месте, а не там, где каждая из них возникает.
+fn clear_passing_targets(world: &mut World) {
+    for unit in world.units.iter_mut() {
+        if !may_fire_on_the_move(&world.game_data, unit) {
+            unit.passing_target = None;
+        }
+    }
+}
+
+/// Разрешает ли режим стрелять без приказа.
+fn may_open_fire(stance: Stance) -> bool {
+    match stance {
+        Stance::Defensive | Stance::HoldPosition | Stance::Aggressive => true,
+        Stance::HoldFire => false,
     }
 }
 
@@ -107,11 +155,9 @@ fn decide(
     unit: &Unit,
     is_waiting: bool,
 ) -> Option<Decision> {
-    let may_open_fire = match unit.stance {
-        Stance::Defensive | Stance::HoldPosition | Stance::Aggressive => true,
-        Stance::HoldFire => false,
-    };
+    let may_open_fire = may_open_fire(unit.stance);
     match unit.state {
+        // Стрельбу на ходу ведёт `update_attacks`: пути она не меняет.
         UnitState::Moving => None,
         UnitState::Returning { post } => {
             if !may_open_fire || !is_thinking(world.tick, unit.id) {

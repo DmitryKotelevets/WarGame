@@ -86,22 +86,24 @@ pub struct Circle {
     pub color: Color,
 }
 
-/// Линия цели юнита. `None`: он никого не атакует или цель погибла в этом
-/// же тике, а новую он выберет на следующем.
+/// Линия цели юнита, и того, кто стреляет по дороге, тоже. `None`: он
+/// никого не атакует или цель погибла, а новую он ещё не выбрал.
 pub fn target_line(world: &SimulationWorld, unit: &Unit) -> Option<TargetLine> {
-    let (target, reason) = match unit.state {
-        UnitState::Attacking { target, reason } => (target, reason),
-        UnitState::Standing { .. }
-        | UnitState::Moving
-        | UnitState::Returning { .. }
-        | UnitState::AttackMoving => return None,
+    let (target, color) = match unit.state {
+        UnitState::Attacking { target, reason } => {
+            let color = match reason {
+                AttackReason::Ordered => ORDERED_COLOR,
+                AttackReason::OnTheMove { .. } => ON_THE_MOVE_COLOR,
+                AttackReason::OnGuard { .. } => ON_GUARD_COLOR,
+            };
+            (target, color)
+        }
+        UnitState::Moving => (unit.passing_target?, ON_THE_MOVE_COLOR),
+        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => {
+            return None;
+        }
     };
     let target = world.units.get(target)?;
-    let color = match reason {
-        AttackReason::Ordered => ORDERED_COLOR,
-        AttackReason::OnTheMove { .. } => ON_THE_MOVE_COLOR,
-        AttackReason::OnGuard { .. } => ON_GUARD_COLOR,
-    };
     Some(TargetLine {
         line: path_line(&world.map, unit.position, &[target.position]),
         arrow: arrow(&world.map, unit.position, target.position),
@@ -401,6 +403,15 @@ mod tests {
         world.units.mark_for_removal(enemy);
         world.units.remove_marked();
         assert!(target_line(&world, unit(&world, own)).is_none());
+    }
+
+    #[test]
+    fn unit_firing_on_the_move_has_a_target_line() {
+        let (mut world, own, enemy) = two_enemies();
+        set_state(&mut world, own, UnitState::Moving);
+        world.units.get_mut(own).expect("alive").passing_target = Some(enemy);
+        let line = target_line(&world, unit(&world, own)).expect("there is a target");
+        assert_eq!(line.color, ON_THE_MOVE_COLOR);
     }
 
     #[test]

@@ -69,7 +69,8 @@ pub enum UnitState {
     /// Стоит. Пути нет.
     Standing { post: Vec2Fixed },
     /// Едет по приказу. Путь пуст, только пока его ищет очередь запросов
-    /// (`path_queue.rs`).
+    /// (`path_queue.rs`). Юнит с башней при этом стреляет
+    /// (`Unit::passing_target`).
     Moving,
     /// Едет обратно на пост, с которого его столкнули. Путь пуст, только
     /// пока очередь ищет обход.
@@ -133,6 +134,13 @@ pub struct Unit {
     /// Куда смотрит ствол: вектор длины 1 в осях мира. У вида без башни
     /// равен `heading`. Ведёт его `turret.rs`.
     pub aim: Vec2Fixed,
+    /// В кого юнит с башней стреляет по дороге, не сворачивая с неё. Бывает
+    /// только у едущего по обычному приказу (`UnitState::Moving`), выбирает
+    /// его `attack.rs`.
+    ///
+    /// Лежит здесь, а не внутри состояния: приказ и обмен местами в группе
+    /// заново записывают состояние, а цель при этом должна остаться.
+    pub passing_target: Option<UnitId>,
     /// Сколько единиц мира юнит проезжает за тик сейчас. От нуля
     /// до `max_speed` своего вида; у стоящего ноль.
     pub speed: Fixed,
@@ -179,7 +187,18 @@ impl Unit {
 
     /// Отправляет юнита по приказу вдоль `path`. Прежний пост забыт:
     /// теперь место юнита в конце этого пути.
+    ///
+    /// Цель остаётся: уходящий из боя отстреливается, и башня не дёргается
+    /// от каждого нового приказа. Вправе ли юнит стрелять на ходу, здесь
+    /// неизвестно: лишнюю цель в этом же тике уберёт `attack.rs`.
     pub fn drive_along(&mut self, path: Vec<Vec2Fixed>) {
+        match self.state {
+            UnitState::Attacking { target, .. } => self.passing_target = Some(target),
+            UnitState::Standing { .. }
+            | UnitState::Moving
+            | UnitState::Returning { .. }
+            | UnitState::AttackMoving => {}
+        }
         self.path = path;
         self.state = UnitState::Moving;
         self.progress = Progress::starting_at(self.position);
@@ -188,6 +207,7 @@ impl Unit {
     /// Юнит бросает всё и встаёт там, где он есть: теперь его пост здесь.
     pub fn stand_here(&mut self) {
         self.path.clear();
+        self.passing_target = None;
         self.speed = Fixed::ZERO;
         self.state = UnitState::Standing {
             post: self.position,
@@ -206,6 +226,7 @@ impl Unit {
             position,
             heading,
             aim,
+            passing_target,
             speed,
             radius,
             path,
@@ -239,6 +260,15 @@ impl Unit {
         let Vec2Fixed { x: aim_x, y: aim_y } = *aim;
         hasher.write_i64(aim_x.raw());
         hasher.write_i64(aim_y.raw());
+        // Сначала «есть ли цель», как у номера приказа ниже.
+        match passing_target {
+            None => hasher.write_u8(0),
+            Some(UnitId { index, generation }) => {
+                hasher.write_u8(1);
+                hasher.write_u32(*index);
+                hasher.write_u32(*generation);
+            }
+        }
         hasher.write_i64(speed.raw());
         hasher.write_i64(radius.raw());
         // Сначала число точек пути, потом сами точки: иначе путь

@@ -1,8 +1,11 @@
 //! Выстрелы: кто из атакующих стреляет в этом тике и чем.
 //!
-//! Стреляет юнит, который стоит и атакует, если цель на дальности, оружие
-//! заряжено и ствол (`Unit::aim`) смотрит почти на цель. Кого атаковать,
+//! Стреляет юнит, у которого есть цель, если она на дальности, оружие
+//! заряжено и ствол (`Unit::aim`) смотрит почти на неё. Кого атаковать,
 //! решает `attack.rs`, ствол поворачивает `turret.rs`.
+//!
+//! На ходу стреляет только тот, у кого есть башня. Точность на ходу та же:
+//! у пушки разброса нет вовсе.
 //!
 //! Пушка выпускает снаряд, дальше им занимается `shell.rs`. Он летит
 //! с упреждением: туда, где цель окажется через время полёта,
@@ -96,16 +99,21 @@ fn happens(rng: &mut Rng, chance: Fixed) -> bool {
 
 /// Выстрел юнита в этом тике. `None`: не стреляет.
 fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
-    if unit.reload_left > 0 || !unit.path.is_empty() {
+    if unit.reload_left > 0 {
+        return None;
+    }
+    let has_turret = world.game_data.unit_stats(unit.kind).turret.is_some();
+    if !unit.path.is_empty() && !has_turret {
         return None;
     }
     let target = match unit.state {
-        UnitState::Attacking { target, .. } => world.units.get(target)?,
-        UnitState::Standing { .. }
-        | UnitState::Moving
-        | UnitState::Returning { .. }
-        | UnitState::AttackMoving => return None,
+        UnitState::Attacking { target, .. } => target,
+        UnitState::Moving => unit.passing_target?,
+        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => {
+            return None;
+        }
     };
+    let target = world.units.get(target)?;
     let weapon = world.game_data.weapon_of(unit.kind)?;
 
     let to_target = target.position - unit.position;
@@ -278,8 +286,13 @@ mod tests {
         assert!(!fires(|world, shooter, _| {
             world.units.get_mut(shooter).expect("есть").aim = point(0, 1);
         }));
+        // На ходу стреляет только тот, у кого есть башня.
+        assert!(fires(|world, shooter, _| {
+            world.units.get_mut(shooter).expect("есть").path = vec![point(50, 60)];
+        }));
         assert!(!fires(|world, shooter, _| {
             world.units.get_mut(shooter).expect("есть").path = vec![point(50, 60)];
+            world.game_data.vehicle.turret = None;
         }));
         assert!(!fires(|world, shooter, _| {
             world.units.get_mut(shooter).expect("есть").reload_left = 2;

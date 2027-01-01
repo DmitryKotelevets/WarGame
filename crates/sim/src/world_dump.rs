@@ -400,7 +400,7 @@ fn activity_text(world: &World, unit: &Unit) -> String {
         UnitState::Attacking { target, .. } => format!("attacking {}", unit_name(target)),
     };
     let is_waiting = world.path_queue.waiting_units().contains(&unit.id);
-    match (unit.state, unit.destination()) {
+    let doing = match (unit.state, unit.destination()) {
         (_, Some(destination)) => format!(
             "{doing} to {}, {}",
             point_text(destination),
@@ -409,6 +409,10 @@ fn activity_text(world: &World, unit: &Unit) -> String {
         (UnitState::Moving, None) if is_waiting => "waiting for a path".to_string(),
         (_, None) if is_waiting => format!("{doing}, waiting for a path"),
         (_, None) => doing,
+    };
+    match unit.passing_target {
+        Some(target) => format!("{doing}, firing at {}", unit_name(target)),
+        None => doing,
     }
 }
 
@@ -611,6 +615,20 @@ mod tests {
             assert_eq!(text, format!("{words}, waiting for a path"));
             world.path_queue.forget_unit(id);
         }
+    }
+
+    #[test]
+    fn moving_unit_with_a_passing_target_names_it() {
+        let mut world = World::new(1, Map::new(8, 8));
+        let id = world.units.spawn(point(1, 1));
+        let enemy = world.units.spawn(point(1, 5));
+        let unit = world.units.get_mut(id).expect("юнит есть");
+        unit.drive_along(vec![point(7, 7)]);
+        unit.passing_target = Some(enemy);
+        assert_eq!(
+            activity_text(&world, unit_of(&world, id)),
+            "moving to (7.0000, 7.0000), 1 path point, firing at unit 1 gen 0"
+        );
     }
 
     #[test]

@@ -43,7 +43,8 @@ pub fn is_thinking(tick: Tick, id: UnitId) -> bool {
 /// Сколько урона нанесёт каждому юниту один залп тех, кто в него сейчас
 /// целится. Список идёт по номеру ячейки юнита.
 ///
-/// Едущий к цели не считается: стрелять он начнёт ещё не скоро.
+/// Едущий к цели не считается: стрелять он начнёт ещё не скоро. А кто бьёт
+/// по дороге, тот считается: его цель уже на дальности.
 pub fn aimed_damage(world: &World) -> Vec<u64> {
     let mut damage = vec![0; world.units.slot_count()];
     for unit in world.units.iter() {
@@ -62,13 +63,13 @@ pub fn aimed_damage(world: &World) -> Vec<u64> {
     damage
 }
 
-/// В кого юнит целится, стоя на месте.
+/// В кого юнит целится, стоя на месте или проезжая мимо.
 fn aimed_target(unit: &Unit) -> Option<UnitId> {
     match unit.state {
         UnitState::Attacking { target, .. } if unit.path.is_empty() => Some(target),
+        UnitState::Moving => unit.passing_target,
         UnitState::Attacking { .. }
         | UnitState::Standing { .. }
-        | UnitState::Moving
         | UnitState::Returning { .. }
         | UnitState::AttackMoving => None,
     }
