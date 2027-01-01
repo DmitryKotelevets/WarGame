@@ -17,6 +17,7 @@ use crate::command::apply_commands;
 use crate::firing::fire_weapons;
 use crate::invariants::check_invariants;
 use crate::lost_point::request_lost_paths;
+use crate::modules::repair_modules;
 use crate::movement::move_units;
 use crate::path_queue::process_path_requests;
 use crate::place_swap::swap_places;
@@ -30,7 +31,7 @@ use crate::wreck::{leave_wrecks, remove_old_wrecks};
 impl World {
     /// Продвигает мир ровно на один тик.
     ///
-    /// Порядок: очистка событий, команды, сетка соседей, атака, потерянные точки пути,
+    /// Порядок: очистка событий, команды, ремонт модулей, сетка соседей, атака, потерянные точки пути,
     /// запросы пути, обмен местами в группе, возврат сбитых на места,
     /// движение с избеганием, сетка соседей заново, башни, выстрелы, полёт
     /// снарядов, столкновения,
@@ -43,6 +44,11 @@ impl World {
         // Команды идут первыми: приказ, отданный на этот тик, действует
         // уже в этом тике.
         apply_commands(self);
+
+        // Ремонт идёт раньше атаки, движения и выстрелов: починенное
+        // в этом тике уже работает. После команд: смена параметров могла
+        // укоротить срок.
+        repair_modules(self);
 
         // Сетка соседей до движения: атаке и избеганию нужны позиции,
         // с которых юниты в этом тике стартуют. До самого движения

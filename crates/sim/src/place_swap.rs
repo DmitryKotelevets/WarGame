@@ -118,6 +118,10 @@ fn should_swap(map: &Map, first: &Unit, second: &Unit) -> bool {
     if is_attacking(first) || is_attacking(second) {
         return false;
     }
+    // Без гусеницы на чужое место не уехать, и своё не освободить.
+    if !first.can_drive() || !second.can_drive() {
+        return false;
+    }
     // Двое стоящих друг другу не мешают.
     if first.path.is_empty() && second.path.is_empty() {
         return false;

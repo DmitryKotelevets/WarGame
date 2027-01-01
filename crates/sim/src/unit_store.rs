@@ -19,6 +19,7 @@ use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::game_data::GameData;
 use crate::hash::StateHasher;
+use crate::modules::Modules;
 use crate::stance::Stance;
 use crate::unit::{Side, UNIT_RADIUS, Unit, UnitId, UnitKind, UnitState};
 use crate::unit_stats::reference_stats;
@@ -131,6 +132,7 @@ impl UnitStore {
             // Новый юнит заряжен.
             reload_left: 0,
             stance: Stance::Defensive,
+            modules: Modules::INTACT,
         });
         id
     }
@@ -366,6 +368,19 @@ impl UnitStore {
                              (slot {index}, unit id {:?}, left {}, full {reload_ticks})",
                             unit.id, unit.reload_left
                         );
+                    }
+                    // Правило 10: модуль чинится не дольше полного ремонта,
+                    // а у кого модулей нет, у того они и не выбиты.
+                    let repair_ticks = game_data.repair_ticks_of(unit.kind);
+                    for (module, ticks) in unit.modules.broken() {
+                        if ticks > repair_ticks {
+                            panic!(
+                                "invariant violated: module repair is out of range \
+                                 (slot {index}, unit id {:?}, {module:?}, \
+                                 left {ticks}, full {repair_ticks})",
+                                unit.id
+                            );
+                        }
                     }
                 }
                 None => {

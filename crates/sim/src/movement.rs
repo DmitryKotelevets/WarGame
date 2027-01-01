@@ -30,6 +30,10 @@
 //! он кружил бы вокруг неё. Пехота поворачивает и разгоняется мгновенно,
 //! для неё всё это сводится к прежнему «шаг по прямой к точке».
 //!
+//! Танк без гусеницы стоит и не поворачивает, но путь хранит: после
+//! ремонта он едет дальше. Без двигателя он едет втрое медленнее
+//! (`modules.rs`).
+//!
 //! Два решения, которые важны для детерминизма и для реплеев:
 //! - Направление считается заново каждый тик от текущей позиции. Ошибка
 //!   округления одного шага не накапливается: следующий шаг снова
@@ -41,6 +45,7 @@
 use crate::avoidance::{slot_of, steered_directions};
 use crate::fixed::Fixed;
 use crate::map::Map;
+use crate::modules::speed_limit;
 use crate::spatial_grid::SpatialGrid;
 use crate::turning::{is_on_course, turn_towards};
 use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitState};
@@ -107,8 +112,11 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
     // Проход 3: каждый юнит делает свой шаг.
     for unit in world.units.iter_mut() {
         let steered_direction = steered[slot_of(unit)];
-        let stats = game_data.unit_stats(unit.kind);
-        move_unit(map, unit, stats, steered_direction);
+        let stats = UnitStats {
+            max_speed: speed_limit(&unit.modules, game_data.unit_stats(unit.kind).max_speed),
+            ..*game_data.unit_stats(unit.kind)
+        };
+        move_unit(map, unit, &stats, steered_direction);
     }
 }
 
@@ -125,10 +133,15 @@ fn skip_visible_points(map: &Map, unit: &mut Unit) {
 }
 
 /// Шаг одного юнита за тик: доворот курса, разгон, движение.
-/// `stats` это параметры его вида.
+/// `stats` это параметры его вида с поправкой на выбитый двигатель.
 /// `steered_direction` это решение избегания: куда отвернуть от соседа,
 /// или `None`, если объезжать некого.
 fn move_unit(map: &Map, unit: &mut Unit, stats: &UnitStats, steered_direction: Option<Vec2Fixed>) {
+    if !unit.can_drive() {
+        unit.speed = Fixed::ZERO;
+        return;
+    }
+
     // Цель шага это первая точка пути. `first` даёт ссылку на неё
     // или `None`, если список пуст.
     let target = match unit.path.first() {

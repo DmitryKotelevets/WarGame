@@ -13,6 +13,7 @@
 //! не получал бы ни одного попадания.
 //!
 //! Перезарядка (`Unit::reload_left`) идёт всегда, и на ходу тоже.
+//! С выбитым орудием (`modules.rs`) юнит не стреляет.
 //!
 //! У винтовки снаряда нет (`shell_speed` это `None`): попадание решается
 //! сразу. Это вероятность, от 1 вплотную до 1/2 на краю дальности
@@ -100,7 +101,7 @@ fn happens(rng: &mut Rng, chance: Fixed) -> bool {
 
 /// Выстрел юнита в этом тике. `None`: не стреляет.
 fn shot_of(world: &World, unit: &Unit) -> Option<(Shot, Fired)> {
-    if unit.reload_left > 0 {
+    if unit.reload_left > 0 || !unit.is_gun_working() {
         return None;
     }
     let has_turret = world.game_data.unit_stats(unit.kind).turret.is_some();

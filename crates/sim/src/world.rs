@@ -362,7 +362,7 @@ mod tests {
         }
         world.units.mark_for_removal(marked);
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0xf323_7bee_b20c_ffc3));
+        assert_eq!(world.hash(), WorldHash::from_raw(0xf0ff_2b81_8cef_6237));
     }
 
     /// Команда «иди в точку» для коротких записей в тестах.
@@ -618,7 +618,7 @@ mod tests {
             world.step();
         }
 
-        assert_eq!(world.hash(), WorldHash::from_raw(0x6492_2040_7645_e3e7));
+        assert_eq!(world.hash(), WorldHash::from_raw(0x7a93_a5f3_4a4d_a3ab));
     }
 
     /// Выполняет одно действие над миром: создать юнит, отметить живого,

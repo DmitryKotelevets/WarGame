@@ -12,6 +12,7 @@
 //! и в хеш мира они не входят.
 
 use crate::armor::Strike;
+use crate::modules::Module;
 use crate::unit::{UnitId, UnitKind};
 use crate::vec2::Vec2Fixed;
 
@@ -20,6 +21,7 @@ use crate::vec2::Vec2Fixed;
 pub enum WorldEvent {
     Shot(Shot),
     Hit(Hit),
+    ModuleBroken(ModuleBroken),
     Died(Died),
 }
 
@@ -52,6 +54,14 @@ pub struct Hit {
     /// В какую сторону, пробита ли броня и сколько урона прошло. Здоровья
     /// могло убавиться меньше: см. `damage.rs`.
     pub strike: Strike,
+}
+
+/// У юнита выбит модуль. Идёт сразу за попаданием, которое это сделало.
+/// О починке события нет: она видна по самому юниту.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ModuleBroken {
+    pub unit: UnitId,
+    pub module: Module,
 }
 
 /// Гибель. Идёт сразу за попаданием, которое убило, и на каждого погибшего

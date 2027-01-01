@@ -21,6 +21,7 @@
 //! для всех, потом они применяются. Поэтому результат не зависит
 //! от порядка обхода.
 
+use crate::enemy_hold::is_standing;
 use crate::fixed::Fixed;
 use crate::spatial_grid::SpatialGrid;
 use crate::unit::{AttackReason, Unit, UnitId, UnitState};
@@ -144,13 +145,14 @@ fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, centre: Ve
     for id in grid.units_in_radius(centre, quiet_distance()) {
         let neighbour = living(units, id);
         let is_on_the_way = match neighbour.state {
-            // Ждущий путь пока стоит и никого не толкает.
+            // Ждущий путь и танк без гусеницы пока стоят и никого
+            // не толкают.
             UnitState::Moving
             | UnitState::AttackMoving
             | UnitState::Attacking {
                 reason: AttackReason::Ordered | AttackReason::OnTheMove { .. },
                 ..
-            } => !neighbour.path.is_empty(),
+            } => !is_standing(neighbour),
             // К врагу он едет сам, без приказа. Ждать таких нельзя:
             // в бою рядом кто-нибудь едет почти всегда.
             UnitState::Attacking {

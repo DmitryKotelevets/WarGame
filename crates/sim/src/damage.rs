@@ -13,16 +13,19 @@
 //! просто не найдут.
 
 use crate::event::{Died, Hit, WorldEvent};
+use crate::modules::damage_modules;
 use crate::unit::UnitId;
 use crate::world::World;
 
-/// Отнимает здоровье за каждое попадание и записывает события.
+/// Отнимает здоровье за каждое попадание, выбивает модули и записывает
+/// события.
 pub fn apply_hits(world: &mut World, hits: &[Hit]) {
     for hit in hits {
         // Сначала попадание, потом урон: гибель идёт в списке следом
         // за тем попаданием, которое убило.
         world.events.push(WorldEvent::Hit(*hit));
         apply_damage(world, hit.target, hit.strike.damage);
+        damage_modules(world, hit);
     }
 }
 

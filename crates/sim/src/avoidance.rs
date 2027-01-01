@@ -79,6 +79,11 @@ pub fn steered_directions(units: &UnitStore, grid: &SpatialGrid) -> Vec<Option<V
         if unit.radius > max_radius {
             max_radius = unit.radius;
         }
+        // Без гусеницы он никуда не едет, хотя путь у него есть. Ноль,
+        // как у стоящего: иначе попутные не объезжали бы его, а толкали.
+        if !unit.can_drive() {
+            continue;
+        }
         let target = match unit.path.first() {
             Some(target) => *target,
             None => continue,

@@ -130,6 +130,8 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                 }
             }
             WorldEvent::Hit(hit) => effects.flashes.push(hit_flash(world, hit)),
+            // Своя вспышка появится в шаге 8.3.2.
+            WorldEvent::ModuleBroken(_) => {}
             WorldEvent::Died(died) => effects.flashes.push(Flash {
                 position: standing_position(&world.map, died.position),
                 color: FLASH_COLOR,

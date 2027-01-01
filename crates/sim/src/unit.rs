@@ -15,6 +15,7 @@
 use crate::blocked_stop::Progress;
 use crate::fixed::Fixed;
 use crate::hash::StateHasher;
+use crate::modules::Modules;
 use crate::stance::Stance;
 use crate::vec2::Vec2Fixed;
 
@@ -175,9 +176,22 @@ pub struct Unit {
     pub reload_left: u32,
     /// Как юнит ведёт себя без приказа (`stance.rs`).
     pub stance: Stance,
+    /// Какие модули выбиты и сколько их ещё чинить (`modules.rs`).
+    pub modules: Modules,
 }
 
 impl Unit {
+    /// Может ли юнит ехать и поворачивать корпус: цела ли гусеница.
+    pub fn can_drive(&self) -> bool {
+        self.modules.tracks == 0
+    }
+
+    /// Цело ли орудие. У безоружного тоже «да»: есть ли оружие, говорят
+    /// параметры вида.
+    pub fn is_gun_working(&self) -> bool {
+        self.modules.gun == 0
+    }
+
     /// Куда юнит идёт в итоге: последняя точка пути. `None`: юнит стоит.
     pub fn destination(&self) -> Option<Vec2Fixed> {
         // `last` даёт ссылку на последний элемент, `copied` делает
@@ -237,6 +251,7 @@ impl Unit {
             health,
             reload_left,
             stance,
+            modules,
         } = self;
         let UnitId { index, generation } = *id;
         let Vec2Fixed { x, y } = *position;
@@ -347,5 +362,6 @@ impl Unit {
         hasher.write_u32(*health);
         hasher.write_u32(*reload_left);
         stance.hash_into(hasher);
+        modules.hash_into(hasher);
     }
 }

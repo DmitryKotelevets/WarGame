@@ -69,6 +69,11 @@ pub fn choose_pursuit(
     unit: &Unit,
     post: Vec2Fixed,
 ) -> Option<Pursuit> {
+    // Без гусеницы не уехать, а без орудия незачем: ремонта лучше ждать
+    // на своём месте.
+    if !unit.can_drive() || !unit.is_gun_working() {
+        return None;
+    }
     let limit = chase_limit(&world.game_data, unit.stance)?;
     let weapon = world.game_data.weapon_of(unit.kind)?;
 

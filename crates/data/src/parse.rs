@@ -23,6 +23,7 @@
 //!     armor_front 150    # броня лба, борта и кормы, целые
 //!     armor_side 80
 //!     armor_rear 40
+//!     module_repair 25   # секунд чинится выбитый модуль, или none: модулей нет
 //!
 //! wreck vehicle          # остов техники, обязателен
 //!     lifetime 60        # сколько секунд он лежит
@@ -331,6 +332,7 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
             "armor_front",
             "armor_side",
             "armor_rear",
+            "module_repair",
         ],
     )?;
 
@@ -379,6 +381,13 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
         }
     };
 
+    let repair_field = field(record, "module_repair")?;
+    let module_repair_ticks = if repair_field.value == "none" {
+        None
+    } else {
+        Some(parse_seconds(repair_field)?)
+    };
+
     Ok(UnitStats {
         max_speed,
         acceleration,
@@ -392,6 +401,7 @@ fn parse_unit(record: &Record, weapon_names: &[&str]) -> Result<UnitStats, Strin
             side: parse_whole(field(record, "armor_side")?)?,
             rear: parse_whole(field(record, "armor_rear")?)?,
         },
+        module_repair_ticks,
     })
 }
 
@@ -521,6 +531,7 @@ health 40
 armor_front 1
 armor_side 2
 armor_rear 3
+module_repair none
 unit vehicle
 speed 15
 acceleration 7.5
@@ -532,6 +543,7 @@ health 300
 armor_front 150
 armor_side 80
 armor_rear 40
+module_repair 2.01
 wreck vehicle
 lifetime 4.01
 stance defensive
@@ -574,6 +586,7 @@ chase 25
                     side: 2,
                     rear: 3,
                 },
+                module_repair_ticks: None,
             }
         );
         assert_eq!(data.vehicle.max_speed, Fixed::from_ratio(1, 2));
@@ -582,6 +595,8 @@ chase 25
         assert_eq!(data.vehicle.weight, Fixed::from_ratio(41, 2));
         assert_eq!(data.vehicle.weapon, Some(WeaponId(0)));
         assert_eq!(data.vehicle.max_health, 300);
+        // 2,01 с это 60,3 тика, вверх до 61.
+        assert_eq!(data.vehicle.module_repair_ticks, Some(61));
         assert_eq!(
             data.vehicle.armor,
             Armor {
@@ -633,45 +648,60 @@ chase 25
     #[test]
     fn errors_name_the_line_and_the_reason() {
         let cases = [
-            ("speed 15", "speed fast", "line 19: 'fast' is not a number"),
-            ("speed 15", "speed -15", "line 19: '-15' is not a number"),
-            ("speed 15", "speed +15", "line 19: '+15' is not a number"),
-            ("speed 15", "speed 1.2345", "line 19: '1.2345' is not"),
-            ("speed 15", "speed 15.", "line 19: '15.' is not a number"),
-            ("speed 15", "speed 100001", "line 19: '100001' is not"),
-            ("speed 15", "speed", "line 19: expected two words"),
-            ("speed 15", "speed 15 m", "line 19: expected two words"),
-            ("speed 15", "sped 15", "line 19: unknown parameter 'sped'"),
-            ("speed 15\n", "", "line 18: 'vehicle' has no 'speed'"),
-            ("turn 90", "speed 9", "line 21: 'speed' is given twice"),
-            ("turn 90", "turn 1", "line 21: turn must be from 5 to 900"),
-            ("turn 90", "turn 901", "line 21: turn must be from 5 to 900"),
+            ("speed 15", "speed fast", "line 20: 'fast' is not a number"),
+            ("speed 15", "speed -15", "line 20: '-15' is not a number"),
+            ("speed 15", "speed +15", "line 20: '+15' is not a number"),
+            ("speed 15", "speed 1.2345", "line 20: '1.2345' is not"),
+            ("speed 15", "speed 15.", "line 20: '15.' is not a number"),
+            ("speed 15", "speed 100001", "line 20: '100001' is not"),
+            ("speed 15", "speed", "line 20: expected two words"),
+            ("speed 15", "speed 15 m", "line 20: expected two words"),
+            ("speed 15", "sped 15", "line 20: unknown parameter 'sped'"),
+            ("speed 15\n", "", "line 19: 'vehicle' has no 'speed'"),
+            ("turn 90", "speed 9", "line 22: 'speed' is given twice"),
+            ("turn 90", "turn 1", "line 22: turn must be from 5 to 900"),
+            ("turn 90", "turn 901", "line 22: turn must be from 5 to 900"),
             (
                 "turret 60",
                 "turret 4",
-                "line 22: turret must be from 5 to 900",
+                "line 23: turret must be from 5 to 900",
             ),
-            ("turret 60", "turret no", "line 22: 'no' is not a number"),
-            ("turret 60\n", "", "line 18: 'vehicle' has no 'turret'"),
+            ("turret 60", "turret no", "line 23: 'no' is not a number"),
+            ("turret 60\n", "", "line 19: 'vehicle' has no 'turret'"),
             ("damage 3", "damage 3.5", "line 4: '3.5' is not a whole"),
-            ("health 300", "health 3.5", "line 25: '3.5' is not a whole"),
-            ("health 300\n", "", "line 18: 'vehicle' has no 'health'"),
+            ("health 300", "health 3.5", "line 26: '3.5' is not a whole"),
+            ("health 300\n", "", "line 19: 'vehicle' has no 'health'"),
             ("health 300", "health 0", "unit vehicle: health must be"),
             (
                 "armor_front 150",
                 "armor_front thick",
-                "line 26: 'thick' is not a whole",
+                "line 27: 'thick' is not a whole",
             ),
-            ("armor_side 80", "armor_side 8.5", "line 27: '8.5' is not"),
+            ("armor_side 80", "armor_side 8.5", "line 28: '8.5' is not"),
             (
                 "armor_rear 40\n",
                 "",
-                "line 18: 'vehicle' has no 'armor_rear'",
+                "line 19: 'vehicle' has no 'armor_rear'",
             ),
             (
                 "armor_rear 40",
                 "armor_top 40",
-                "line 28: unknown parameter 'armor_top'",
+                "line 29: unknown parameter 'armor_top'",
+            ),
+            (
+                "module_repair 2.01",
+                "module_repair soon",
+                "line 30: 'soon' is not a number",
+            ),
+            (
+                "module_repair 2.01\n",
+                "",
+                "line 19: 'vehicle' has no 'module_repair'",
+            ),
+            (
+                "module_repair 2.01",
+                "module_repair 0",
+                "unit vehicle: module_repair must be",
             ),
             (
                 "penetration 7",
@@ -688,12 +718,12 @@ chase 25
             (
                 "unit vehicle",
                 "unit tank",
-                "line 18: unknown unit kind 'tank'",
+                "line 19: unknown unit kind 'tank'",
             ),
             (
                 "unit vehicle",
                 "unit infantry",
-                "line 18: 'infantry' is described twice, first on line 7",
+                "line 19: 'infantry' is described twice, first on line 7",
             ),
             (
                 "weapon gun\nrange",
@@ -723,22 +753,22 @@ chase 25
             (
                 "lifetime 4.01",
                 "lifetime x",
-                "line 30: 'x' is not a number",
+                "line 32: 'x' is not a number",
             ),
             (
                 "lifetime 4.01\n",
                 "",
-                "line 29: 'vehicle' has no 'lifetime'",
+                "line 31: 'vehicle' has no 'lifetime'",
             ),
             (
                 "lifetime 4.01",
                 "life 4",
-                "line 30: unknown parameter 'life'",
+                "line 32: unknown parameter 'life'",
             ),
             (
                 "wreck vehicle",
                 "wreck infantry",
-                "line 29: unknown wreck 'infantry'",
+                "line 31: unknown wreck 'infantry'",
             ),
             (
                 "wreck vehicle\nlifetime 4.01\n",
@@ -748,20 +778,20 @@ chase 25
             (
                 "lifetime 4.01",
                 "lifetime 100001",
-                "line 30: '100001' is not",
+                "line 32: '100001' is not",
             ),
-            ("chase 7.5", "chase far", "line 32: 'far' is not a number"),
-            ("chase 7.5\n", "", "line 31: 'defensive' has no 'chase'"),
-            ("chase 7.5", "run 7", "line 32: unknown parameter 'run'"),
+            ("chase 7.5", "chase far", "line 34: 'far' is not a number"),
+            ("chase 7.5\n", "", "line 33: 'defensive' has no 'chase'"),
+            ("chase 7.5", "run 7", "line 34: unknown parameter 'run'"),
             (
                 "stance aggressive",
                 "stance hold_fire",
-                "line 33: unknown stance 'hold_fire'",
+                "line 35: unknown stance 'hold_fire'",
             ),
             (
                 "stance aggressive",
                 "stance defensive",
-                "line 33: 'defensive' is described twice, first on line 31",
+                "line 35: 'defensive' is described twice, first on line 33",
             ),
             (
                 "stance defensive\nchase 7.5\n",

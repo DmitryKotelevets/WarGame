@@ -62,7 +62,10 @@ fn step_and_see(world: &mut World, shooter: UnitId) -> Option<UnitId> {
     for event in &world.events {
         match event {
             WorldEvent::Shot(shot) if shot.shooter == shooter => return Some(shot.target),
-            WorldEvent::Shot(_) | WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
+            WorldEvent::Shot(_)
+            | WorldEvent::Hit(_)
+            | WorldEvent::ModuleBroken(_)
+            | WorldEvent::Died(_) => {}
         }
     }
     None

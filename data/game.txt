@@ -19,6 +19,9 @@
 #   armor_front   броня лба, борта и кормы, целые числа. Сторону решает
 #   armor_side    корпус, а не башня: до 45 градусов от носа это лоб,
 #   armor_rear    до 45 градусов от кормы корма, остальное борт
+#   module_repair сколько секунд экипаж чинит выбитый модуль (гусеницу,
+#                 двигатель, орудие), или none: модулей нет. Выбить модуль
+#                 может только пробившее попадание
 #   range         дальность, м
 #   reload        время между выстрелами, с
 #   damage        урон одного попадания, если броня пробита, целое число
@@ -58,6 +61,7 @@ unit infantry
     armor_front 0
     armor_side 0
     armor_rear 0
+    module_repair none
 
 unit vehicle
     speed 10
@@ -70,6 +74,7 @@ unit vehicle
     armor_front 150
     armor_side 80
     armor_rear 40
+    module_repair 25
 
 wreck vehicle
     lifetime 60

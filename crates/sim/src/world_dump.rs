@@ -20,6 +20,7 @@
 use crate::armor::ArmorSide;
 use crate::command::Command;
 use crate::event::WorldEvent;
+use crate::modules::{Module, Modules};
 use crate::path_queue::Waiting;
 use crate::stance::Stance;
 use crate::unit::{Side, Unit, UnitId, UnitKind, UnitState};
@@ -49,7 +50,7 @@ pub fn world_dump(world: &World) -> String {
     text.push_str(&format!("units {}\n", world.units.len()));
     for unit in world.units.iter() {
         text.push_str(&format!(
-            "  {}: {} at {}, {}, {}, side {}, health {}, stance {}\n",
+            "  {}: {} at {}, {}, {}, side {}, health {}, stance {}{}\n",
             unit_name(unit.id),
             kind_text(unit.kind),
             point_text(unit.position),
@@ -57,7 +58,12 @@ pub fn world_dump(world: &World) -> String {
             activity_text(world, unit),
             side_text(unit.side),
             unit.health,
-            stance_text(unit.stance)
+            stance_text(unit.stance),
+            // Целые модули не печатаются: это обычный случай.
+            match modules_text(&unit.modules) {
+                Some(modules) => format!(", broken {modules}"),
+                None => String::new(),
+            }
         ));
     }
 
@@ -232,6 +238,9 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
         world.game_data.reload_ticks_of(unit.kind)
     ));
     text.push_str(&format!("stance {}\n", stance_text(unit.stance)));
+    if let Some(modules) = modules_text(&unit.modules) {
+        text.push_str(&format!("broken {modules}\n"));
+    }
 
     text.push_str(&format!("path {}\n", count_text(unit.path.len(), "point")));
     for point in &unit.path {
@@ -342,6 +351,11 @@ pub fn event_text(event: &WorldEvent) -> String {
                 "not pierced"
             }
         ),
+        WorldEvent::ModuleBroken(broken) => format!(
+            "{} lost its {}",
+            unit_name(broken.unit),
+            module_text(broken.module)
+        ),
         WorldEvent::Died(died) => format!(
             "{} died, {} at {}",
             unit_name(died.unit),
@@ -356,6 +370,28 @@ fn armor_side_text(side: ArmorSide) -> &'static str {
         ArmorSide::Front => "front",
         ArmorSide::Side => "side",
         ArmorSide::Rear => "rear",
+    }
+}
+
+/// Выбитые модули и сколько тиков их чинить. `None`: все целы.
+fn modules_text(modules: &Modules) -> Option<String> {
+    let mut parts = Vec::new();
+    for (module, ticks) in modules.broken() {
+        parts.push(format!("{} ({ticks} ticks)", module_text(module)));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    }
+}
+
+/// Слово модуля. Его же показывает клиент.
+pub fn module_text(module: Module) -> &'static str {
+    match module {
+        Module::Tracks => "tracks",
+        Module::Engine => "engine",
+        Module::Gun => "gun",
     }
 }
 
@@ -918,6 +954,32 @@ mod tests {
             let dump = unit_dump(&world, unit_of(&world, other));
             assert!(dump.contains("commands 0\n"), "{dump}");
         }
+    }
+
+    #[test]
+    fn broken_modules_are_shown_and_intact_ones_are_not() {
+        let mut world = World::new(0, Map::new(8, 8));
+        let id = world.create_unit(point(3, 3), UnitKind::Vehicle, Side::First);
+        assert!(!world_dump(&world).contains("broken"));
+        assert!(!unit_dump(&world, unit_of(&world, id)).contains("broken"));
+
+        let unit = world.units.get_mut(id).expect("юнит есть");
+        unit.modules.break_module(Module::Tracks, 540);
+        unit.modules.break_module(Module::Gun, 7);
+        let event = crate::event::ModuleBroken {
+            unit: id,
+            module: Module::Gun,
+        };
+        world.events.push(WorldEvent::ModuleBroken(event));
+        let modules = "broken tracks (540 ticks), gun (7 ticks)\n";
+        let dump = world_dump(&world);
+        assert!(
+            dump.contains(&format!("stance defensive, {modules}")),
+            "{dump}"
+        );
+        assert!(dump.contains("unit 0 gen 0 lost its gun\n"), "{dump}");
+        let dump = unit_dump(&world, unit_of(&world, id));
+        assert!(dump.contains(&format!("\n{modules}")), "{dump}");
     }
 
     #[test]

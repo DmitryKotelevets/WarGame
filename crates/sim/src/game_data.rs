@@ -89,7 +89,7 @@ impl GameData {
         }
     }
 
-    /// Образцовые параметры с бронёй: для сценариев со строкой `armor`
+    /// Образцовые параметры с бронёй и модулями: для сценариев со строкой `armor`
     /// и тестов брони. Отдельный набор, а не правка `reference`: прежние
     /// тесты и сценарии проверяют другие правила, и броня сделала бы
     /// пехоту в них бессильной.
@@ -100,6 +100,8 @@ impl GameData {
             side: 80,
             rear: 40,
         };
+        // 25 секунд.
+        data.vehicle.module_repair_ticks = Some(750);
         // Винтовка танку не опасна ни с какой стороны, пушка пробивает
         // борт и корму, но не лоб.
         data.weapons[0].penetration = 10;
@@ -124,6 +126,12 @@ impl GameData {
             Some(weapon) => weapon.reload_ticks,
             None => 0,
         }
+    }
+
+    /// Полный ремонт модуля у вида в тиках. У кого модулей нет, ноль.
+    pub fn repair_ticks_of(&self, kind: UnitKind) -> u32 {
+        // Ноль здесь не прячет ошибку: у кого модулей нет, тому чинить нечего.
+        self.unit_stats(kind).module_repair_ticks.unwrap_or(0)
     }
 
     /// Параметры юнита вида `kind`.
@@ -240,6 +248,11 @@ fn check_unit(name: &str, stats: &UnitStats, weapon_count: usize) -> Result<(), 
     if stats.max_health == 0 {
         return Err(format!("unit {name}: health must be above 0"));
     }
+    if stats.module_repair_ticks == Some(0) {
+        return Err(format!(
+            "unit {name}: module_repair must be above 0, or 'none'"
+        ));
+    }
     match stats.weapon {
         None => {}
         Some(WeaponId(number)) => {
@@ -280,6 +293,7 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
         weapon,
         max_health,
         armor: Armor { front, side, rear },
+        module_repair_ticks,
     } = stats;
     hasher.write_i64(max_speed.raw());
     hasher.write_i64(acceleration.raw());
@@ -306,6 +320,14 @@ fn hash_unit_stats(stats: &UnitStats, hasher: &mut StateHasher) {
     hasher.write_u32(*front);
     hasher.write_u32(*side);
     hasher.write_u32(*rear);
+    // Сначала «есть ли модули», потом срок ремонта.
+    match module_repair_ticks {
+        None => hasher.write_u8(0),
+        Some(ticks) => {
+            hasher.write_u8(1);
+            hasher.write_u32(*ticks);
+        }
+    }
 }
 
 /// Применяет команду `SetGameData`: с этого тика мир живёт по новым числам.
@@ -332,6 +354,10 @@ pub fn set_game_data(world: &mut World, game_data: GameData) {
         // Перезарядка могла стать короче, а оружие пропасть.
         let reload_ticks = world.game_data.reload_ticks_of(unit.kind);
         unit.reload_left = unit.reload_left.min(reload_ticks);
+
+        // То же с ремонтом. Вид остался без модулей: чинить нечего.
+        let repair_ticks = world.game_data.repair_ticks_of(unit.kind);
+        unit.modules.limit_repair(repair_ticks);
     }
 }
 
@@ -357,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn armored_reference_differs_only_in_armor_and_penetration() {
+    fn armored_reference_differs_only_in_armor_penetration_and_modules() {
         let mut data = GameData::reference_with_armor();
         assert_eq!(data.check(), Ok(()));
         let tank = Armor {
@@ -370,6 +396,9 @@ mod tests {
         assert_eq!(data.weapons[0].penetration, 10);
         assert_eq!(data.weapons[1].penetration, 100);
 
+        assert_eq!(data.vehicle.module_repair_ticks, Some(750));
+
+        data.vehicle.module_repair_ticks = None;
         data.vehicle.armor = Armor::NONE;
         data.weapons[0].penetration = 0;
         data.weapons[1].penetration = 0;
@@ -385,7 +414,7 @@ mod tests {
     #[test]
     fn hash_depends_on_every_parameter() {
         // Каждая правка трогает ровно одно число образца.
-        let edits: [Edit; 31] = [
+        let edits: [Edit; 34] = [
             |data| data.infantry.max_speed = Fixed::from_ratio(1, 5),
             |data| data.infantry.acceleration = Fixed::from_ratio(1, 5),
             |data| data.infantry.weight = Fixed::from_int(2),
@@ -414,6 +443,9 @@ mod tests {
             |data| data.vehicle.armor.front = 1,
             |data| data.vehicle.armor.side = 1,
             |data| data.vehicle.armor.rear = 1,
+            |data| data.infantry.module_repair_ticks = Some(1),
+            |data| data.vehicle.module_repair_ticks = Some(1),
+            |data| data.vehicle.module_repair_ticks = Some(2),
             |data| data.wreck_ticks = 1801,
             |data| data.defensive_chase = Fixed::from_int(11),
             |data| data.aggressive_chase = Fixed::from_int(11),
@@ -433,7 +465,11 @@ mod tests {
 
     #[test]
     fn bad_numbers_are_named() {
-        let cases: [(Edit, &str); 15] = [
+        let cases: [(Edit, &str); 16] = [
+            (
+                |data| data.vehicle.module_repair_ticks = Some(0),
+                "vehicle: module_repair",
+            ),
             (
                 |data| data.infantry.max_speed = Fixed::ZERO,
                 "infantry: speed",

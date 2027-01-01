@@ -74,7 +74,7 @@ fn battle_ends_with_the_victory_of_one_side() {
                         dead_vehicles += 1;
                     }
                 }
-                WorldEvent::Shot(_) | WorldEvent::Hit(_) => {}
+                WorldEvent::Shot(_) | WorldEvent::Hit(_) | WorldEvent::ModuleBroken(_) => {}
             }
         }
         most_wrecks = most_wrecks.max(world.wrecks.len());
@@ -158,7 +158,7 @@ fn each_stance_treats_its_enemy_in_its_own_way() {
                     assert!(number < 4, "стрелял враг {number}");
                     targets[number].push(shot.target);
                 }
-                WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
+                WorldEvent::Hit(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
             }
         }
     }
@@ -207,7 +207,7 @@ fn only_the_armed_and_willing_turret_fires_while_driving_by() {
                     assert!(!shooter.path.is_empty(), "стрелял стоя");
                     targets.push(shot.target);
                 }
-                WorldEvent::Hit(_) | WorldEvent::Died(_) => {}
+                WorldEvent::Hit(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
             }
         }
     }
@@ -247,7 +247,7 @@ fn flank_attack_wins_the_battle_that_is_lost_head_on() {
                         side_hits += 1;
                     }
                 }
-                WorldEvent::Shot(_) | WorldEvent::Died(_) => {}
+                WorldEvent::Shot(_) | WorldEvent::ModuleBroken(_) | WorldEvent::Died(_) => {}
             }
         }
     }

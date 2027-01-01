@@ -106,6 +106,8 @@ pub fn events(state: &ServerState, arguments: &Value) -> Result<String, String> 
         match logged.event {
             WorldEvent::Shot(_) => shots += 1,
             WorldEvent::Hit(_) => hits += 1,
+            // В итоге не считается: в списке ниже эта строка есть.
+            WorldEvent::ModuleBroken(_) => {}
             WorldEvent::Died(_) => deaths += 1,
         }
         lines.push(format!(
@@ -179,7 +181,7 @@ mod tests {
         assert_eq!(text, dump.trim_end());
         assert!(
             text.starts_with(&format!(
-                "sim v{}, tick 10\nhash 649220407645e3e7\n",
+                "sim v{}, tick 10\nhash 7a93a5f34a4da3ab\n",
                 sim::SIM_VERSION
             )),
             "{text}"
@@ -195,7 +197,7 @@ mod tests {
         let state = state_with("scenarios/two_units.txt", 10);
         assert_eq!(
             hash(&state),
-            Ok("tick 10\nhash 649220407645e3e7".to_string())
+            Ok("tick 10\nhash 7a93a5f34a4da3ab".to_string())
         );
     }
 

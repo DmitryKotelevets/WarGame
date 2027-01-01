@@ -61,6 +61,9 @@ pub struct UnitStats {
     pub max_health: u32,
     /// Броня корпуса (`armor.rs`).
     pub armor: Armor,
+    /// Сколько тиков экипаж чинит выбитый модуль (`modules.rs`). Больше
+    /// нуля. `None`: модулей у вида нет.
+    pub module_repair_ticks: Option<u32>,
 }
 
 /// Поворот образцовой техники, и корпуса, и башни. Шаг 3° за тик, 90°
@@ -90,6 +93,7 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             // Меньше урона пушки (60): одно попадание убивает.
             max_health: 40,
             armor: Armor::NONE,
+            module_repair_ticks: None,
         },
         UnitKind::Vehicle => UnitStats {
             max_speed: Fixed::from_ratio(1, 4),
@@ -107,8 +111,9 @@ pub fn reference_stats(kind: UnitKind) -> UnitStats {
             max_health: 300,
             // Тоже без брони, в отличие от игры: прежние тесты и сценарии
             // проверяют другие правила, и броня сделала бы пехоту в них
-            // бессильной.
+            // бессильной. Модулей нет по той же причине.
             armor: Armor::NONE,
+            module_repair_ticks: None,
         },
     }
 }

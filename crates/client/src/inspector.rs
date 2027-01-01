@@ -23,11 +23,12 @@
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, egui};
+use sim::modules::Modules;
 use sim::stance::Stance;
 use sim::unit::{Unit, UnitId, UnitState};
 use sim::vec2::Vec2Fixed;
 use sim::world::World as SimulationWorld;
-use sim::world_dump::side_text;
+use sim::world_dump::{module_text, side_text};
 
 use crate::selection::Selection;
 use crate::simulation::SimWorld;
@@ -108,7 +109,7 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
         None => "Target: none".to_string(),
     };
 
-    vec![
+    let mut lines = vec![
         format!("Selected: {}", selected.len()),
         format!(
             "Unit: index {}, generation {}",
@@ -124,7 +125,27 @@ pub fn inspector_lines(selected: &[UnitId], world: &SimulationWorld) -> Vec<Stri
             world.game_data.unit_stats(unit.kind).max_health
         ),
         format!("Stance: {}", stance_words(unit.stance)),
-    ]
+    ];
+    // Строка есть, только когда что-то выбито.
+    if let Some(line) = modules_line(&unit.modules) {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Выбитые модули и сколько секунд до конца ремонта. `None`: все целы.
+fn modules_line(modules: &Modules) -> Option<String> {
+    let mut parts = Vec::new();
+    for (module, ticks) in modules.broken() {
+        // Вверх: ноль секунд у ещё выбитого сбивал бы с толку.
+        let seconds = ticks.div_ceil(sim::TICKS_PER_SECOND);
+        parts.push(format!("{} {seconds} s", module_text(module)));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("Modules: {}", parts.join(", ")))
+    }
 }
 
 /// Запоминает, занят ли курсор отладочным окном. Работает каждый кадр
@@ -260,6 +281,18 @@ mod tests {
         assert_eq!(lines[4], "State: moving");
         // За шаг юнит сдвинулся с места.
         assert_ne!(lines[2], "Position: 3.00, 4.00");
+    }
+
+    #[test]
+    fn broken_modules_are_named_with_the_seconds_left() {
+        let mut modules = Modules::INTACT;
+        assert_eq!(modules_line(&modules), None);
+        modules.tracks = 540;
+        modules.gun = 1;
+        assert_eq!(
+            modules_line(&modules),
+            Some("Modules: tracks 18 s, gun 1 s".to_string())
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@
 //! Остановившийся выходит из группового приказа: иначе обмен местами
 //! (`place_swap.rs`) тут же отдал бы ему чужой путь, и он поехал бы снова.
 //!
+//! Танк без гусеницы приказа не бросает: его не держат, он чинится.
+//!
 //! Для детерминизма: сначала решения для всех по одним и тем же
 //! позициям, потом они применяются.
 
@@ -127,9 +129,9 @@ pub fn stop_blocked_units(world: &mut World, grid: &SpatialGrid) {
 
 /// Решение для одного юнита.
 fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Decision {
-    // Никуда не едет или продвинулся: считать заново отсюда.
+    // Никуда не едет, не может или продвинулся: считать заново отсюда.
     let shift = (unit.position - unit.progress.from).length();
-    if unit.path.is_empty() || shift > progress_distance() {
+    if is_standing(unit) || shift > progress_distance() {
         return Decision::Continue(Progress::starting_at(unit.position));
     }
     let ticks = unit.progress.ticks + 1;

@@ -48,10 +48,14 @@ pub fn is_thinking(tick: Tick, id: UnitId) -> bool {
 /// целится. Список идёт по номеру ячейки юнита.
 ///
 /// Едущий к цели не считается: стрелять он начнёт ещё не скоро. А кто бьёт
-/// по дороге, тот считается: его цель уже на дальности.
+/// по дороге, тот считается: его цель уже на дальности. Юнит с выбитым
+/// орудием целится, но залпа не даст, и тоже не считается.
 pub fn aimed_damage(world: &World) -> Vec<u64> {
     let mut damage = vec![0; world.units.slot_count()];
     for unit in world.units.iter() {
+        if !unit.is_gun_working() {
+            continue;
+        }
         let target = match aimed_target(unit) {
             Some(target) => target,
             None => continue,
@@ -117,7 +121,10 @@ pub fn choose_target(
         let is_current = current == Some(id);
         let mut damage_of_others = aimed[slot_of(enemy)];
         if is_current {
-            damage_of_others -= u64::from(weapon.damage);
+            // Без орудия его залпа в сумме и не было.
+            if unit.is_gun_working() {
+                damage_of_others -= u64::from(weapon.damage);
+            }
             enemy_score = enemy_score * Fixed::from_ratio(5, 4);
         }
         if damage_of_others >= u64::from(enemy.health) {
