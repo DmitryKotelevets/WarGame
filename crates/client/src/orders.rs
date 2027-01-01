@@ -1,8 +1,13 @@
 //! Приказы игрока выделенным юнитам, все правой кнопкой мыши:
-//! - по земле: ехать в эту точку;
+//! - по земле: ехать в эту точку; протянуть и отпустить: ещё и встать
+//!   лицом туда, куда протянул (`order_drag.rs`);
 //! - по врагу: атаковать его (`Command::Attack`);
 //! - по земле с зажатым Ctrl: идти туда с атакой (`Command::AttackMove`).
 //!   Привычная для этого клавиша A занята: она двигает камеру.
+//!
+//! Атака уходит при нажатии кнопки. Приказ по земле здесь только
+//! начинается, а уходит при отпускании (`order_drag::finish`): до него
+//! неизвестно, клик это или протяжка.
 //!
 //! Клиент сам мир не меняет. Он ставит команду через
 //! `World::schedule_command`, тем же путём, каким команды придут от ИИ
@@ -35,6 +40,7 @@ use sim::vec2::Vec2Fixed;
 
 use crate::cursor::CursorGround;
 use crate::inspector::PointerOverUi;
+use crate::order_drag::{GroundDrag, OrderDrag};
 use crate::order_marker::OrderMarker;
 use crate::player::PLAYER_SIDE;
 use crate::scenario_run::ScenarioRun;
@@ -111,10 +117,10 @@ fn enemy_under_cursor(
     Some((id, world_position(units.get(id)?.position)))
 }
 
-/// Правый клик: приказ выделенным юнитам, какой именно, сказано в начале
-/// файла.
+/// Нажатие правой кнопки: по врагу приказ атаковать, по земле начало
+/// приказа ехать.
 /// Работает каждый кадр после `cursor::track` и выделения мышью.
-// У системы десять параметров, а clippy считает подозрительными функции
+// У системы одиннадцать параметров, а clippy считает подозрительными функции
 // длиннее семи. Параметры системы Bevy это список того, что она читает
 // и пишет, поэтому проверка здесь выключена, как
 // у `selection_drag::select_with_mouse`.
@@ -129,11 +135,14 @@ pub fn give_orders(
     selection: Res<Selection>,
     mut sim_world: ResMut<SimWorld>,
     mut order_marker: ResMut<OrderMarker>,
+    mut order_drag: ResMut<OrderDrag>,
     run: Option<ResMut<ScenarioRun>>,
 ) {
     if !buttons.just_pressed(MouseButton::Right) {
         return;
     }
+    // Новое нажатие отменяет прежнее, даже если само ничего не начнёт.
+    order_drag.active = None;
     if pointer_over_ui.over {
         // Кликнули по отладочному окну, а не по земле под ним.
         return;
@@ -146,36 +155,55 @@ pub fn give_orders(
     }
 
     let enemy = enemy_under_cursor(cursor_ground.ray, &drawn_units, &sim_world.world.units);
-    let (command, point) = match enemy {
-        Some((target, point)) => (Command::Attack { units, target }, point),
-        None => {
-            let point = match cursor_ground.point {
-                Some(point) => point,
-                // Курсор не над землёй: показывать некуда.
-                None => return,
-            };
-            if !crate::terrain::contains(&ground, point) {
-                // Точка за краем карты.
-                return;
-            }
-            let with_attack = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-            (ground_command(units, sim_point(point), with_attack), point)
-        }
-    };
-    let is_attack = match &command {
-        Command::Attack { .. } | Command::AttackMove { .. } => true,
-        Command::MoveTo { .. }
-        | Command::MoveGroup { .. }
-        | Command::SpawnUnit { .. }
-        | Command::SetGameData(_)
-        | Command::SetStance { .. }
-        | Command::Face { .. } => false,
-    };
+    if let Some((target, point)) = enemy {
+        let command = Command::Attack { units, target };
+        send_order(
+            &mut sim_world,
+            run,
+            &mut order_marker,
+            vec![command],
+            point,
+            true,
+        );
+        return;
+    }
 
+    let (point, screen) = match (cursor_ground.point, cursor_ground.screen) {
+        (Some(point), Some(screen)) => (point, screen),
+        // Курсор не над землёй: ехать некуда.
+        (None, _) | (_, None) => return,
+    };
+    if !crate::terrain::contains(&ground, point) {
+        // Точка за краем карты.
+        return;
+    }
+    order_drag.active = Some(GroundDrag {
+        start: point,
+        start_screen: screen,
+        current: point,
+        current_screen: screen,
+        // Ctrl запоминается при нажатии: отпустить его чуть раньше кнопки
+        // не должно превратить атаку в обычную поездку.
+        with_attack: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+    });
+}
+
+/// Отправляет приказ в симуляцию и ставит маркер в точку `point`.
+/// Команд может быть несколько: они применятся на одном тике по порядку.
+pub fn send_order(
+    sim_world: &mut SimWorld,
+    run: Option<ResMut<ScenarioRun>>,
+    order_marker: &mut OrderMarker,
+    commands: Vec<Command>,
+    point: Vec3,
+    is_attack: bool,
+) {
     // Приказ на текущий тик: его применит ближайший `step()`. На паузе
     // команда ждёт в очереди, пока время не пойдёт.
     let tick = sim_world.world.tick;
-    sim_world.world.schedule_command(tick, command);
+    for command in commands {
+        sim_world.world.schedule_command(tick, command);
+    }
 
     // Прогон сценария с этого момента расходится с прогоном без окна:
     // хеш с эталоном больше не сойдётся (`scenario_run.rs`).
@@ -183,15 +211,15 @@ pub fn give_orders(
         run.modified = true;
     }
 
-    // Отклик игроку сразу, в этом же кадре: маркер в точке клика.
+    // Отклик игроку сразу, в этом же кадре: маркер в точке приказа.
     // Симуляция применит команды только на ближайшем тике.
     order_marker.point = Some(point);
     order_marker.age = 0.0;
     order_marker.is_attack = is_attack;
 }
 
-/// Приказ для клика по земле. Список юнитов не пуст.
-fn ground_command(units: Vec<UnitId>, target: Vec2Fixed, with_attack: bool) -> Command {
+/// Приказ ехать в точку на земле. Список юнитов не пуст.
+pub fn ground_command(units: Vec<UnitId>, target: Vec2Fixed, with_attack: bool) -> Command {
     if with_attack {
         Command::AttackMove { units, target }
     } else if units.len() == 1 {
@@ -208,8 +236,10 @@ fn ground_command(units: Vec<UnitId>, target: Vec2Fixed, with_attack: bool) -> C
     }
 }
 
+// Модуль тестов открыт для соседей: миром и приложением отсюда пользуются
+// и тесты `order_drag`.
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::unit_view::fixed_to_f32;
     use sim::unit::Unit;
@@ -275,9 +305,9 @@ mod tests {
 
     /// Точка на земле, в которую тесты отдают приказ, и она же в осях
     /// симуляции. Дроби из степеней двойки: перевод точный.
-    const CLICK: Vec3 = Vec3::new(8.5, 0.0, -3.25);
+    pub const CLICK: Vec3 = Vec3::new(8.5, 0.0, -3.25);
 
-    fn click_target() -> Vec2Fixed {
+    pub fn click_target() -> Vec2Fixed {
         Vec2Fixed::new(SimFixed::from_ratio(17, 2), SimFixed::from_ratio(13, 4))
     }
 
@@ -298,30 +328,35 @@ mod tests {
         SimWorld { world }
     }
 
-    /// Приложение Bevy без окна: мир из пяти юнитов и система `give_orders`.
+    /// Приложение Bevy без окна: мир из пяти юнитов и системы приказа.
     /// Точку под курсором и выделение тест задаёт сам.
-    fn test_app(point: Option<Vec3>, selected: Vec<UnitId>) -> App {
+    pub fn test_app(point: Option<Vec3>, selected: Vec<UnitId>) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .insert_resource(CursorGround { ray: None, point })
+            .insert_resource(CursorGround {
+                screen: Some(Vec2::ZERO),
+                ray: None,
+                point,
+            })
             .insert_resource(Selection { units: selected })
             .insert_resource(test_world())
             .insert_resource(crate::terrain::ground_rect(&test_map()))
             .init_resource::<OrderMarker>()
             .init_resource::<PointerOverUi>()
-            .add_systems(Update, give_orders);
+            .init_resource::<OrderDrag>()
+            .add_systems(Update, (give_orders, crate::order_drag::finish).chain());
         app
     }
 
     /// Идентификаторы всех пяти юнитов мира по порядку.
-    fn unit_ids() -> Vec<UnitId> {
+    pub fn unit_ids() -> Vec<UnitId> {
         let sim_world = test_world();
         sim_world.world.units.iter().map(|unit| unit.id).collect()
     }
 
-    /// Кадр, в котором нажата кнопка мыши.
+    /// Клик: кадр, в котором кнопка нажата, и кадр, в котором отпущена.
     fn frame_with_button(app: &mut App, button: MouseButton) {
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
@@ -332,6 +367,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .reset_all();
+        app.update();
     }
 
     fn step(app: &mut App) {
@@ -354,7 +390,7 @@ mod tests {
     }
 
     /// Команды, ждущие в очереди мира, по порядку.
-    fn queued_commands(app: &App) -> Vec<Command> {
+    pub fn queued_commands(app: &App) -> Vec<Command> {
         let sim_world = app.world().resource::<SimWorld>();
         let mut commands = Vec::new();
         for scheduled in sim_world.world.commands.scheduled() {
@@ -445,7 +481,7 @@ mod tests {
 
     /// Делает юнита `id` врагом, ставит его куб в `at` и направляет луч
     /// курсора на куб сверху.
-    fn put_enemy_under_the_cursor(app: &mut App, id: UnitId, at: Vec3) {
+    pub fn put_enemy_under_the_cursor(app: &mut App, id: UnitId, at: Vec3) {
         let mut sim_world = app.world_mut().resource_mut::<SimWorld>();
         let unit = sim_world.world.units.get_mut(id).expect("юнит есть");
         unit.side = crate::player::ENEMY_SIDE;
@@ -633,7 +669,7 @@ mod tests {
     }
 
     /// Маркер приказа: где он и сколько ему секунд.
-    fn marker(app: &App) -> (Option<Vec3>, f32) {
+    pub fn marker(app: &App) -> (Option<Vec3>, f32) {
         let order_marker = app.world().resource::<OrderMarker>();
         (order_marker.point, order_marker.age)
     }

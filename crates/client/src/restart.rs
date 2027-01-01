@@ -21,6 +21,7 @@ use sim::map::Map;
 
 use crate::combat_view::CombatEffects;
 use crate::data_file::{DataFile, DataStatus};
+use crate::order_drag::OrderDrag;
 use crate::order_marker::OrderMarker;
 use crate::scenario_run::ScenarioRun;
 use crate::selection::Selection;
@@ -80,6 +81,7 @@ pub fn restart(
     mut selection: ResMut<Selection>,
     mut effects: ResMut<CombatEffects>,
     mut order_marker: ResMut<OrderMarker>,
+    mut order_drag: ResMut<OrderDrag>,
     mut virtual_time: ResMut<Time<Virtual>>,
     mut fixed_time: ResMut<Time<Fixed>>,
     shapes: Res<UnitShapes>,
@@ -108,6 +110,7 @@ pub fn restart(
     selection.units.clear();
     *effects = CombatEffects::default();
     *order_marker = OrderMarker::default();
+    *order_drag = OrderDrag::default();
 
     // Формы создаются здесь же, а не на ближайшем тике: иначе кадр
     // до него был бы пустым.
@@ -164,6 +167,7 @@ mod tests {
             .init_resource::<Selection>()
             .init_resource::<CombatEffects>()
             .init_resource::<OrderMarker>()
+            .init_resource::<OrderDrag>()
             .add_systems(PreUpdate, restart.run_if(is_requested))
             .add_systems(
                 FixedUpdate,
@@ -311,6 +315,8 @@ mod tests {
         let id = sim(&app).units.iter().next().expect("somebody lives").id;
         app.world_mut().resource_mut::<Selection>().units = vec![id];
         app.world_mut().resource_mut::<OrderMarker>().point = Some(Vec3::ONE);
+        app.world_mut().resource_mut::<OrderDrag>().active =
+            Some(crate::order_drag::tests::some_drag());
         app.world_mut().resource_mut::<ScenarioRun>().modified = true;
         assert!(!app.world().resource::<CombatEffects>().is_empty());
         let mut time = app.world_mut().resource_mut::<Time<Virtual>>();
@@ -321,6 +327,7 @@ mod tests {
         let world = app.world();
         assert!(world.resource::<Selection>().units.is_empty());
         assert_eq!(world.resource::<OrderMarker>().point, None);
+        assert!(world.resource::<OrderDrag>().active.is_none());
         assert!(!world.resource::<ScenarioRun>().modified);
         assert!(world.resource::<CombatEffects>().is_empty());
         assert_eq!(world.resource::<Time<Fixed>>().overstep(), Duration::ZERO);

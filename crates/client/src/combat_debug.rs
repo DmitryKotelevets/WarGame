@@ -122,9 +122,14 @@ fn arrow(map: &Map, from: Vec2Fixed, to: Vec2Fixed) -> [Vec3; 3] {
     // Если точки совпали, направления нет: `normalize_or_zero` даёт ноль,
     // и стрелка сжимается в точку.
     let direction = (to - from).normalize_or_zero();
+    arrow_head(map, to - direction * ARROW_GAP, direction)
+}
+
+/// Остриё стрелки на земле: две черты, которые сходятся в `tip`.
+/// Точка и направление (длины 1) в плоских координатах Bevy: x и z.
+pub fn arrow_head(map: &Map, tip: Vec2, direction: Vec2) -> [Vec3; 3] {
     // `perp` поворачивает вектор на четверть оборота.
     let side = direction.perp() * ARROW_HALF_WIDTH;
-    let tip = to - direction * ARROW_GAP;
     let back = tip - direction * ARROW_LENGTH;
     [back + side, tip, back - side].map(|point| lifted_point(map, point.x, point.y))
 }

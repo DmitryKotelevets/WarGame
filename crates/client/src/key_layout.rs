@@ -2,7 +2,7 @@
 //!
 //! ВНИМАНИЕ: это второе место, где записаны клавиши. Сами они живут
 //! в системах ввода (`camera_pan.rs`, `camera_orbit.rs`, `orders.rs`,
-//! `selection_drag.rs`, `stance_keys.rs`, `simulation.rs`, `debug_draw.rs`,
+//! `order_drag.rs`, `selection_drag.rs`, `stance_keys.rs`, `simulation.rs`, `debug_draw.rs`,
 //! `console.rs`, `menu.rs`). Появилась или сменилась клавиша: поправь
 //! и здесь. Одно место на всё появится вместе с переназначением (шаг 13.4).
 //!
@@ -46,6 +46,7 @@ pub const KEY_GROUPS: &[KeyGroup] = &[
             row("Left click", "select a unit"),
             row("Left drag", "select your units in the box"),
             row("Right click on the ground", "move"),
+            row("Right drag", "move and face that way"),
             row("Right click on an enemy", "attack it"),
             row("Ctrl + right click", "move and attack on the way"),
             row("H", "hold position on / off"),

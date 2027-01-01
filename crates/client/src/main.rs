@@ -33,6 +33,7 @@ mod inspector;
 mod key_layout;
 mod menu;
 mod module_badges;
+mod order_drag;
 mod order_marker;
 mod orders;
 mod overlay;
@@ -174,6 +175,7 @@ fn main() -> ExitCode {
         .init_resource::<selection::Selection>()
         .init_resource::<selection_drag::SelectionDrag>()
         .init_resource::<order_marker::OrderMarker>()
+        .init_resource::<order_drag::OrderDrag>()
         .init_resource::<inspector::PointerOverUi>()
         .init_resource::<debug_draw::DebugDraw>()
         .init_resource::<console::Console>()
@@ -265,9 +267,10 @@ fn main() -> ExitCode {
         // под курсором: луч идёт уже из нового положения камеры.
         // Выделение мышью читает этот луч, а рамка на экране рисуется
         // по тому, что выделение мышью записало в этом же кадре.
-        // Приказ читает точку на земле и выделение. Маркер приказа
-        // рисуется сразу за приказом, в том же кадре, и только потом
-        // стареет: в кадре клика он виден в полном размере.
+        // Приказ читает точку на земле и выделение. Нажатие правой кнопки
+        // разбирает `give_orders`, отпускание `finish`. Маркер приказа
+        // рисуется после них, в том же кадре, и только потом
+        // стареет: в кадре приказа он виден в полном размере.
         // Пока открыто меню, ввод камеры, выделение и приказы не работают
         // (`run_if`), а остальное рисуется как обычно.
         .add_systems(
@@ -281,7 +284,9 @@ fn main() -> ExitCode {
                 selection_drag::select_with_mouse.run_if(menu::is_closed),
                 selection_drag::show_box,
                 orders::give_orders.run_if(menu::is_closed),
+                order_drag::finish.run_if(menu::is_closed),
                 stance_keys::give_stance,
+                order_drag::draw,
                 order_marker::draw,
                 order_marker::age,
             )

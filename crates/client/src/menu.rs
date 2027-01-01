@@ -23,6 +23,7 @@ use bevy_egui::{EguiContexts, egui};
 
 use crate::console::Console;
 use crate::key_layout::KEY_GROUPS;
+use crate::order_drag::OrderDrag;
 use crate::restart::RestartRequest;
 use crate::selection_drag::SelectionDrag;
 
@@ -81,15 +82,17 @@ pub fn toggle_and_take_keys(
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
     mut drag: ResMut<SelectionDrag>,
+    mut order_drag: ResMut<OrderDrag>,
     console: Res<Console>,
 ) {
     if keys.just_pressed(KeyCode::Escape) && !console.open {
         match menu.page {
             MenuPage::Closed => {
                 open(&mut menu, &mut time);
-                // Рамка, которую игрок тянул, отменяется: отпустить кнопку
-                // он может уже по меню.
+                // Рамка и приказ, которые игрок тянул, отменяются: отпустить
+                // кнопку он может уже по меню.
                 drag.start = None;
+                order_drag.active = None;
             }
             MenuPage::Main => close(&mut menu, &mut time),
             MenuPage::Keys => menu.page = MenuPage::Main,
@@ -199,6 +202,7 @@ mod tests {
             .init_resource::<Menu>()
             .init_resource::<Console>()
             .init_resource::<SelectionDrag>()
+            .init_resource::<OrderDrag>()
             .init_resource::<MouseRuns>()
             .add_systems(
                 PreUpdate,
@@ -286,6 +290,15 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         tap(&mut app, KeyCode::Escape);
         assert!(!time_is_stopped(&app));
+    }
+
+    #[test]
+    fn open_menu_cancels_the_order_being_dragged() {
+        let mut app = test_app();
+        app.world_mut().resource_mut::<OrderDrag>().active =
+            Some(crate::order_drag::tests::some_drag());
+        tap(&mut app, KeyCode::Escape);
+        assert!(app.world().resource::<OrderDrag>().active.is_none());
     }
 
     #[test]

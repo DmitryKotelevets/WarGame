@@ -26,6 +26,9 @@ use crate::simulation::SimWorld;
 /// Что находится под курсором, в координатах Bevy.
 #[derive(Resource, Default)]
 pub struct CursorGround {
+    /// Место курсора в логических пикселях окна. `None`, если курсора
+    /// нет в окне.
+    pub screen: Option<Vec2>,
     /// Луч из камеры через курсор. `None`, если курсора нет в окне
     /// или камера ещё не готова.
     pub ray: Option<Ray3d>,
@@ -78,6 +81,7 @@ pub fn track(
         .single()
         .expect("track: there must be exactly one camera");
 
+    cursor_ground.screen = cursor;
     cursor_ground.ray = match cursor {
         Some(cursor) => cursor_ray(camera, camera_transform, cursor),
         None => None,

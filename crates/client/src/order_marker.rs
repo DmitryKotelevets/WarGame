@@ -4,7 +4,8 @@
 //! тика симуляции: между кликом и первым движением юнита проходит
 //! до 33 мс, и без отклика управление ощущается вязким. Поэтому маркер
 //! рисуется по точке клика, а не по состоянию мира. Ставит его
-//! `orders::give_orders`, когда приказ действительно отдан.
+//! `orders::send_order`, когда приказ действительно отдан. Пока игрок
+//! держит кнопку и приказа ещё нет, такое же кольцо рисует `order_drag.rs`.
 //!
 //! Кольцо за полсекунды сжимается к точке клика и исчезает: видно
 //! и место, и момент приказа. Маркер один: новый приказ заменяет прежний.
@@ -24,7 +25,7 @@ use crate::simulation::SimWorld;
 pub const LIFETIME: f32 = 0.5;
 
 /// Радиус кольца в момент клика, метры.
-const START_RADIUS: f32 = 1.5;
+pub const START_RADIUS: f32 = 1.5;
 
 /// Радиус кольца в конце жизни, метры. Не ноль: кольцо, сжавшееся
 /// в точку, в последних кадрах было бы не видно.
@@ -48,6 +49,15 @@ pub struct OrderMarker {
     pub is_attack: bool,
 }
 
+/// Цвет приказа на земле: красный, если он с атакой.
+pub fn order_color(is_attack: bool) -> Color {
+    if is_attack {
+        ATTACK_COLOR
+    } else {
+        MARKER_COLOR
+    }
+}
+
 /// Радиус кольца для маркера такого возраста (секунды). Равномерно
 /// убывает от `START_RADIUS` до `END_RADIUS`. `None`: маркер отжил своё.
 pub fn marker_radius(age: f32) -> Option<f32> {
@@ -59,8 +69,8 @@ pub fn marker_radius(age: f32) -> Option<f32> {
     Some(START_RADIUS + (END_RADIUS - START_RADIUS) * fraction)
 }
 
-/// Рисует маркер. Работает каждый кадр сразу после `orders::give_orders`
-/// и до `age`: в кадре клика маркер виден в полном размере.
+/// Рисует маркер. Работает каждый кадр после отправки приказа
+/// и до `age`: в кадре приказа маркер виден в полном размере.
 pub fn draw(order_marker: Res<OrderMarker>, sim_world: Res<SimWorld>, mut gizmos: Gizmos) {
     let point = match order_marker.point {
         Some(point) => point,
@@ -73,12 +83,7 @@ pub fn draw(order_marker: Res<OrderMarker>, sim_world: Res<SimWorld>, mut gizmos
     };
 
     let ring = ring_on_ground(&sim_world.world.map, point, radius);
-    let color = if order_marker.is_attack {
-        ATTACK_COLOR
-    } else {
-        MARKER_COLOR
-    };
-    gizmos.linestrip(ring, color);
+    gizmos.linestrip(ring, order_color(order_marker.is_attack));
 }
 
 /// Старит маркер на время кадра и убирает его, когда жизнь кончилась.
