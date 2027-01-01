@@ -9,24 +9,28 @@
 //! Сверка, а не события симуляции: события «юнит создан» в `sim` нет,
 //! а сверка с самим миром не ошибётся, даже если событие пропущено.
 //!
-//! Сами формы (цилиндр пехоты, корпус, башня и ствол техники, «нос») и материалы
+//! Сами формы (боец и его винтовка, корпус, башня и ствол техники, «нос») и материалы
 //! создаются один раз и лежат в ресурсе `UnitShapes`: каждая сущность
-//! держит указатель на общую форму, а не свою копию. Размеры форм
+//! держит указатель на общую форму, а не свою копию. У пехоты форм столько,
+//! сколько бойцов живо, за этим следит `soldier_view`. Размеры форм
 //! и расчёт позы описаны в `unit_pose`.
 
 use bevy::prelude::*;
-use sim::map::Map;
-use sim::unit::{Unit, UnitId, UnitKind};
+use sim::unit::{Side, Unit, UnitId, UnitKind};
+use sim::world::World as SimState;
 
 use crate::player::PLAYER_SIDE;
 use crate::simulation::SimWorld;
+use crate::soldier_view::{
+    RIFLE_LENGTH, RIFLE_THICKNESS, SOLDIER_HEIGHT, SOLDIER_RADIUS, add_soldiers, soldier_count,
+};
 use crate::turret_view::{
     BARREL_LENGTH, BARREL_THICKNESS, TURRET_HEIGHT, TURRET_SIDE, TurretView, barrel_offset,
     turret_offset, turret_rotation,
 };
 use crate::unit_pose::{
-    INFANTRY_HEIGHT, INFANTRY_RADIUS, NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT,
-    VEHICLE_LENGTH, VEHICLE_WIDTH, nose_offset, unit_pose, vehicle_mesh_offset,
+    NOSE_HEIGHT, NOSE_LENGTH, NOSE_WIDTH, VEHICLE_HEIGHT, VEHICLE_LENGTH, VEHICLE_WIDTH,
+    nose_offset, unit_pose, vehicle_mesh_offset,
 };
 use crate::unit_view::{UnitFacing, UnitView};
 
@@ -62,7 +66,8 @@ const HOWITZER_ELEVATION: f32 = 0.61;
 /// или материал в хранилище Bevy.
 #[derive(Resource)]
 pub struct UnitShapes {
-    pub infantry_mesh: Handle<Mesh>,
+    pub soldier_mesh: Handle<Mesh>,
+    pub rifle_mesh: Handle<Mesh>,
     pub vehicle_mesh: Handle<Mesh>,
     pub nose_mesh: Handle<Mesh>,
     pub turret_mesh: Handle<Mesh>,
@@ -81,9 +86,10 @@ pub fn new_unit_shapes(
 ) -> UnitShapes {
     // Ось цилиндра вертикальна. У корпуса длина идёт вдоль оси X: это
     // перёд формы (`unit_pose`).
-    let infantry_mesh = meshes.add(Cylinder::new(INFANTRY_RADIUS, INFANTRY_HEIGHT));
-    // Корпус ниже цилиндра, поэтому его вершины сдвинуты вниз: дно
-    // обеих форм на одной высоте под центром сущности.
+    let soldier_mesh = meshes.add(Cylinder::new(SOLDIER_RADIUS, SOLDIER_HEIGHT));
+    let rifle_mesh = meshes.add(Cuboid::new(RIFLE_LENGTH, RIFLE_THICKNESS, RIFLE_THICKNESS));
+    // Корпус ниже коробки юнита, поэтому его вершины сдвинуты вниз: дно
+    // формы и дно коробки на одной высоте под центром сущности.
     let hull = Cuboid::new(VEHICLE_LENGTH, VEHICLE_HEIGHT, VEHICLE_WIDTH);
     let vehicle_mesh = meshes.add(Mesh::from(hull).translated_by(vehicle_mesh_offset()));
     let nose_mesh = meshes.add(Cuboid::new(NOSE_LENGTH, NOSE_HEIGHT, NOSE_WIDTH));
@@ -94,7 +100,8 @@ pub fn new_unit_shapes(
     let howitzer_mesh = meshes.add(howitzer);
 
     UnitShapes {
-        infantry_mesh,
+        soldier_mesh,
+        rifle_mesh,
         vehicle_mesh,
         nose_mesh,
         turret_mesh,
@@ -107,21 +114,20 @@ pub fn new_unit_shapes(
     }
 }
 
-/// Создаёт форму юнита `unit` в его нынешней позе.
-pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit: &Unit) {
-    let pose = unit_pose(map, unit);
+/// Материал формы юнита этой стороны.
+pub fn side_material(shapes: &UnitShapes, side: Side) -> Handle<StandardMaterial> {
     // `clone` указателя дёшев: копируется ссылка, счётчик владельцев
-    // растёт на один. Сама форма не копируется.
-    let mesh = match unit.kind {
-        UnitKind::Infantry => shapes.infantry_mesh.clone(),
-        UnitKind::Vehicle | UnitKind::Artillery => shapes.vehicle_mesh.clone(),
-    };
-    let is_enemy = unit.side != PLAYER_SIDE;
-    let material = if is_enemy {
-        shapes.enemy_material.clone()
-    } else {
+    // растёт на один. Сам материал не копируется.
+    if side == PLAYER_SIDE {
         shapes.material.clone()
-    };
+    } else {
+        shapes.enemy_material.clone()
+    }
+}
+
+/// Создаёт форму юнита `unit` в его нынешней позе.
+pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, world: &SimState, unit: &Unit) {
+    let pose = unit_pose(&world.map, unit);
     let mut shape = commands.spawn((
         UnitView {
             id: unit.id,
@@ -133,23 +139,22 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             previous: pose.rotation,
             current: pose.rotation,
         },
-        Mesh3d(mesh),
-        MeshMaterial3d(material.clone()),
         Transform::from_translation(pose.centre).with_rotation(pose.rotation),
-        // «Нос» это дочерняя сущность: её место задано относительно
-        // формы, и Bevy сам двигает и поворачивает её вместе с формой.
-        children![(
-            Mesh3d(shapes.nose_mesh.clone()),
-            MeshMaterial3d(shapes.nose_material.clone()),
-            Transform::from_translation(nose_offset(unit.kind)),
-        )],
+        // У отряда своей формы нет, но видимость нужна: дочерние берут
+        // её у родителя.
+        Visibility::default(),
     ));
-    if is_enemy {
+    if unit.side != PLAYER_SIDE {
         shape.insert(EnemyShape);
     }
     match unit.kind {
-        UnitKind::Infantry => {}
+        UnitKind::Infantry => {
+            let squad = shape.id();
+            let count = soldier_count(world, unit);
+            add_soldiers(commands, shapes, squad, unit, 0..count);
+        }
         UnitKind::Vehicle => {
+            add_hull(&mut shape, shapes, unit);
             // Башня того же цвета, что корпус, ствол тёмный, как «нос».
             // Ствол дочерний у башни и поворачивается вместе с ней.
             let rotation = turret_rotation(unit);
@@ -160,7 +165,7 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
                     current: rotation,
                 },
                 Mesh3d(shapes.turret_mesh.clone()),
-                MeshMaterial3d(material),
+                MeshMaterial3d(side_material(shapes, unit.side)),
                 Transform::from_translation(turret_offset()).with_rotation(rotation),
                 children![(
                     Mesh3d(shapes.barrel_mesh.clone()),
@@ -170,6 +175,7 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             ));
         }
         UnitKind::Artillery => {
+            add_hull(&mut shape, shapes, unit);
             // Башни нет: ствол закреплён на корпусе и поворачивается с ним.
             shape.with_child((
                 Mesh3d(shapes.howitzer_mesh.clone()),
@@ -178,6 +184,21 @@ pub fn spawn_shape(commands: &mut Commands, shapes: &UnitShapes, map: &Map, unit
             ));
         }
     }
+}
+
+/// Даёт машине корпус и «нос» на нём.
+fn add_hull(shape: &mut EntityCommands, shapes: &UnitShapes, unit: &Unit) {
+    shape.insert((
+        Mesh3d(shapes.vehicle_mesh.clone()),
+        MeshMaterial3d(side_material(shapes, unit.side)),
+    ));
+    // «Нос» это дочерняя сущность: её место задано относительно
+    // формы, и Bevy сам двигает и поворачивает её вместе с формой.
+    shape.with_child((
+        Mesh3d(shapes.nose_mesh.clone()),
+        MeshMaterial3d(shapes.nose_material.clone()),
+        Transform::from_translation(nose_offset()),
+    ));
 }
 
 /// Место ствола гаубицы относительно центра корпуса: задран вверх, казённик
@@ -231,7 +252,7 @@ pub fn add_new_units(
     }
     for unit in world.units.iter() {
         if !shown.contains(&unit.id) {
-            spawn_shape(&mut commands, &shapes, &world.map, unit);
+            spawn_shape(&mut commands, &shapes, world, unit);
         }
     }
 }
@@ -243,7 +264,7 @@ mod tests {
     use crate::unit_view::{record_positions, setup};
     use bevy::time::TimeUpdateStrategy;
     use sim::command::Command;
-    use sim::map::CellCoord;
+    use sim::map::{CellCoord, Map};
     use sim::tick::Tick;
     use sim::vec2::Vec2Fixed;
     use std::time::Duration;
@@ -412,22 +433,23 @@ mod tests {
             crate::player::ENEMY_SIDE,
         );
         let mut app = test_app(world);
-        let own_material = app.world().resource::<UnitShapes>().material.clone();
         let enemy_material = app.world().resource::<UnitShapes>().enemy_material.clone();
 
         let mut query = app.world_mut().query::<(
             &UnitView,
-            &MeshMaterial3d<StandardMaterial>,
+            Option<&MeshMaterial3d<StandardMaterial>>,
             Has<EnemyShape>,
         )>();
         let mut checked = 0;
         for (view, material, is_enemy) in query.iter(app.world()) {
+            // Свой здесь пехотинец: цвет не у отряда, а у бойцов, его
+            // проверяет `soldier_view`.
             let expected = if view.id == enemy {
-                &enemy_material
+                Some(&enemy_material)
             } else {
-                &own_material
+                None
             };
-            assert_eq!(&material.0, expected);
+            assert_eq!(material.map(|material| &material.0), expected);
             assert_eq!(is_enemy, view.id == enemy);
             checked += 1;
         }

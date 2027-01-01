@@ -23,10 +23,13 @@
 use bevy::prelude::*;
 use sim::event::{Exploded, Hit, ModuleBroken, Shot, WorldEvent};
 use sim::tick::Tick;
+use sim::unit::{Unit, UnitId};
+use sim::vec2::Vec2Fixed;
 use sim::world::World as SimState;
 
 use crate::ground_height::ring_on_ground;
 use crate::simulation::SimWorld;
+use crate::soldier_view::{shot_turn, soldier_point};
 use crate::unit_view::{fixed_to_f32, standing_position};
 
 /// Сколько секунд видна линия винтовки.
@@ -96,6 +99,7 @@ pub fn flash_config() -> GizmoConfig {
 /// Линия от стрелка к цели.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Tracer {
+    shooter: UnitId,
     from: Vec3,
     to: Vec3,
     age: f32,
@@ -149,6 +153,8 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
         return;
     }
     effects.collected = Some(world.tick);
+    // Всё после этого места это линии нынешнего тика.
+    let old_tracers = effects.tracers.len();
 
     for event in &world.events {
         match event {
@@ -158,7 +164,17 @@ pub fn collect(sim_world: Res<SimWorld>, mut effects: ResMut<CombatEffects>) {
                 }
             }
             WorldEvent::Exploded(exploded) => effects.blasts.push(blast_ring(world, exploded)),
-            WorldEvent::Hit(hit) => effects.flashes.push(hit_flash(world, hit)),
+            WorldEvent::Hit(hit) => {
+                let mut flash = hit_flash(world, hit);
+                // Попадания винтовок идут в списке после всех выстрелов
+                // тика. Пуля попала в того бойца, к которому шла линия.
+                for tracer in &effects.tracers[old_tracers..] {
+                    if tracer.shooter == hit.shooter {
+                        flash.position = tracer.to;
+                    }
+                }
+                effects.flashes.push(flash);
+            }
             WorldEvent::ModuleBroken(broken) => {
                 if let Some(flash) = module_flash(world, broken) {
                     effects.flashes.push(flash);
@@ -216,16 +232,31 @@ fn module_flash(world: &SimState, broken: &ModuleBroken) -> Option<Flash> {
 
 /// Линия выстрела. `None`: стреляли снарядом, его видно и так.
 ///
-/// Всё берётся из события: и стрелок, и цель могли погибнуть в этом же
-/// тике, тогда в мире их уже нет.
+/// У отряда линия начинается у живого бойца, чья очередь стрелять,
+/// и кончается тоже у бойца, а не посреди строя (`soldier_view`). И стрелок,
+/// и цель могли погибнуть в этом же тике, тогда в мире их уже нет: для них
+/// берётся место из события.
 fn tracer_of(world: &SimState, shot: &Shot) -> Option<Tracer> {
     let weapon = world.game_data.weapon_of(shot.shooter_kind)?;
     if weapon.shell_speed.is_some() {
         return None;
     }
+    let shooter = world.units.get(shot.shooter);
+    let target = world.units.get(shot.target);
+    let turn = match shooter {
+        Some(shooter) => shot_turn(world, shooter),
+        None => 0,
+    };
+    let end_of = |unit: Option<&Unit>, place: Vec2Fixed| match unit
+        .and_then(|unit| soldier_point(world, unit, turn))
+    {
+        Some(point) => point,
+        None => standing_position(&world.map, place),
+    };
     Some(Tracer {
-        from: standing_position(&world.map, shot.from),
-        to: standing_position(&world.map, shot.to),
+        shooter: shot.shooter,
+        from: end_of(shooter, shot.from),
+        to: end_of(target, shot.to),
         age: 0.0,
     })
 }
@@ -273,7 +304,6 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use sim::map::Map;
     use sim::unit::{Side, UnitKind};
-    use sim::vec2::Vec2Fixed;
 
     /// Приложение без окна: шаг мира и сбор событий. Кадр длится
     /// `ticks_per_frame` тиков. В мире двое стоят вплотную: безоружная
@@ -336,6 +366,40 @@ mod tests {
                 assert_eq!(tracer.from, Vec3::new(5.0, 1.0, -5.0));
                 assert_eq!(tracer.to, Vec3::new(7.0, 1.0, -5.0));
             }
+        }
+    }
+
+    #[test]
+    fn squads_shoot_from_every_soldier_and_hit_soldiers() {
+        let mut app = test_app(UnitKind::Infantry, 1);
+        let world = &mut app.world_mut().resource_mut::<SimWorld>().world;
+        world.game_data.use_squads();
+        for unit in world.units.iter_mut() {
+            unit.health = world.game_data.unit_stats(unit.kind).max_health;
+        }
+        for _ in 0..90 {
+            app.update();
+        }
+        let effects = app.world().resource::<CombatEffects>();
+        let center = Vec3::new(5.0, 1.0, -5.0);
+        let mut starts: Vec<Vec3> = Vec::new();
+        for tracer in &effects.tracers {
+            if !starts.contains(&tracer.from) {
+                starts.push(tracer.from);
+            }
+            // У машины бойцов нет: линия идёт в её середину.
+            assert_eq!(tracer.to, Vec3::new(7.0, 1.0, -5.0));
+            assert!(tracer.from.distance(center) < 1.0);
+        }
+        assert!(starts.len() > 1, "{starts:?}");
+        // Каждая вспышка стоит на конце какой-то линии.
+        for flash in &effects.flashes {
+            assert!(
+                effects
+                    .tracers
+                    .iter()
+                    .any(|tracer| tracer.to == flash.position)
+            );
         }
     }
 
@@ -501,6 +565,10 @@ mod tests {
             age: 0.0,
         };
         let tracer = Tracer {
+            shooter: UnitId {
+                index: 0,
+                generation: 0,
+            },
             from: Vec3::ZERO,
             to: Vec3::X,
             age: 0.0,

@@ -1,7 +1,8 @@
 //! Поза юнита на экране: где центр его формы и как она повёрнута.
 //!
-//! Пехота нарисована цилиндром и всегда стоит прямо: человек на склоне
-//! не наклоняется. Виден только её поворот по курсу.
+//! Пехота всегда стоит прямо: человек на склоне не наклоняется. Виден
+//! только её поворот по курсу. Поза здесь это центр отряда, бойцов вокруг
+//! него расставляет `soldier_view`.
 //!
 //! Техника нарисована длинным низким корпусом, и корпус лежит на рельефе.
 //! Наклон считается по высоте земли в четырёх точках: под носом, кормой
@@ -28,14 +29,6 @@ use sim::vec2::Vec2Fixed;
 use crate::ground_height::on_ground;
 use crate::unit_view::{CUBE_SIZE, fixed_to_f32, standing_position, world_position};
 
-/// Радиус цилиндра пехоты, метры. Равен радиусу юнита в симуляции
-/// (`sim::unit::UNIT_RADIUS`): цилиндр показывает круг столкновений.
-pub const INFANTRY_RADIUS: f32 = CUBE_SIZE / 2.0;
-
-/// Высота цилиндра пехоты, метры. Цилиндр целиком лежит в коробке
-/// `CUBE_SIZE`, по которой выделение ищет юнит под курсором.
-pub const INFANTRY_HEIGHT: f32 = CUBE_SIZE;
-
 /// Корпус техники, метры: длина вдоль курса, ширина и высота. Длиннее
 /// двух радиусов юнита: вплотную нос к корме корпуса на картинке
 /// перекрываются, пока радиус не зависит от вида (шаг 7.1).
@@ -44,8 +37,7 @@ pub const VEHICLE_WIDTH: f32 = 1.8;
 pub const VEHICLE_HEIGHT: f32 = 1.2;
 
 /// «Нос»: брусок сверху у переднего края формы. По нему видно, куда
-/// юнит смотрит: цилиндр при повороте вокруг своей оси не меняется,
-/// а у корпуса без него не отличить нос от кормы.
+/// машина смотрит: у корпуса без него не отличить нос от кормы.
 pub const NOSE_LENGTH: f32 = 0.6;
 pub const NOSE_WIDTH: f32 = 0.6;
 pub const NOSE_HEIGHT: f32 = 0.5;
@@ -134,7 +126,7 @@ pub fn hull_pose(map: &Map, position: Vec2Fixed, heading: Vec2Fixed) -> UnitPose
 }
 
 /// На сколько форму техники нужно сдвинуть внутри её сущности, чтобы
-/// дно корпуса было там же, где дно цилиндра пехоты: на `CUBE_SIZE / 2`
+/// дно корпуса было там же, где ноги пехоты: на `CUBE_SIZE / 2`
 /// ниже центра. Тогда центр сущности у обоих видов на одной высоте
 /// над землёй, и выделению не нужно знать вид юнита.
 pub fn vehicle_mesh_offset() -> Vec3 {
@@ -142,16 +134,10 @@ pub fn vehicle_mesh_offset() -> Vec3 {
 }
 
 /// Где центр «носа» относительно центра сущности: на верхней грани
-/// формы, вплотную к её переднему краю.
-pub fn nose_offset(kind: UnitKind) -> Vec3 {
-    // Передний край и верхняя грань формы этого вида.
-    let (front, top) = match kind {
-        UnitKind::Infantry => (INFANTRY_RADIUS, INFANTRY_HEIGHT / 2.0),
-        UnitKind::Vehicle | UnitKind::Artillery => (
-            VEHICLE_LENGTH / 2.0,
-            vehicle_mesh_offset().y + VEHICLE_HEIGHT / 2.0,
-        ),
-    };
+/// корпуса, вплотную к его переднему краю.
+pub fn nose_offset() -> Vec3 {
+    let front = VEHICLE_LENGTH / 2.0;
+    let top = vehicle_mesh_offset().y + VEHICLE_HEIGHT / 2.0;
     Vec3::new(front - NOSE_LENGTH / 2.0, top + NOSE_HEIGHT / 2.0, 0.0)
 }
 
@@ -325,24 +311,17 @@ mod tests {
     }
 
     #[test]
-    fn both_shapes_have_their_bottom_at_the_same_height() {
-        let cylinder_bottom = -INFANTRY_HEIGHT / 2.0;
+    fn bottom_of_the_hull_is_the_bottom_of_the_unit_box() {
         let hull_bottom = vehicle_mesh_offset().y - VEHICLE_HEIGHT / 2.0;
-        assert!((cylinder_bottom - hull_bottom).abs() < 1e-6);
+        assert!((hull_bottom + CUBE_SIZE / 2.0).abs() < 1e-6);
     }
 
     #[test]
     fn nose_sits_on_top_at_the_front_edge() {
-        // Пехота: верх цилиндра на высоте 1, передний край в 1 м от оси.
-        assert_eq!(
-            nose_offset(UnitKind::Infantry),
-            Vec3::new(1.0 - NOSE_LENGTH / 2.0, 1.0 + NOSE_HEIGHT / 2.0, 0.0)
-        );
-        // Техника: верх корпуса на 1,2 м выше дна, то есть на 0,2 м выше
-        // центра сущности; нос корпуса в 1,3 м от центра.
-        let nose = nose_offset(UnitKind::Vehicle);
+        // Верх корпуса на 1,2 м выше дна, то есть на 0,2 м выше центра
+        // сущности; нос корпуса в 1,3 м от центра.
         assert!(close(
-            nose,
+            nose_offset(),
             Vec3::new(1.3 - NOSE_LENGTH / 2.0, 0.2 + NOSE_HEIGHT / 2.0, 0.0)
         ));
     }

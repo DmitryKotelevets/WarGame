@@ -122,7 +122,7 @@ pub fn restart(
         commands.entity(entity).despawn();
     }
     for unit in sim_world.world.units.iter() {
-        spawn_shape(&mut commands, &shapes, &sim_world.world.map, unit);
+        spawn_shape(&mut commands, &shapes, &sim_world.world, unit);
     }
 
     // Время идёт, даже если до меню стояла пауза: на ней кончается любой
@@ -140,6 +140,7 @@ mod tests {
     use crate::scenario_run;
     use crate::selection;
     use crate::simulation::advance;
+    use crate::soldier_view::{SoldierView, soldier_count, sync_soldiers};
     use crate::unit_shapes::{add_new_units, new_unit_shapes, remove_dead};
     use crate::unit_view::{record_positions, standing_position};
     use crate::wreck_view::sync_wrecks;
@@ -184,6 +185,7 @@ mod tests {
                     remove_dead,
                     sync_wrecks,
                     add_new_units,
+                    sync_soldiers,
                     record_positions,
                 )
                     .chain(),
@@ -240,20 +242,31 @@ mod tests {
     }
 
     /// Проверяет, что у каждого юнита мира одна форма, на своём месте
-    /// и своего вида.
+    /// и своего вида: у машины корпус, у отряда бойцы по числу живых.
     fn assert_shapes_match_the_world(app: &mut App) {
-        let mut query = app.world_mut().query::<(&UnitView, &Transform, &Mesh3d)>();
+        let mut soldiers = app
+            .world_mut()
+            .query_filtered::<&ChildOf, With<SoldierView>>();
+        let mut query = app
+            .world_mut()
+            .query::<(Entity, &UnitView, &Transform, Option<&Mesh3d>)>();
         let world = &app.world().resource::<SimWorld>().world;
         let shapes = app.world().resource::<UnitShapes>();
         let mut count = 0;
-        for (view, transform, mesh) in query.iter(app.world()) {
+        for (entity, view, transform, mesh) in query.iter(app.world()) {
             count += 1;
             let unit = world.units.get(view.id).expect("the shape has a unit");
             let expected = match unit.kind {
-                UnitKind::Infantry => &shapes.infantry_mesh,
-                UnitKind::Vehicle | UnitKind::Artillery => &shapes.vehicle_mesh,
+                UnitKind::Infantry => None,
+                UnitKind::Vehicle | UnitKind::Artillery => Some(&shapes.vehicle_mesh),
             };
-            assert_eq!(&mesh.0, expected);
+            assert_eq!(mesh.map(|mesh| &mesh.0), expected);
+            let figures = soldiers
+                .iter(app.world())
+                .filter(|parent| parent.parent() == entity)
+                .count();
+            let alive = usize::try_from(soldier_count(world, unit)).expect("a small number");
+            assert_eq!(figures, alive);
             let place = standing_position(&world.map, unit.position);
             let shift = transform.translation - place;
             assert!(Vec2::new(shift.x, shift.z).length() < 0.001, "{shift}");

@@ -46,6 +46,7 @@ mod selection;
 mod selection_drag;
 mod shell_view;
 mod simulation;
+mod soldier_view;
 mod stance_keys;
 mod terrain;
 mod turret_view;
@@ -203,7 +204,8 @@ fn main() -> ExitCode {
         // `chain` задаёт порядок: сначала приказы противника на этот тик,
         // потом шаг мира. После шага погибшие уходят
         // из выделения и с экрана, на месте техники встают остовы, юниты, появившиеся
-        // на этом тике, получают формы, и только потом позы всех форм
+        // на этом тике, получают формы, фигур в отрядах становится столько,
+        // сколько живых, и только потом позы всех форм
         // запоминаются для отрисовки. События боя живут один тик, поэтому
         // собираются здесь же, а не раз в кадр.
         .add_systems(
@@ -217,6 +219,7 @@ fn main() -> ExitCode {
                 unit_shapes::remove_dead,
                 wreck_view::sync_wrecks,
                 unit_shapes::add_new_units,
+                soldier_view::sync_soldiers,
                 unit_view::record_positions,
                 turret_view::record_turrets,
             )
@@ -236,11 +239,17 @@ fn main() -> ExitCode {
             )
                 .chain(),
         )
-        // Кольца выделения рисуются под кубами, поэтому после того,
-        // как кубы встали на место этого кадра.
+        // Бойцы встают вокруг своего отряда, а кольца выделения рисуются
+        // под ним, поэтому и то и другое после того, как он встал на место
+        // этого кадра.
         .add_systems(
             Update,
-            (unit_view::interpolate, selection::draw_rings).chain(),
+            (
+                unit_view::interpolate,
+                soldier_view::place_soldiers,
+                selection::draw_rings,
+            )
+                .chain(),
         )
         // Башни стоят на корпусах сами, здесь только их поворот.
         .add_systems(Update, turret_view::interpolate_turrets)
