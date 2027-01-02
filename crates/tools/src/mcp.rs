@@ -273,7 +273,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "unit_state",
                 "description": "One unit in detail: exact position, its \
-                                cell, every point of its path, its path \
+                                cell, cover by side, every point of its path, its path \
                                 request and its queued orders.",
                 "inputSchema": {
                     "type": "object",

@@ -19,6 +19,7 @@
 
 use crate::armor::ArmorSide;
 use crate::command::Command;
+use crate::cover::{Cover, unit_cover};
 use crate::event::WorldEvent;
 use crate::modules::{Module, Modules};
 use crate::path_queue::Waiting;
@@ -193,7 +194,7 @@ pub fn world_dump(world: &World) -> String {
 }
 
 /// Один юнит подробно: вид, точная позиция, курс, ствол, скорость, клетка,
-/// сторона, здоровье, бойцы отряда, весь путь, его запрос
+/// сторона, здоровье, бойцы отряда, укрытие, весь путь, его запрос
 /// пути и его команды в очереди. Каждая строка кончается `\n`.
 ///
 /// Юнит передаётся ссылкой, а не идентификатором: кто вызывает, тот
@@ -247,6 +248,9 @@ pub fn unit_dump(world: &World, unit: &Unit) -> String {
     // Строка есть только у отряда: у машины бойцов нет.
     if let (Some(alive), Some(squad)) = (soldiers_alive(stats, unit.health), stats.squad) {
         text.push_str(&format!("soldiers {alive} of {squad}\n"));
+    }
+    if let Some(cover) = cover_text(world, unit) {
+        text.push_str(&format!("cover from {cover}\n"));
     }
     text.push_str(&format!(
         "reload {} of {} ticks\n",
@@ -445,6 +449,34 @@ pub fn kind_text(kind: UnitKind) -> &'static str {
         UnitKind::Infantry => "infantry",
         UnitKind::Vehicle => "vehicle",
         UnitKind::Artillery => "artillery",
+    }
+}
+
+/// Укрытие юнита от выстрелов с четырёх сторон света. `None`: открыт
+/// отовсюду, печатать нечего.
+fn cover_text(world: &World, unit: &Unit) -> Option<String> {
+    let mut is_covered = false;
+    let mut parts = Vec::new();
+    // Откуда стреляют и куда летит: выстрел с +x летит в сторону −x.
+    for (from, flight) in [
+        ("+x", Vec2Fixed::from_ints(-1, 0)),
+        ("-x", Vec2Fixed::from_ints(1, 0)),
+        ("+y", Vec2Fixed::from_ints(0, -1)),
+        ("-y", Vec2Fixed::from_ints(0, 1)),
+    ] {
+        let cover = unit_cover(world, unit, flight);
+        let name = match cover {
+            Cover::None => "none",
+            Cover::Light => "light",
+            Cover::Heavy => "heavy",
+        };
+        is_covered |= cover != Cover::None;
+        parts.push(format!("{from} {name}"));
+    }
+    if is_covered {
+        Some(parts.join(", "))
+    } else {
+        None
     }
 }
 

@@ -26,6 +26,7 @@ mod combat_view;
 mod console;
 mod console_command;
 mod console_history;
+mod cover_debug;
 mod cursor;
 mod data_file;
 mod debug_draw;
@@ -283,6 +284,16 @@ fn main() -> ExitCode {
                 .chain()
                 .after(debug_draw::toggle)
                 .after(unit_view::interpolate),
+        )
+        // Укрытие: кольца отрядов стоят вокруг нарисованных форм, а кольцо
+        // клетки под курсором ждёт луч этого кадра.
+        .insert_gizmo_config(cover_debug::CoverGizmos, cover_debug::line_config())
+        .add_systems(
+            Update,
+            cover_debug::draw
+                .after(debug_draw::toggle)
+                .after(unit_view::interpolate)
+                .after(cursor::track),
         )
         // Камера: сначала ввод меняет её состояние, потом `place` один
         // раз ставит её по этому состоянию. После этого ищется точка

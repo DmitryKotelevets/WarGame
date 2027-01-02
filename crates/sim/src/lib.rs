@@ -27,6 +27,9 @@ pub mod collision;
 #[cfg(test)]
 mod combat_tests;
 pub mod command;
+pub mod cover;
+#[cfg(test)]
+mod cover_tests;
 pub mod damage;
 #[cfg(test)]
 mod death_tests;

@@ -70,6 +70,8 @@ pub const KEY_GROUPS: &[KeyGroup] = &[
             row("L", "target lines"),
             row("C", "weapon range and chase limit"),
             row("U", "unit state"),
+            row("B", "armor sides and hits"),
+            row("K", "cover of squads and of the cell under the cursor"),
             row("`", "console"),
         ],
     },

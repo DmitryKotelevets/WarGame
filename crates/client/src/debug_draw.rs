@@ -8,7 +8,8 @@
 //! - `P`: пути юнитов;
 //! - `L`: линии целей, `C`: радиусы, `U`: состояние над юнитом. Эти три
 //!   слоя рисует `combat_debug.rs`;
-//! - `B`: секторы брони и попадания в неё (`armor_debug.rs`).
+//! - `B`: секторы брони и попадания в неё (`armor_debug.rs`);
+//! - `K`: укрытие отрядов и клетки под курсором (`cover_debug.rs`).
 //!
 //! При запуске все слои выключены. Симуляцию слои не трогают: клиент
 //! только читает карту (`World::map`) и пути (`Unit::path`).
@@ -62,6 +63,8 @@ pub struct DebugDraw {
     pub labels: bool,
     /// Секторы брони вокруг машин и отметки попаданий.
     pub armor: bool,
+    /// Укрытие вокруг отрядов и у клетки под курсором.
+    pub cover: bool,
 }
 
 /// Переключает слои клавишами. Работает каждый кадр.
@@ -86,6 +89,9 @@ pub fn toggle(keys: Res<ButtonInput<KeyCode>>, mut debug_draw: ResMut<DebugDraw>
     }
     if keys.just_pressed(KeyCode::KeyB) {
         debug_draw.armor = !debug_draw.armor;
+    }
+    if keys.just_pressed(KeyCode::KeyK) {
+        debug_draw.cover = !debug_draw.cover;
     }
 }
 
@@ -398,6 +404,7 @@ mod tests {
                 circles: false,
                 labels: false,
                 armor: false,
+                cover: false,
             }
         );
     }
@@ -449,6 +456,7 @@ mod tests {
                 },
             ),
             (KeyCode::KeyB, DebugDraw { armor: true, ..off }),
+            (KeyCode::KeyK, DebugDraw { cover: true, ..off }),
         ] {
             frame_with_new_press(&mut app, key);
             release(&mut app, key);
