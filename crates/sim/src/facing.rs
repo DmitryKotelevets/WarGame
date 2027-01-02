@@ -46,7 +46,10 @@ pub fn wanted_facing(unit: &Unit, stats: &UnitStats) -> Option<Vec2Fixed> {
     let may_turn = match unit.state {
         UnitState::Standing { .. } => true,
         // Сюда попадает только ждущий путь: он ещё в дороге.
-        UnitState::Moving | UnitState::AttackMoving | UnitState::Returning { .. } => false,
+        UnitState::Moving
+        | UnitState::AttackMoving
+        | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. } => false,
         UnitState::Attacking { reason, .. } => match reason {
             // Бьёт врага со своего места. Без башни корпусом целятся
             // (`attack.rs`), и курс ждёт конца боя.

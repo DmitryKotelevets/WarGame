@@ -65,7 +65,9 @@ pub fn set_stance(world: &mut World, units: &[UnitId], stance: Stance) {
             Stance::Defensive | Stance::HoldFire | Stance::Aggressive => continue,
         }
         match unit.state {
-            UnitState::Standing { .. } | UnitState::Returning { .. } => {
+            UnitState::Standing { .. }
+            | UnitState::Returning { .. }
+            | UnitState::TakingCover { .. } => {
                 unit.stand_here();
                 // Возвращавшийся мог ждать обход к прежнему посту.
                 world.path_queue.forget_unit(id);

@@ -44,7 +44,10 @@ fn next_aim(world: &World, unit: &Unit) -> Vec2Fixed {
         UnitState::Attacking { target, .. } => Some(target),
         // Стреляет по дороге; у остальных едущих цели нет.
         UnitState::Moving => unit.passing_target,
-        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => None,
+        UnitState::Standing { .. }
+        | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
+        | UnitState::AttackMoving => None,
     };
     let desired = match target {
         Some(target) => match world.units.get(target) {

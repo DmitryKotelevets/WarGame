@@ -440,7 +440,9 @@ fn unit_stuck_in_a_chase_keeps_its_old_post() {
             UnitState::Attacking { reason, .. } => {
                 assert_eq!(reason, AttackReason::OnGuard { post });
             }
-            UnitState::Moving | UnitState::AttackMoving => panic!("приказа не было"),
+            UnitState::Moving | UnitState::AttackMoving | UnitState::TakingCover { .. } => {
+                panic!("приказа не было")
+            }
         }
     }
     assert!(gave_up);

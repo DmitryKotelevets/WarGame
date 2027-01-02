@@ -75,6 +75,7 @@ pub fn state_text(unit: &Unit) -> String {
             None => "moving".to_string(),
         },
         UnitState::Returning { .. } => "returning to its post".to_string(),
+        UnitState::TakingCover { .. } => "taking cover".to_string(),
         UnitState::AttackMoving => "attack-moving".to_string(),
         UnitState::Attacking { target, .. } => format!("attacking unit {}", target.index),
     }
@@ -347,6 +348,7 @@ mod tests {
                 UnitState::Returning { post },
                 "State: returning to its post",
             ),
+            (UnitState::TakingCover { post }, "State: taking cover"),
             (UnitState::AttackMoving, "State: attack-moving"),
             (attacking, "State: attacking unit 2"),
         ] {

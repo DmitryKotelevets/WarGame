@@ -48,7 +48,7 @@ use crate::map::Map;
 use crate::modules::speed_limit;
 use crate::spatial_grid::SpatialGrid;
 use crate::turning::{is_on_course, turn_towards};
-use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitState};
+use crate::unit::{AttackReason, UNIT_RADIUS, Unit, UnitId, UnitState};
 use crate::unit_stats::UnitStats;
 use crate::vec2::Vec2Fixed;
 use crate::wall_push::{body_fits, wall_overlap};
@@ -89,9 +89,12 @@ pub fn skip_clearance() -> Fixed {
 /// Система: двигает по пути каждый юнит, у которого он есть.
 /// В `World::step()` идёт после команд и запросов пути.
 ///
+/// Возвращает тех, кто в этом тике доехал по приказу до конца пути,
+/// по порядку номеров: отряды среди них ищут укрытие (`take_cover.rs`).
+///
 /// `grid` должна быть построена из нынешних позиций юнитов: в `step()`
 /// она строится строкой выше, между ними мир не меняется.
-pub fn move_units(world: &mut World, grid: &SpatialGrid) {
+pub fn move_units(world: &mut World, grid: &SpatialGrid) -> Vec<UnitId> {
     // `world.map` и `world.units` это разные поля, поэтому карту можно
     // читать, пока юниты меняются.
     let map = &world.map;
@@ -110,13 +113,31 @@ pub fn move_units(world: &mut World, grid: &SpatialGrid) {
     let steered = steered_directions(&world.units, grid);
 
     // Проход 3: каждый юнит делает свой шаг.
+    let mut arrived = Vec::new();
     for unit in world.units.iter_mut() {
+        let was_on_the_way = is_driving_by_order(unit);
         let steered_direction = steered[slot_of(unit)];
         let stats = UnitStats {
             max_speed: speed_limit(&unit.modules, game_data.unit_stats(unit.kind).max_speed),
             ..*game_data.unit_stats(unit.kind)
         };
         move_unit(map, unit, &stats, steered_direction);
+        if was_on_the_way && unit.path.is_empty() {
+            arrived.push(unit.id);
+        }
+    }
+    arrived
+}
+
+/// Едет ли юнит к точке приказа: путь есть, и это не погоня, не возврат
+/// на пост и не переход в укрытие.
+fn is_driving_by_order(unit: &Unit) -> bool {
+    match unit.state {
+        UnitState::Moving | UnitState::AttackMoving => !unit.path.is_empty(),
+        UnitState::Standing { .. }
+        | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
+        | UnitState::Attacking { .. } => false,
     }
 }
 
@@ -264,6 +285,7 @@ fn arrive(unit: &mut Unit, target: Vec2Fixed) {
             UnitState::Standing { .. }
             | UnitState::Moving
             | UnitState::Returning { .. }
+            | UnitState::TakingCover { .. }
             | UnitState::AttackMoving => {
                 unit.state = match passing_target {
                     // Стрелял на ходу: продолжает с нового поста, не ждёт

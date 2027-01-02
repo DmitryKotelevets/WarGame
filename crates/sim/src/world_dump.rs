@@ -519,6 +519,7 @@ fn activity_text(world: &World, unit: &Unit) -> String {
         UnitState::Standing { .. } => return "standing".to_string(),
         UnitState::Moving => "moving".to_string(),
         UnitState::Returning { .. } => "returning".to_string(),
+        UnitState::TakingCover { .. } => "taking cover".to_string(),
         UnitState::AttackMoving => "attack-moving".to_string(),
         UnitState::Attacking { target, .. } => format!("attacking {}", unit_name(target)),
     };
@@ -716,6 +717,7 @@ mod tests {
         let post = point(1, 1);
         for (state, words) in [
             (UnitState::Returning { post }, "returning"),
+            (UnitState::TakingCover { post }, "taking cover"),
             (UnitState::AttackMoving, "attack-moving"),
             (attacking, "attacking unit 1 gen 0"),
         ] {

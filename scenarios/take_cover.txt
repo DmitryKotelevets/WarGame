@@ -1,0 +1,40 @@
+# Отряды сами занимают укрытие в точке приказа (шаг 9.4), три сцены.
+#   Сцена 1, слева: трое едут группой в поле перед низкой стенкой и сами
+#   переходят к ней вплотную. Четвёртый, правее, держит позицию и остаётся
+#   там, куда приехал.
+#   Сцена 2, посередине: враг за высокой стеной. Из-за неё не выстрелить,
+#   и отряд остаётся в поле.
+#   Сцена 3, справа: отряд заходит в кусты.
+# Никто не стреляет: смотреть надо на то, где отряды встали. Клавиша K
+# показывает укрытие. Защиты оно пока не даёт: это шаг 9.5.
+# Ожидаемый хеш записан в crates/scenario/src/determinism.rs.
+#
+# Запуск: cargo run -p tools -- run scenarios/take_cover.txt
+# В окне: cargo run -p client -- scenarios/take_cover.txt
+
+seed 1
+ticks 450
+map maps/cover.txt
+squads
+
+# Сцена 1: стенка на x от 16 до 30, y от 34 до 36.
+unit 19 8 infantry first      # 0
+unit 23 8 infantry first      # 1
+unit 27 8 infantry first      # 2
+unit 35 8 infantry first      # 3
+unit 23 62 infantry second    # 4
+
+# Сцена 2: стена на x от 64 до 82, y от 34 до 36.
+unit 73 8 infantry first      # 5
+unit 73 62 infantry second    # 6
+
+# Сцена 3: кусты на x от 116 до 130, y от 24 до 30.
+unit 123 5 infantry first     # 7
+unit 123 62 infantry second   # 8
+
+at 0 stance hold_fire 0-8
+at 0 stance hold_position 3
+at 0 group 23 30 0-2
+at 0 move 3 31 29
+at 0 move 5 73 29
+at 0 move 7 123 20

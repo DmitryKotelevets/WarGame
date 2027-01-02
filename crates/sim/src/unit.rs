@@ -79,6 +79,10 @@ pub enum UnitState {
     /// Едет обратно на пост, с которого его столкнули. Путь пуст, только
     /// пока очередь ищет обход.
     Returning { post: Vec2Fixed },
+    /// Приехал по приказу и переходит в укрытие рядом (`take_cover.rs`).
+    /// Место в укрытии это уже его пост. На врага по дороге не отвлекается,
+    /// этим состояние и отличается от `Returning`.
+    TakingCover { post: Vec2Fixed },
     /// Едет по приказу «иди с атакой»: как `Moving`, но встанет, когда
     /// враг окажется на дальности оружия (`attack.rs`).
     AttackMoving,
@@ -222,6 +226,7 @@ impl Unit {
             UnitState::Standing { .. }
             | UnitState::Moving
             | UnitState::Returning { .. }
+            | UnitState::TakingCover { .. }
             | UnitState::AttackMoving => {}
         }
         self.path = path;
@@ -380,6 +385,13 @@ impl Unit {
                         hasher.write_i64(y.raw());
                     }
                 }
+            }
+            UnitState::TakingCover {
+                post: Vec2Fixed { x, y },
+            } => {
+                hasher.write_u8(5);
+                hasher.write_i64(x.raw());
+                hasher.write_i64(y.raw());
             }
         }
         let Progress {

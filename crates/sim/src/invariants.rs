@@ -112,7 +112,10 @@ pub fn check_invariants(world: &World) {
                     panic!("invariant violated: standing unit {:?} has a path", unit.id);
                 }
             }
-            UnitState::Moving | UnitState::AttackMoving | UnitState::Returning { .. } => {
+            UnitState::Moving
+            | UnitState::AttackMoving
+            | UnitState::Returning { .. }
+            | UnitState::TakingCover { .. } => {
                 if unit.path.is_empty() && !waiting.contains(&unit.id) {
                     panic!(
                         "invariant violated: unit {:?} is on its way without a path or a request",

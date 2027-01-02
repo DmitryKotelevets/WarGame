@@ -130,7 +130,10 @@ fn shot_of(world: &World, grid: &SpatialGrid, unit: &Unit) -> Option<(Shot, Fire
     let target = match unit.state {
         UnitState::Attacking { target, .. } => target,
         UnitState::Moving => unit.passing_target?,
-        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => {
+        UnitState::Standing { .. }
+        | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
+        | UnitState::AttackMoving => {
             return None;
         }
     };

@@ -91,6 +91,9 @@ pub mod step;
 pub mod straight_way;
 #[cfg(test)]
 mod stuck_tests;
+pub mod take_cover;
+#[cfg(test)]
+mod take_cover_tests;
 pub mod target_choice;
 pub mod threat;
 #[cfg(test)]
@@ -115,7 +118,7 @@ mod wreck_tests;
 
 /// Версия правил симуляции. Увеличивается при любом изменении логики,
 /// после которого старые реплеи перестают сходиться.
-pub const SIM_VERSION: u32 = 40;
+pub const SIM_VERSION: u32 = 41;
 
 /// Сколько раз в секунду продвигается симуляция.
 pub const TICKS_PER_SECOND: u32 = 30;

@@ -90,6 +90,7 @@ fn aimed_target(unit: &Unit) -> Option<UnitId> {
         UnitState::Attacking { .. }
         | UnitState::Standing { .. }
         | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
         | UnitState::AttackMoving => None,
     }
 }

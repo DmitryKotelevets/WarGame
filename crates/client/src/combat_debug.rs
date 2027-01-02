@@ -100,7 +100,10 @@ pub fn target_line(world: &SimulationWorld, unit: &Unit) -> Option<TargetLine> {
             (target, color)
         }
         UnitState::Moving => (unit.passing_target?, ON_THE_MOVE_COLOR),
-        UnitState::Standing { .. } | UnitState::Returning { .. } | UnitState::AttackMoving => {
+        UnitState::Standing { .. }
+        | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
+        | UnitState::AttackMoving => {
             return None;
         }
     };
@@ -138,7 +141,9 @@ pub fn arrow_head(map: &Map, tip: Vec2, direction: Vec2) -> [Vec3; 3] {
 /// Пост юнита. `None`: юнит едет или воюет по приказу, поста у него нет.
 fn post_of(unit: &Unit) -> Option<Vec2Fixed> {
     match unit.state {
-        UnitState::Standing { post } | UnitState::Returning { post } => Some(post),
+        UnitState::Standing { post }
+        | UnitState::Returning { post }
+        | UnitState::TakingCover { post } => Some(post),
         UnitState::Attacking { reason, .. } => match reason {
             AttackReason::OnGuard { post } => Some(post),
             AttackReason::Ordered | AttackReason::OnTheMove { .. } => None,

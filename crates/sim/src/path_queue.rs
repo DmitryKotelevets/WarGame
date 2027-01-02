@@ -461,7 +461,10 @@ fn serve_unit(world: &mut World, request: PathRequest, cells_left: &mut u32) -> 
             // или запросом обхода.
             match unit.state {
                 // Приказ не выполнить: место юнита теперь здесь.
-                UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => {
+                UnitState::Moving
+                | UnitState::AttackMoving
+                | UnitState::Attacking { .. }
+                | UnitState::TakingCover { .. } => {
                     unit.stand_here();
                 }
                 // Пост не забыт: юнит попробует вернуться снова.

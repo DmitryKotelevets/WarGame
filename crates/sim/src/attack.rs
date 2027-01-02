@@ -132,6 +132,7 @@ fn may_fire_on_the_move(game_data: &GameData, unit: &Unit) -> bool {
         UnitState::Moving => true,
         UnitState::Standing { .. }
         | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
         | UnitState::AttackMoving
         | UnitState::Attacking { .. } => false,
     };
@@ -169,6 +170,8 @@ fn decide(
     match unit.state {
         // Стрельбу на ходу ведёт `update_attacks`: пути она не меняет.
         UnitState::Moving => None,
+        // Сначала укрытие, потом стрельба.
+        UnitState::TakingCover { .. } => None,
         UnitState::Returning { post } => {
             if !may_open_fire || !is_thinking(world.tick, unit.id) {
                 return None;

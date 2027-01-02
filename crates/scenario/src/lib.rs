@@ -33,3 +33,5 @@ pub mod replay;
 pub mod run;
 #[cfg(test)]
 mod squads_tests;
+#[cfg(test)]
+mod take_cover_tests;

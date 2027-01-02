@@ -104,7 +104,11 @@ pub fn return_to_posts(world: &mut World, grid: &SpatialGrid) {
 fn decide(units: &UnitStore, grid: &SpatialGrid, unit: &Unit) -> Option<Decision> {
     let post = match unit.state {
         UnitState::Standing { post } => post,
-        UnitState::Moving | UnitState::AttackMoving | UnitState::Attacking { .. } => return None,
+        UnitState::Moving
+        | UnitState::AttackMoving
+        | UnitState::Attacking { .. }
+        // Занятое укрытие замечает `take_cover.rs`.
+        | UnitState::TakingCover { .. } => return None,
         UnitState::Returning { post } => {
             // Уже едет: останавливает его только занятый пост. Проезжающих
             // он больше не ждёт, иначе дёргался бы на полдороге.
@@ -159,7 +163,9 @@ fn is_busy_around(units: &UnitStore, grid: &SpatialGrid, unit: &Unit, centre: Ve
                 reason: AttackReason::OnGuard { .. },
                 ..
             } => false,
-            UnitState::Standing { .. } | UnitState::Returning { .. } => false,
+            UnitState::Standing { .. }
+            | UnitState::Returning { .. }
+            | UnitState::TakingCover { .. } => false,
         };
         if neighbour.side == unit.side && is_on_the_way {
             return true;

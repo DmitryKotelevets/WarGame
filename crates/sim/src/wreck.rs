@@ -131,7 +131,9 @@ fn clear_cell(world: &mut World, cell: CellCoord) {
     for unit in world.units.iter_mut() {
         clear_path(map, cell, &mut unit.path);
         match &mut unit.state {
-            UnitState::Standing { post } | UnitState::Returning { post } => {
+            UnitState::Standing { post }
+            | UnitState::Returning { post }
+            | UnitState::TakingCover { post } => {
                 move_aside(map, cell, post);
             }
             UnitState::Moving | UnitState::AttackMoving => {}

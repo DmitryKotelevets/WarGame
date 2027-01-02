@@ -109,7 +109,8 @@ fn attack_commands(world: &sim::world::World) -> Vec<Command> {
 fn has_no_order(unit: &Unit) -> bool {
     match unit.state {
         UnitState::Standing { .. } | UnitState::Returning { .. } => true,
-        UnitState::Moving | UnitState::AttackMoving => false,
+        // Переход в укрытие это конец прежнего приказа, он меньше секунды.
+        UnitState::Moving | UnitState::AttackMoving | UnitState::TakingCover { .. } => false,
         UnitState::Attacking { reason, .. } => match reason {
             AttackReason::OnGuard { .. } => true,
             AttackReason::Ordered | AttackReason::OnTheMove { .. } => false,
@@ -275,6 +276,7 @@ mod tests {
             (UnitState::Standing { post }, true),
             (UnitState::Returning { post }, true),
             (attacking(AttackReason::OnGuard { post }), true),
+            (UnitState::TakingCover { post }, false),
             (UnitState::Moving, false),
             (UnitState::AttackMoving, false),
             (attacking(AttackReason::Ordered), false),

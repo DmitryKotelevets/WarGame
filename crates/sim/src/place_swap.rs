@@ -149,6 +149,7 @@ fn is_attacking(unit: &Unit) -> bool {
         UnitState::Standing { .. }
         | UnitState::Moving
         | UnitState::Returning { .. }
+        | UnitState::TakingCover { .. }
         | UnitState::AttackMoving => false,
     }
 }
